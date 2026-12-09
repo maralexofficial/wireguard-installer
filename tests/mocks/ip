@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# tests/mocks/ip - mock for the `ip` command.
+set -u
+# ip link show wg0 -> interface is up.
+if [[ "${1:-}" == "link" && "${2:-}" == "show" ]]; then
+    if [[ "${3:-}" == "wg0" ]]; then
+        exit 0
+    fi
+    exit 1
+fi
+# ip route -> a default route via eth0.
+if [[ "${1:-}" == "route" ]]; then
+    printf 'default via 192.0.2.1 dev eth0 proto dhcp metric 100\n'
+    exit 0
+fi
+exit 0

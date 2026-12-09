@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# tests/mocks/curl - mock for curl, used for public IP detection.
+set -u
+if [[ "$*" == *"api.ipify.org"* ]]; then
+    printf '203.0.113.10'
+    exit 0
+fi
+exit 1

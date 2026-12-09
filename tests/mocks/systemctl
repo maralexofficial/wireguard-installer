@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# tests/mocks/systemctl - mock for systemctl, logs calls and tracks
+# the wireguard-agent service state (enabled/active) in
+# $WG_MOCK_STATE/systemctl-state, so tests can assert what `wg gui
+# on/off` and the installer do to the service. All other units are
+# accepted silently (exit 0) — the mock never runs real systemd.
+set -u
+STATE="${WG_MOCK_STATE:-/tmp/wg-mock-state}"
+mkdir -p "$STATE"
+printf 'systemctl %s\n' "$*" >> "$STATE/calls.log"
+
+UNIT=""
+for arg in "$@"; do
+    case "$arg" in
+        wireguard-agent) UNIT="wireguard-agent" ;;
+    esac
+done
+
+state_file="$STATE/systemctl-state-wireguard-agent"
+read_state() {
+    [[ -f "$state_file" ]] && cat "$state_file" || printf 'disabled inactive\n'
+}
+write_state() { printf '%s %s\n' "$1" "$2" > "$state_file"; }
+
+case "${1:-}" in
+    is-active)
+        [[ "$(read_state | awk '{print $2}')" == "active" ]] && exit 0 || exit 3
+        ;;
+    is-enabled)
+        [[ "$(read_state | awk '{print $1}')" == "enabled" ]] && exit 0 || exit 1
+        ;;
+    enable)
+        if [[ "${2:-}" == "--now" ]]; then write_state enabled active; else write_state enabled inactive; fi
+        exit 0
+        ;;
+    disable)
+        if [[ "${2:-}" == "--now" ]]; then write_state disabled inactive; else write_state disabled inactive; fi
+        exit 0
+        ;;
+    start|restart)
+        cur="$(read_state | awk '{print $1}')"
+        write_state "$cur" active
+        exit 0
+        ;;
+    stop)
+        cur="$(read_state | awk '{print $1}')"
+        write_state "$cur" inactive
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+esac

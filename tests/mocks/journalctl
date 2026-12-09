@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# tests/mocks/journalctl - mock for journalctl, used by the agent's
+# /api/v1/logs route. Prints a few fixed log lines; arguments are
+# accepted but ignored (the agent always passes fixed args).
+printf 'Dec 09 12:00:00 node1 wg-quick[1]: wg-quick: wg0: wg-quick up\n'
+printf 'Dec 09 12:00:01 node1 wg-quick[1]: [#] ip link add wg0 type wireguard\n'
+printf 'Dec 09 12:00:02 node1 wg-quick[1]: [#] wg setconf wg0 /dev/fd/63\n'
+exit 0

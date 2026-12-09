@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# tests/mocks/sysctl - mock for sysctl (IP forwarding application).
+# Logs calls to $WG_MOCK_STATE/sysctl-calls.log and exits 0, unless
+# WG_MOCK_SYSCTL_FAIL=1, in which case it fails — so the agent's
+# "saved, application failed" path is testable without touching
+# the real kernel setting. It never runs the real sysctl.
+set -u
+STATE="${WG_MOCK_STATE:-/tmp/wg-mock-state}"
+mkdir -p "$STATE"
+printf 'sysctl %s\n' "$*" >> "$STATE/sysctl-calls.log"
+if [[ "${WG_MOCK_SYSCTL_FAIL:-0}" == "1" ]]; then
+    echo "sysctl: permission denied on key 'net.ipv4.ip_forward'" >&2
+    exit 1
+fi
+exit 0

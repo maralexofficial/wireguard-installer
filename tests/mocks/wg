@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# tests/mocks/wg - mock for the real `wg` binary, used by tests only.
+# State lives in $WG_MOCK_STATE (default /tmp/wg-mock-state).
+set -u
+STATE="${WG_MOCK_STATE:-/tmp/wg-mock-state}"
+mkdir -p "$STATE"
+
+case "${1:-}" in
+    genkey)
+        openssl rand -base64 32
+        ;;
+    pubkey)
+        input="$(cat)"
+        printf '%s' "$input" | openssl dgst -sha256 -binary | base64
+        ;;
+    show)
+        # wg show <if> [public-key|allowed-ips|dump]
+        case "${3:-}" in
+            public-key)
+                printf '%s\n' "MOCKSERVERPUBLICKEYAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                ;;
+            allowed-ips)
+                [[ -f "$STATE/allowed-ips" ]] && cat "$STATE/allowed-ips"
+                ;;
+            dump)
+                printf 'private-key\tMOCKSERVERPRIVATEKEYAAAAAAAAAAAAAAAAAAAAAAAAA=\t51820\t0\n'
+                [[ -f "$STATE/peers" ]] && cat "$STATE/peers"
+                ;;
+            *)
+                printf 'interface: %s\n' "${2:-wg0}"
+                printf '  public key: MOCKSERVERPUBLICKEYAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n'
+                printf '  listening port: 51820\n'
+                [[ -f "$STATE/peers" ]] && cat "$STATE/peers"
+                ;;
+        esac
+        ;;
+    set)
+        # wg set <if> peer <pub> allowed-ips <ip>/32
+        # wg set <if> peer <pub> remove
+        shift 2
+        if [[ "${1:-}" == "peer" ]]; then
+            pub="${2:-}"
+            if [[ "${3:-}" == "remove" ]]; then
+                [[ -f "$STATE/peers" ]] && grep -v -F "$pub" "$STATE/peers" > "$STATE/peers.tmp" && mv "$STATE/peers.tmp" "$STATE/peers"
+                [[ -f "$STATE/allowed-ips" ]] && grep -v -F "$pub" "$STATE/allowed-ips" > "$STATE/allowed-ips.tmp" && mv "$STATE/allowed-ips.tmp" "$STATE/allowed-ips"
+            elif [[ "${3:-}" == "allowed-ips" ]]; then
+                printf '%s\t%s\n' "$pub" "${4:-}" >> "$STATE/peers"
+                printf '%s\n' "${4:-}" >> "$STATE/allowed-ips"
+            fi
+        fi
+        ;;
+    syncconf)
+        printf 'syncconf %s %s\n' "${2:-}" "${3:-}" >> "$STATE/calls.log"
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+
+# The mock simulates a working interface: every handled command
+# succeeds. Without this, a trailing `[[ -f ... ]] && cat ...` in
+# the `show`/`dump`/`allowed-ips` branches leaks exit 1 when no
+# peer state exists yet, while the real `wg show` exits 0 with
+# zero peers — which made `wg status` fail in SQLite mode, where
+# `wg set` is never called and no peer state file exists.
+exit 0

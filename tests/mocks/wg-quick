@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# tests/mocks/wg-quick - mock for the real `wg-quick` binary.
+# strip succeeds when the file looks like a server config.
+set -u
+case "${1:-}" in
+    strip)
+        file="${2:-}"
+        if [[ -f "$file" ]] && grep -q '^\[Interface\]' "$file" && grep -q '^PrivateKey' "$file"; then
+            exit 0
+        fi
+        exit 1
+        ;;
+    up|down)
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+esac
