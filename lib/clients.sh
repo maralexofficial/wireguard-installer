@@ -22,7 +22,7 @@ add_client() {
             return 1
         }
     elif [[ -n "${2:-}" ]]; then
-        log_error "Unknown option for wg add: $2 (expected --public-key <key>)"
+        log_error "Unknown option for wireguard add: $2 (expected --public-key <key>)"
         return 1
     fi
 

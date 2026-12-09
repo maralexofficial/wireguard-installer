@@ -30,7 +30,7 @@ _web_dir() {
 }
 
 # _web_installed: 0 when the GUI is installed at the system path
-# (the only case where `wg gui on/off` should touch its service).
+# (the only case where `wireguard gui on/off` should touch its service).
 _web_installed() {
     [[ -f "$WEB_INSTALL_DIR/server/server.js" ]]
 }
@@ -48,7 +48,7 @@ _web_has_systemctl() {
 # without it every file grant below is a no-op. Private keys stay
 # 600 root and unreadable by the backend user, by design. Skipped
 # silently when a file does not exist yet (created later by `wg
-# agent token-create` / `wg gui on` — grant again then via
+# agent token-create` / `wireguard gui on` — grant again then via
 # web_install/web_enable). The agent ALSO grants the token and the
 # identity secret at creation time (lib/agent.sh), so a grant can
 # never go stale when a token is created after the install-time
@@ -166,7 +166,7 @@ web_install() {
             systemctl enable --now wireguard-gui || echo "WARNING: Could not start wireguard-gui yet."
         else
             systemctl disable --now wireguard-gui 2>/dev/null || true
-            echo "Web GUI installed but not running (GUI is off). Enable it later with: wg gui on"
+            echo "Web GUI installed but not running (GUI is off). Enable it later with: wireguard gui on"
         fi
     else
         echo "No systemd found; the web GUI files are installed, but the service cannot be started here."
@@ -221,7 +221,7 @@ web_status() {
     printf 'Web GUI listen:  %s:%s\n' "${GUI_BIND:-127.0.0.1}" "${GUI_PORT:-51823}"
 }
 
-# web_cmd <status|start|stop|restart>: dispatch for `wg web ...`.
+# web_cmd <status|start|stop|restart>: dispatch for `wireguard web ...`.
 web_cmd() {
     case "${1:-}" in
         status) web_status ;;

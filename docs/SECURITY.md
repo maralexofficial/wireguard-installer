@@ -65,7 +65,7 @@ unprivileged. See `docs/AGENT.md` for the full reference.
 - **Always installed, runs only with the GUI.** `install.sh`
   always installs the agent files and the systemd unit. With the
   GUI off the service is disabled and stopped; with the GUI on it
-  is enabled and started. `wg gui on|off` toggles it afterwards.
+  is enabled and started. `wireguard gui on|off` toggles it afterwards.
 - **Local only.** Binds to `127.0.0.1:51822` by default (never
   `51820`, the WireGuard UDP port, and never `51821`). No public
   exposure.
@@ -76,7 +76,7 @@ unprivileged. See `docs/AGENT.md` for the full reference.
 - **Agent token.** Every `/api/v1/*` route needs
   `Authorization: Bearer <token>`. The token is stored ONLY as a
   SHA-256 hash in `<base>/agent-token.hash` (mode 600) and shown in
-  full only once at creation/rotation (`wg agent token-create` /
+  full only once at creation/rotation (`wireguard agent token-create` /
   `token-rotate`). Missing/wrong token → 401, no action taken.
   Token creation/rotation is a local root CLI command, never an
   API call.
@@ -121,7 +121,7 @@ proves the token came from a secret holder). They cannot invent
 permissions — the agent re-loads role and permissions from its own
 database on every request — and the audit log records the uid for
 every action. Keep the secret with Express only, mode 600, and
-rotate it (`wg agent identity-secret-rotate`) if Express is ever
+rotate it (`wireguard agent identity-secret-rotate`) if Express is ever
 compromised.
 
 ## Users and permissions
@@ -134,7 +134,7 @@ compromised.
   plus rows in `role_permissions` (both in `users.db`). The agent
   resolves user → role → permissions fresh from the database on
   every request; a role change — or a brand-new role added as
-  data (`wg user create-role`) — never needs an agent code
+  data (`wireguard user create-role`) — never needs an agent code
   change. The single check is `hasPermission()` in
   `agent/lib/permissions.js`.
 - Canonical permissions (25, same list in `docs/AGENT.md` and
@@ -161,16 +161,16 @@ compromised.
   account needs `users:update` (manager/superadmin).
 - **E-mail is required for every user.** `users.email` is NOT
   NULL + unique, case-insensitive (stored lower-cased). Every
-  creation path — `wg user create` and `/users` — requires a
+  creation path — `wireguard user create` and `/users` — requires a
   valid e-mail; an empty e-mail is rejected and an existing
   address can never be cleared. The e-mail is contact data AND
   the destination for password-reset mails (see below).
 - No self-registration in the GUI. New users only via the CLI
-  (`wg user create <username> --role <role> --email <mail>`,
+  (`wireguard user create <username> --role <role> --email <mail>`,
   root only, only when `GUI_ENABLED=yes`) or via the GUI
   (`/users`, manager/superadmin) — both write the same
   `users.db` with the same guards. New roles are data too:
-  `wg user create-role <role> --permissions <p1,p2,...>`
+  `wireguard user create-role <role> --permissions <p1,p2,...>`
   registers a role; the agent enforces its permissions from the
   database immediately.
 - **Initial superadmin (example data):** username `superadmin`,
@@ -200,7 +200,7 @@ compromised.
 - The agent stamps `last_login_at` on every successful login.
   It is display data only, never used for authorisation.
 - Forgot password, two paths, one token mechanism. The CLI path:
-  `wg user reset-password <username>` prints a one-time token
+  `wireguard user reset-password <username>` prints a one-time token
   (valid 1 hour, single use); the token is handed out of band.
   A superadmin can issue the same token from the GUI (`/users` →
   "Reset password"); it is the same `createResetToken` flow and
@@ -299,7 +299,7 @@ See `docs/GUI.md` for the full reference. In short:
   - Secrets (`agent-token`, `agent-identity-secret`,
     `express-session-secret`): mode **640**, group
     `wireguard-gui`. Granted by `_web_grant_secret_access`
-    (installer + every `wg gui on`) AND at creation time by the
+    (installer + every `wireguard gui on`) AND at creation time by the
     agent itself, so a token created after the install-time
     grant (install order, manual `token-create`/`token-rotate`)
     never leaves the backend locked out.
@@ -396,7 +396,7 @@ fresh re-read, IP forwarding applied via a mocked `sysctl` +
 NAT rules in `wg0.conf`, the failure path reported as
 `apply_failed`, restart scheduled via a mocked `systemctl`,
 audit entries for user and settings actions, no reset token in
-the audit log), the CLI `wg user set-role` (incl. the
+the audit log), the CLI `wireguard user set-role` (incl. the
 last-superadmin guard), the i18n parity check (de/en identical
 per namespace, ru complete, no empty values), and a real browser
 login at 390px width (dashboard, clients, server, users,

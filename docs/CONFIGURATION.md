@@ -20,7 +20,7 @@ it is derived automatically.
 | `ENDPOINT` | _(auto-detected)_ | Public endpoint clients connect to, `host:port`. The installer tries to detect the public IP; if that fails it asks. No endpoint is hardcoded. |
 | `CLIENT_DNS` | `1.1.1.1` | DNS server written into client profiles. |
 | `IP_FORWARDING` | `yes` | `yes` enables IPv4 forwarding and NAT `PostUp`/`PostDown` rules. |
-| `GUI_ENABLED` | `no` | `yes` runs the privileged agent (web GUI on), `no` leaves it installed but disabled and stopped. Set by the installer question "Use the web GUI?" and by `wg gui on/off`. |
+| `GUI_ENABLED` | `no` | `yes` runs the privileged agent (web GUI on), `no` leaves it installed but disabled and stopped. Set by the installer question "Use the web GUI?" and by `wireguard gui on/off`. |
 | `AGENT_BIND` | `127.0.0.1` | Address the agent listens on. Localhost only by default; optionally the WireGuard interface IP. |
 | `AGENT_PORT` | `51822` | Port the agent listens on. Not 51820 (WireGuard UDP) and not 51821. |
 | `GUI_BIND` | `127.0.0.1` | Address the Express backend listens on. Localhost only by default; optionally the WireGuard interface IP so the GUI is reachable inside the tunnel. |
@@ -93,7 +93,7 @@ client directory, and a full backup is taken first.
 
 ## Changing settings
 
-Edit `<base>/installer.conf` and run `wg sync` to regenerate the
+Edit `<base>/installer.conf` and run `wireguard sync` to regenerate the
 server config from the current storage. Changing `WG_IF`,
 `NETWORK_CIDR` or `SERVER_IP` after clients exist requires care:
 existing clients keep their old tunnel IPs until they are recreated.
@@ -106,7 +106,7 @@ privileged agent, with validation, an atomic write and a backup;
 Express itself never writes it. Not editable in the GUI:
 `AGENT_BIND` (localhost only), `BASE`,
 `WG_IF`, `NETWORK_CIDR`, `SERVER_IP`, `LISTEN_PORT` and
-`GUI_ENABLED` (use `wg gui on/off`).
+`GUI_ENABLED` (use `wireguard gui on/off`).
 
 ## Environment overrides (tests only)
 

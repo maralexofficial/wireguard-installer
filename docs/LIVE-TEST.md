@@ -106,7 +106,7 @@ is authoritative for everything else).
 
 Note: in the piped one-liner, stdin is the curl pipe, so the GUI
 question takes its default (`no`); enable the GUI afterwards
-with `wg gui on` if wanted.
+with `wireguard gui on` if wanted.
 
 An installation that already has the CLI installed is refused
 by `install.sh` — updates go through `update.sh` (see
@@ -121,9 +121,9 @@ abort. Re-running a one-liner later replaces a previous download
 
 ```bash
 wg show wg0                            # both peers still connected
-wg list                                # both clients listed as managed (android-s22, laptop)
-sudo wg clients                        # interactive menu works
-sudo wg server show                    # server details, no keys printed
+wireguard list                                # both clients listed as managed (android-s22, laptop)
+sudo wireguard clients                        # interactive menu works
+sudo wireguard server show                    # server details, no keys printed
 ```
 
 `migrate.sh` preserved `wg0.conf` apart from the two adopted

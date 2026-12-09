@@ -123,7 +123,7 @@ function loadAgentToken(config) {
 }
 
 // loadIdentitySecret(config): the shared HMAC secret, re-read on
-// every call so a rotation (`wg agent identity-secret-rotate`)
+// every call so a rotation (`wireguard agent identity-secret-rotate`)
 // takes effect without restarting Express.
 function loadIdentitySecret(config) {
   try {

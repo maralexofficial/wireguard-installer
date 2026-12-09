@@ -2,7 +2,7 @@
 # tests/mocks/systemctl - mock for systemctl, logs calls and tracks
 # the wireguard-agent and wireguard-gui service states
 # (enabled/active) in $WG_MOCK_STATE/systemctl-state-<unit>, so
-# tests can assert what `wg gui on/off`, the installer and the
+# tests can assert what `wireguard gui on/off`, the installer and the
 # updater do to the services. All other units are accepted silently
 # (exit 0) — the mock never runs real systemd.
 set -u

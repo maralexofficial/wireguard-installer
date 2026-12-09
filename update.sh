@@ -9,7 +9,7 @@
 #
 # What update.sh does, in order:
 #   1. Refuses when no installation exists (installer.conf missing
-#      or /usr/local/bin/wg missing). Anything else is a first
+#      or /usr/local/bin/wireguard missing). Anything else is a first
 #      install and belongs to install.sh.
 #   2. Shows installed version -> new version; already up to date
 #      exits 0 and changes nothing (no backup is created).
@@ -19,17 +19,20 @@
 #      proceed; --yes skips the question).
 #   5. Backs up installer.conf, wg0.conf, clients/ and the previous
 #      installed tree under <base>/backups/update-<timestamp>/.
-#   6. Replaces only code: /usr/local/bin/wg, the lib/agent/web
+#   6. Replaces only code: /usr/local/bin/wireguard, the lib/agent/web
 #      trees, VERSION and update.sh itself, and the systemd units
 #      when they changed. Configuration, users.db, tokens, secrets
 #      and all client data (clients/, exports/, wg0.conf) are
 #      preserved and never overwritten or deleted.
+#      0.2.1 rename: a legacy /usr/local/bin/wg (0.2.0 CLI) is
+#      removed — no shim is left at the old path, because a file
+#      named `wg` there would shadow the system binary again.
 #   7. Restarts wireguard-agent and wireguard-gui ONLY when they
 #      are enabled/running (GUI on); when the GUI is off they stay
 #      stopped/disabled. wg-quick and the WireGuard interface are
 #      NEVER restarted or touched — tunnels stay up through an
 #      update.
-#   8. Verifies the update with a real check: `wg status` must
+#   8. Verifies the update with a real check: `wireguard status` must
 #      succeed, and when the GUI is on the agent health endpoint
 #      (localhost:51822/health) must answer ok. A failed
 #      verification is reported clearly with the backup path; the
@@ -52,7 +55,11 @@ SYSTEMCTL_BIN="${WG_UPDATE_SYSTEMCTL_BIN:-systemctl}"
 REF="${WG_UPDATE_REF:-main}"
 ARCHIVE_URL="${WG_UPDATE_ARCHIVE_URL:-$REPOSITORY/archive/$REF.tar.gz}"
 LIB_DIR="$PREFIX/lib/wireguard-installer"
-WG_BIN="$PREFIX/bin/wg"
+WG_BIN="$PREFIX/bin/wireguard"
+# Legacy 0.2.0 CLI path: updated from it, then removed (see the
+# rename step below). Never a shim — a file named `wg` in $PREFIX/bin
+# would shadow the system binary again.
+LEGACY_BIN="$PREFIX/bin/wg"
 TEMP_DIR=""
 BACKUP_DIR=""
 ALLOW_DOWNGRADE=0
@@ -121,9 +128,10 @@ done
 [[ "${WG_SKIP_ROOT_CHECK:-0}" == "1" ]] || [[ $EUID -eq 0 ]] || { echo "ERROR: Run as root."; exit 1; }
 
 # 1. An update requires an existing installation. Anything else is a
-# first install and belongs to install.sh.
-if [[ ! -f "$BASE/installer.conf" ]] || [[ ! -x "$WG_BIN" ]]; then
-    fail "No wireguard-installer installation found (needs $BASE/installer.conf and $WG_BIN). Run install.sh for a first installation:
+# first install and belongs to install.sh. A legacy 0.2.0 install
+# (CLI at /usr/local/bin/wg) counts as installed and is migrated.
+if [[ ! -f "$BASE/installer.conf" ]] || { [[ ! -x "$WG_BIN" ]] && [[ ! -x "$LEGACY_BIN" ]]; }; then
+    fail "No wireguard-installer installation found (needs $BASE/installer.conf and $WG_BIN or the legacy $LEGACY_BIN). Run install.sh for a first installation:
   curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/install.sh | sudo bash"
 fi
 [[ -f "$LIB_DIR/VERSION" ]] || fail "Installed VERSION file is missing: $LIB_DIR/VERSION"
@@ -143,7 +151,7 @@ elif [[ -n "$SCRIPT_PATH" && -f "$SCRIPT_PATH" ]]; then
     # When update.sh runs from the installed tree itself, that copy
     # is the installed version, not an update source.
     if [[ "$_script_dir" != "$_lib_real" ]] \
-        && [[ -f "$_script_dir/bin/wg" && -f "$_script_dir/lib/common.sh" \
+        && [[ -f "$_script_dir/bin/wireguard" && -f "$_script_dir/lib/common.sh" \
         && -f "$_script_dir/agent/server.js" && -f "$_script_dir/VERSION" ]]; then
         SOURCE_ROOT="$_script_dir"
     fi
@@ -165,7 +173,7 @@ if [[ -z "$SOURCE_ROOT" ]]; then
     SOURCE_ROOT="$TEMP_DIR/source"
 fi
 
-for _f in bin/wg lib/common.sh lib/config.sh agent/server.js agent/wireguard-agent.service web/server/server.js web/wireguard-gui.service scripts/migrate.sh install.sh update.sh uninstall.sh VERSION; do
+for _f in bin/wireguard lib/common.sh lib/config.sh agent/server.js agent/wireguard-agent.service web/server/server.js web/wireguard-gui.service scripts/migrate.sh install.sh update.sh uninstall.sh VERSION; do
     [[ -f "$SOURCE_ROOT/$_f" ]] || fail "Update source is incomplete (missing $_f)."
 done
 NEW_VERSION="$(tr -d '[:space:]' < "$SOURCE_ROOT/VERSION")"
@@ -195,6 +203,11 @@ AGENT_PORT="$(config_value AGENT_PORT 51822)"
 info ""
 info "Update plan:"
 info "  Version:   $OLD_VERSION -> $NEW_VERSION"
+if [[ -x "$LEGACY_BIN" ]]; then
+    info "  Rename:    CLI moves from $LEGACY_BIN to $WG_BIN;"
+    info "             the legacy binary is removed (no shim — a file"
+    info "             named wg there would shadow the system binary again)."
+fi
 info "  Replaced:  $WG_BIN, $LIB_DIR/lib, $LIB_DIR/agent, $LIB_DIR/web,"
 info "             $LIB_DIR/VERSION, $LIB_DIR/update.sh, systemd units (when changed)"
 info "  Preserved: installer.conf, users.db, agent-token (+ hash),"
@@ -216,7 +229,7 @@ if [[ "$YES" == "0" ]]; then
         fail "No terminal for the confirmation question. Pass --yes to update without asking."
     fi
     _answer=""
-    if ! read -r -p "Proceed with the update? [Y/n]: " _answer <&"$_tty_fd" 2>/dev/null; then
+    if ! read -r -p "Proceed with the update? [Y/n]: " _answer <&"$_tty_fd"; then
         [[ "$_tty_fd" == "3" ]] && exec 3<&-
         fail "Update aborted (could not read an answer)."
     fi
@@ -240,7 +253,20 @@ info "Backup created: $BACKUP_DIR"
 
 # 6. Replace only code. Configuration, users, tokens, secrets and
 # all client data live in $BASE and are never touched here.
-install -m 755 "$SOURCE_ROOT/bin/wg" "$WG_BIN"
+install -m 755 "$SOURCE_ROOT/bin/wireguard" "$WG_BIN"
+# 0.2.1 rename: remove the legacy CLI — but ONLY when it really is
+# the CLI script (header marker). A file named `wg` that is not
+# the CLI (e.g. a system binary placed there) must never be
+# deleted; leaving it is safe, because nothing named `wg` shadows
+# anything anymore once the CLI is called `wireguard`.
+if [[ -e "$LEGACY_BIN" ]]; then
+    if head -c 2048 "$LEGACY_BIN" 2>/dev/null | grep -q 'wireguard-installer CLI'; then
+        rm -f "$LEGACY_BIN"
+        info "Removed legacy CLI: $LEGACY_BIN"
+    else
+        echo "WARNING: $LEGACY_BIN is not the wireguard-installer CLI; leaving it in place."
+    fi
+fi
 rm -rf "${LIB_DIR:?}/lib" && cp -r "$SOURCE_ROOT/lib" "$LIB_DIR/lib"
 rm -rf "${LIB_DIR:?}/agent" && cp -r "$SOURCE_ROOT/agent" "$LIB_DIR/agent"
 # The Express backend (wireguard-gui user) requires agent/lib/*,
@@ -338,10 +364,14 @@ fi
 # update: files are already replaced, so the backup path is
 # printed for a manual restore instead of silently continuing.
 info "Verifying the update..."
-if ! WG_BASE="$BASE" WG_LIB_DIR="$LIB_DIR/lib" "$WG_BIN" status >/dev/null 2>&1; then
-    fail "Update verification failed: 'wg status' did not succeed. Files were already replaced; the backup is at $BACKUP_DIR."
+# Bound the verification with `timeout`: a hung `wireguard status` (e.g.
+# the old self-recursion deadlock, where the CLI re-invoked itself
+# and blocked on its own lock) must fail fast instead of hanging
+# the update forever.
+if ! WG_BASE="$BASE" WG_LIB_DIR="$LIB_DIR/lib" timeout 30 "$WG_BIN" status >/dev/null 2>&1; then
+    fail "Update verification failed: 'wireguard status' did not succeed. Files were already replaced; the backup is at $BACKUP_DIR."
 fi
-info "Verification: wg status OK."
+info "Verification: wireguard status OK."
 if [[ "$GUI_ENABLED" == "yes" ]]; then
     _health_url="${WG_UPDATE_AGENT_HEALTH_URL:-http://127.0.0.1:$AGENT_PORT/health}"
     if ! command -v curl >/dev/null 2>&1; then

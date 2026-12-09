@@ -5,7 +5,7 @@
 # creating a WireGuard peer never creates a user: peers and users
 # are strictly separate (clients table/files vs users.db).
 #
-# Roles are data, not code: `wg user create-role` registers a new
+# Roles are data, not code: `wireguard user create-role` registers a new
 # role with its permissions in users.db; the agent enforces the
 # permissions from the database on every request. The CLI runs as
 # root and bypasses GUI permissions by design.
@@ -16,7 +16,7 @@
 # Node helper is even started.
 # shellcheck shell=bash
 
-# _user_cli: the Node helper behind `wg user ...`.
+# _user_cli: the Node helper behind `wireguard user ...`.
 _user_cli() {
     local dir
     dir="$(_agent_dir)"
@@ -35,7 +35,7 @@ _user_cli() {
 _require_gui() {
     if [[ "$GUI_ENABLED" != "yes" ]]; then
         log_error "User management requires the web GUI to be enabled."
-        log_error "Run: wg gui on"
+        log_error "Run: wireguard gui on"
         return 1
     fi
 }
@@ -54,11 +54,11 @@ user_create() {
             --password) password="${2:-}"; shift 2 ;;
             --email) email="${2:-}"; shift 2 ;;
             --display-name) display_name="${2:-}"; shift 2 ;;
-            *) log_error "Unknown option for wg user create: $1"; return 1 ;;
+            *) log_error "Unknown option for wireguard user create: $1"; return 1 ;;
         esac
     done
     [[ -n "$username" && -n "$role" && -n "$email" ]] || {
-        log_error "Usage: wg user create <username> --role <role> --email <mail> [--password <pw>] [--display-name <name>]"
+        log_error "Usage: wireguard user create <username> --role <role> --email <mail> [--password <pw>] [--display-name <name>]"
         return 1
     }
     local args=("create" "$username" --role "$role" --email "$email")
@@ -80,11 +80,11 @@ user_set_role() {
         case "$1" in
             "") shift ;;
             --role) role="${2:-}"; shift 2 ;;
-            *) log_error "Unknown option for wg user set-role: $1"; return 1 ;;
+            *) log_error "Unknown option for wireguard user set-role: $1"; return 1 ;;
         esac
     done
     [[ -n "$username" && -n "$role" ]] || {
-        log_error "Usage: wg user set-role <username> --role <role>"
+        log_error "Usage: wireguard user set-role <username> --role <role>"
         return 1
     }
     _user_cli set-role "$username" --role "$role"
@@ -100,7 +100,7 @@ user_set_email() {
     # second argument must reach the Node helper (which rejects it
     # with "E-mail address is required"), not be swallowed here.
     [[ -n "$username" && "$email" != "__missing__" ]] || {
-        log_error "Usage: wg user set-email <username> <email>"
+        log_error "Usage: wireguard user set-email <username> <email>"
         return 1
     }
     _user_cli set-email "$username" "$email"
@@ -116,11 +116,11 @@ user_create_role() {
             "") shift ;;
             --permissions) permissions="${2:-}"; shift 2 ;;
             --description) description="${2:-}"; shift 2 ;;
-            *) log_error "Unknown option for wg user create-role: $1"; return 1 ;;
+            *) log_error "Unknown option for wireguard user create-role: $1"; return 1 ;;
         esac
     done
     [[ -n "$role" && -n "$permissions" ]] || {
-        log_error "Usage: wg user create-role <role> --permissions <p1,p2,...> [--description <text>]"
+        log_error "Usage: wireguard user create-role <role> --permissions <p1,p2,...> [--description <text>]"
         return 1
     }
     if [[ -n "$description" ]]; then
@@ -139,7 +139,7 @@ user_reset_password() {
     _require_gui || return 1
     local username="${1:-}"
     [[ -n "$username" ]] || {
-        log_error "Usage: wg user reset-password <username>"
+        log_error "Usage: wireguard user reset-password <username>"
         return 1
     }
     _user_cli reset-password "$username"
@@ -149,13 +149,13 @@ user_delete() {
     _require_gui || return 1
     local username="${1:-}"
     [[ -n "$username" ]] || {
-        log_error "Usage: wg user delete <username>"
+        log_error "Usage: wireguard user delete <username>"
         return 1
     }
     _user_cli delete "$username"
 }
 
-# user_cmd <create|list|set-role|set-email|create-role|list-roles|reset-password|delete>: dispatch for `wg user ...`.
+# user_cmd <create|list|set-role|set-email|create-role|list-roles|reset-password|delete>: dispatch for `wireguard user ...`.
 user_cmd() {
     case "${1:-}" in
         create) shift; user_create "$@" ;;

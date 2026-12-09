@@ -84,7 +84,7 @@ _new_token() {
 # time so the grant can never go stale: the installer creates the
 # token AFTER the install-time grant ran (web_install), and a
 # manual token-create/rotate would otherwise leave the backend
-# locked out until the next `wg gui on`. Skipped silently when
+# locked out until the next `wireguard gui on`. Skipped silently when
 # the group does not exist (CLI-only install, no GUI user yet).
 # The token hash stays 600 root-only — only the agent reads it.
 _grant_gui_read() {
@@ -175,7 +175,7 @@ _audit_token_action() {
 # unless --force is given.
 agent_token_create() {
     if [[ -f "$AGENT_TOKEN_FILE" && "${1:-}" != "--force" ]]; then
-        log_error "An agent token already exists. Use: wg agent token-rotate"
+        log_error "An agent token already exists. Use: wireguard agent token-rotate"
         return 1
     fi
     local token
@@ -287,7 +287,7 @@ gui_status() {
     agent_status
 }
 
-# gui_cmd <on|off|status>: dispatch for `wg gui ...`.
+# gui_cmd <on|off|status>: dispatch for `wireguard gui ...`.
 gui_cmd() {
     case "${1:-}" in
         on) gui_on ;;

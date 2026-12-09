@@ -34,7 +34,7 @@ on the privileged agent and works with file storage.
 - Backup of `wg0.conf` before every change, file locking, and config
   validation with `wg-quick strip` before anything is applied.
 - File storage: `wg0.conf` plus one directory per client under
-  `<base>/clients/` are the source of truth. `wg doctor` / `wg sync`
+  `<base>/clients/` are the source of truth. `wireguard doctor` / `wireguard sync`
   regenerate `wg0.conf` from the client directories. SQLite is used
   only where the GUI needs it: GUI logins/roles/permissions in
   `users.db` and the audit log in `audit.db` (both mode 600, via the
@@ -52,7 +52,7 @@ on the privileged agent and works with file storage.
   [docs/GUI.md](docs/GUI.md).
 - GUI user management (`/users`, superadmin): list, create,
   change role, delete and reset-password tokens — the GUI
-  alternative to `wg user ...`, same `users.db`. Last login is
+  alternative to `wireguard user ...`, same `users.db`. Last login is
   shown per user.
 - GUI settings (`/settings`, superadmin): App title/URL, reverse
   proxy (trust proxy), IP forwarding, endpoint, client DNS,
@@ -63,7 +63,7 @@ on the privileged agent and works with file storage.
   the password lives in a separate mode-600 file, never in
   `installer.conf`) and a "Send test e-mail" action.
   See [docs/GUI.md](docs/GUI.md).
-- GUI languages: German (default), English (fallback) and
+- GUI languages: English (default), German and
   Russian, switchable in the header, persisted in the browser.
   See [docs/GUI.md](docs/GUI.md).
 - Generic and reusable: no hardcoded host, IP or endpoint. All settings
@@ -103,8 +103,8 @@ Use the web GUI (the privileged agent will run)? [y/N]
 - **GUI off (default):** the agent service is installed but
   **disabled and stopped** — it does not run and listens on no
   port. The GUI backend is installed too, but also disabled and
-  stopped. Enable both later with `sudo wg gui on`; disable them
-  with `sudo wg gui off`.
+  stopped. Enable both later with `sudo wireguard gui on`; disable them
+  with `sudo wireguard gui off`.
 
 The agent is a small Node.js service (stdlib only, zero
 dependencies) and the **only** component that performs privileged
@@ -125,7 +125,7 @@ Security, in short (full reference: [docs/AGENT.md](docs/AGENT.md)):
   roles: `user` (dashboard + own account), `manager` (users +
   clients), `developer` (server only), `superadmin` (`*`,
   everything). A WireGuard peer is NOT a user; new users only
-  via `wg user create` (root, GUI on) — no self-registration.
+  via `wireguard user create` (root, GUI on) — no self-registration.
   Full model: [docs/SECURITY.md](docs/SECURITY.md).
 - Initial superadmin: username `superadmin`, password `superadmin`,
   e-mail `superadmin@local`. These are **example data, not real
@@ -139,7 +139,7 @@ Security, in short (full reference: [docs/AGENT.md](docs/AGENT.md)):
   the agent/GUI log at the first GUI start ("Initial superadmin
   login: superadmin / superadmin — change on first login"), and
   never again. Every other user needs a real, valid, unique e-mail
-  (`wg user create` and `/users` both require one).
+  (`wireguard user create` and `/users` both require one).
 
 ## Installation
 
@@ -195,11 +195,11 @@ sudo ./install.sh
 Then manage clients with:
 
 ```bash
-sudo wg clients   # interactive menu
-sudo wg add alice
-sudo wg list
-sudo wg export alice
-sudo wg revoke alice
+sudo wireguard clients   # interactive menu
+sudo wireguard add alice
+sudo wireguard list
+sudo wireguard export alice
+sudo wireguard revoke alice
 ```
 
 ## Updating
@@ -213,7 +213,7 @@ curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer
 ```
 
 It refuses when no installation exists (it needs
-`<base>/installer.conf` and `/usr/local/bin/wg`) and points at
+`<base>/installer.conf` and `/usr/local/bin/wireguard`) and points at
 `install.sh` instead. It shows the installed version → the new
 version first: already up to date exits 0 and changes nothing (no
 backup); a downgrade is refused unless `--allow-downgrade` is
@@ -221,7 +221,7 @@ given. Then it shows the plan (old → new version, what is
 replaced, what is preserved, which services restart) and asks
 once — Enter proceeds, `--yes` skips the question.
 
-What is replaced is only code: `/usr/local/bin/wg`, `lib/`,
+What is replaced is only code: `/usr/local/bin/wireguard`, `lib/`,
 `agent/`, `web/` (backend + frontend dist), `VERSION`,
 `update.sh` itself and the systemd units when they changed.
 The backend's npm dependencies (express) are installed by the
@@ -242,7 +242,7 @@ first under `<base>/backups/update-<timestamp>/`. The
 they are enabled/running (GUI on); with the GUI off they stay
 stopped/disabled. `wg-quick@<interface>` and the WireGuard
 interface are never restarted or touched — tunnels stay up.
-Afterwards `update.sh` verifies with a real check (`wg status`
+Afterwards `update.sh` verifies with a real check (`wireguard status`
 must succeed; with the GUI on, the agent health endpoint
 `localhost:51822/health` must answer ok). If verification fails,
 the failure and the backup path are reported clearly — there is
@@ -279,7 +279,7 @@ Default base: `/etc/wireguard`.
 | `<base>/agent-identity-secret` | Shared HMAC secret for user identity tokens (600) |
 | `<base>/express-session-secret` | HMAC secret for GUI login sessions (600) |
 | `<base>/express-session-revocations.json` | Revoked GUI sessions (600) |
-| `/usr/local/bin/wg` | The CLI |
+| `/usr/local/bin/wireguard` | The CLI |
 | `/usr/local/lib/wireguard-installer/lib/` | CLI library modules |
 | `/usr/local/lib/wireguard-installer/agent/` | Privileged agent (Node.js, always installed) |
 | `/usr/local/lib/wireguard-installer/web/` | Web GUI: Express backend + React build (always installed) |
@@ -309,14 +309,14 @@ The file is parsed, never sourced or executed. See
 See [docs/CLI.md](docs/CLI.md). The short version:
 
 ```text
-wg clients | list | add [name] | revoke <name> | export <name> | status
-wg server start|stop|restart|status|show
-wg doctor | wg sync
-wg gui on|off|status
-wg agent status|start|stop|restart|token-create|token-rotate|identity-secret-rotate
-wg web status|start|stop|restart
-wg user create <name> --role <role> | list | reset-password <name> | delete <name>
-wg --help | wg --version
+wireguard clients | list | add [name] | revoke <name> | export <name> | status
+wireguard server start|stop|restart|status|show
+wireguard doctor | wireguard sync
+wireguard gui on|off|status
+wireguard agent status|start|stop|restart|token-create|token-rotate|identity-secret-rotate
+wireguard web status|start|stop|restart
+wireguard user create <name> --role <role> | list | reset-password <name> | delete <name>
+wireguard --help | wireguard --version
 ```
 
 ## Migration from a v1 installation
@@ -353,14 +353,14 @@ client named after the client directory (e.g. `android-s22`,
 rewrites ONLY the comment line above the peer block in `wg0.conf`
 from `# <whatever>` to `# Client: <name>`; the original comment is
 preserved as an extra line directly below the marker (a later
-`wg sync` rebuilds peer blocks and drops that preserved line).
+`wireguard sync` rebuilds peer blocks and drops that preserved line).
 That is a comment-only change — WireGuard ignores comments, so
 tunnels are unaffected — and a full backup exists before any write.
 The client directory is kept as-is (keys, `.conf`, extra
 `AllowedIPs` like `10.255.250.1/32` preserved); an export profile
 is generated only if missing. Peers WITHOUT a matching client
 directory stay unmanaged and verbatim unless adopted via `--adopt
-<ip>=<name>` or interactively. After adoption `wg list` shows them
+<ip>=<name>` or interactively. After adoption `wireguard list` shows them
 as managed clients. `scripts/migrate.sh --force` on an
 already-migrated install re-adopts peers that are still unmanaged
 — no re-install needed.

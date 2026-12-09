@@ -109,7 +109,7 @@ function usersRouter(config, agentToken, sessionSecret) {
 
   // POST /api/users/:username/reset-token: issue a one-time reset
   // token for a user. This is the SAME flow as
-  // `wg user reset-password` — the token is created by the agent
+  // `wireguard user reset-password` — the token is created by the agent
   // (1 hour, single use) and consumed by POST
   // /api/auth/forgot-password. The token is returned once, shown
   // once in the UI, and never logged.

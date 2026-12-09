@@ -92,7 +92,7 @@ fi
 # Local clone? The repo must sit next to this file.
 if [[ -n "$SCRIPT_DIR" \
     && -f "$SCRIPT_DIR/lib/common.sh" \
-    && -f "$SCRIPT_DIR/bin/wg" \
+    && -f "$SCRIPT_DIR/bin/wireguard" \
     && -f "$SCRIPT_DIR/agent/server.js" ]]; then
     : # local mode: SCRIPT_DIR stays as-is, no download.
 else
@@ -127,7 +127,7 @@ else
         || { echo "ERROR: Could not download the repository archive from GitHub."; exit 1; }
     tar -xzf "$TEMP_DIR/wireguard-installer.tar.gz" --strip-components=1 -C "$TEMP_DIR/source" \
         || { echo "ERROR: Could not extract the downloaded repository archive."; exit 1; }
-    for _f in lib/common.sh lib/config.sh bin/wg agent/server.js scripts/migrate.sh install.sh VERSION; do
+    for _f in lib/common.sh lib/config.sh bin/wireguard agent/server.js scripts/migrate.sh install.sh VERSION; do
         [[ -f "$TEMP_DIR/source/$_f" ]] || { echo "ERROR: Downloaded archive is incomplete (missing $_f)."; exit 1; }
     done
     mv "$TEMP_DIR/source" "$_dest" \
@@ -136,7 +136,7 @@ else
     SCRIPT_DIR="$_dest"
 fi
 
-VERSION="$(cat "$SCRIPT_DIR/VERSION" 2>/dev/null || echo "0.2.0")"
+VERSION="$(cat "$SCRIPT_DIR/VERSION" 2>/dev/null || echo "0.2.1")"
 DRY_RUN="${WG_INSTALL_DRY_RUN:-0}"
 
 # shellcheck source=/dev/null
@@ -202,10 +202,14 @@ detect_public_ip() {
 # yet — e.g. after a standalone scripts/migrate.sh run) is NOT
 # refused: install proceeds via finish_after_migrate().
 refuse_if_installed() {
-    local base="$1" wg_bin
-    wg_bin="${WG_INSTALL_PREFIX:-/usr/local}/bin/wg"
-    if [[ -f "$base/installer.conf" && -x "$wg_bin" ]]; then
-        printf 'ERROR: wireguard-installer is already installed (found %s/installer.conf and %s).\n' "$base" "$wg_bin"
+    local base="$1" wg_bin legacy_bin found_bin
+    wg_bin="${WG_INSTALL_PREFIX:-/usr/local}/bin/wireguard"
+    legacy_bin="${WG_INSTALL_PREFIX:-/usr/local}/bin/wg"
+    found_bin=""
+    [[ -x "$wg_bin" ]] && found_bin="$wg_bin"
+    [[ -z "$found_bin" && -x "$legacy_bin" ]] && found_bin="$legacy_bin"
+    if [[ -f "$base/installer.conf" && -n "$found_bin" ]]; then
+        printf 'ERROR: wireguard-installer is already installed (found %s/installer.conf and %s).\n' "$base" "$found_bin"
         printf 'Re-running install.sh would silently re-ask every question and leave the running agent/GUI on the old code.\n'
         printf 'Update instead:\n'
         printf '  curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/update.sh | sudo bash\n'
@@ -279,7 +283,7 @@ install_cli_agent_gui() {
     # Install the CLI.
     if [[ "$DRY_RUN" == "1" ]]; then
         mkdir -p "$BASE/.dry-run"
-        cp "$SCRIPT_DIR/bin/wg" "$BASE/.dry-run/wg"
+        cp "$SCRIPT_DIR/bin/wireguard" "$BASE/.dry-run/wireguard"
         cp -r "$SCRIPT_DIR/lib" "$BASE/.dry-run/lib"
         cp "$SCRIPT_DIR/VERSION" "$BASE/.dry-run/VERSION"
         cp "$SCRIPT_DIR/update.sh" "$BASE/.dry-run/update.sh"
@@ -289,7 +293,7 @@ install_cli_agent_gui() {
         cp -r "$SCRIPT_DIR/lib" /usr/local/lib/wireguard-installer/lib
         cp "$SCRIPT_DIR/VERSION" /usr/local/lib/wireguard-installer/VERSION
         install -m 755 "$SCRIPT_DIR/update.sh" /usr/local/lib/wireguard-installer/update.sh
-        install -m 755 "$SCRIPT_DIR/bin/wg" /usr/local/bin/wg
+        install -m 755 "$SCRIPT_DIR/bin/wireguard" /usr/local/bin/wireguard
         if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
             systemctl enable --now "wg-quick@$WG_IF" || echo "WARNING: Could not start wg-quick@$WG_IF yet."
         else
@@ -311,7 +315,7 @@ install_cli_agent_gui() {
         if [[ "$GUI_ENABLED" == "yes" ]]; then
             printf 'enabled\n' > "$BASE/.dry-run/agent-service"
             echo "(dry run: agent service would be enabled and started)"
-            echo "(dry run: token and superadmin would be created on first 'wg gui on')"
+            echo "(dry run: token and superadmin would be created on first 'wireguard gui on')"
         else
             printf 'disabled\n' > "$BASE/.dry-run/agent-service"
             echo "(dry run: agent service would be disabled and stopped)"
@@ -331,17 +335,17 @@ install_cli_agent_gui() {
                 systemctl enable --now wireguard-agent || echo "WARNING: Could not start wireguard-agent yet."
                 # First GUI activation: create the agent token (shown
                 # once) and the initial superadmin account. Both are
-                # also created by `wg gui on`; this is the same step,
+                # also created by `wireguard gui on`; this is the same step,
                 # run here because the GUI was chosen at install time.
                 # The superadmin uses fixed example credentials
                 # (superadmin / superadmin, superadmin@local) — see
                 # agent/lib/users.js; they MUST be changed on first
                 # login, and the agent logs them once at first start.
-                /usr/local/bin/wg agent token-create || echo "WARNING: Could not create the agent token yet; run: wg agent token-create"
+                /usr/local/bin/wireguard agent token-create || echo "WARNING: Could not create the agent token yet; run: wireguard agent token-create"
                 node /usr/local/lib/wireguard-installer/agent/user-cli.js ensure-superadmin || echo "WARNING: Could not create the superadmin account yet."
             else
                 systemctl disable --now wireguard-agent 2>/dev/null || true
-                echo "Agent installed but not running (GUI is off). Enable it later with: wg gui on"
+                echo "Agent installed but not running (GUI is off). Enable it later with: wireguard gui on"
             fi
         else
             echo "No systemd found; the agent files are installed, but the service cannot be started here."
@@ -370,7 +374,7 @@ print_summary() {
     echo "Web GUI:      always installed; service runs only when the GUI is enabled (http://127.0.0.1:51823 by default)"
     echo "Base path:    $BASE"
     echo "Server public key: $server_public"
-    echo "Manage clients with: wg clients"
+    echo "Manage clients with: wireguard clients"
     if [[ "$GUI_ENABLED" == "yes" ]]; then
         echo "Agent token and superadmin account were created above (token shown once)."
         echo "Change the superadmin password on first login."
@@ -402,7 +406,7 @@ finish_after_migrate() {
         done
         if [[ "$GUI_ENABLED" == "yes" ]] && ! command -v node >/dev/null 2>&1; then
             echo "WARNING: Node.js was not found, so the agent cannot run."
-            echo "The GUI is set to no. Install Node.js and run: wg gui on"
+            echo "The GUI is set to no. Install Node.js and run: wireguard gui on"
             GUI_ENABLED="no"
         fi
     fi
@@ -500,7 +504,7 @@ main() {
     # are still installed, but the service stays off.
     if [[ "$GUI_ENABLED" == "yes" ]] && ! command -v node >/dev/null 2>&1; then
         echo "WARNING: Node.js was not found, so the agent cannot run."
-        echo "The GUI is set to no. Install Node.js and run: wg gui on"
+        echo "The GUI is set to no. Install Node.js and run: wireguard gui on"
         GUI_ENABLED="no"
     fi
 

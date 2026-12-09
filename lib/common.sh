@@ -29,6 +29,8 @@ require_root() {
 # Acquire an exclusive lock so two wg invocations cannot race.
 # The lock file can be overridden with WG_LOCK_FILE (tests).
 # Callers must keep file descriptor 9 open for the process lifetime.
+# The wait is bounded (WG_LOCK_TIMEOUT seconds, default 10): a
+# stuck lock fails instead of deadlocking forever.
 acquire_lock() {
     local lock_file="${WG_LOCK_FILE:-/run/lock/wg-client-manager.lock}"
     local lock_dir
@@ -43,7 +45,7 @@ acquire_lock() {
         die "Cannot open lock file: $lock_file"
     fi
     exec 9>"$lock_file"
-    flock -x 9 2>/dev/null || die "Cannot acquire lock: $lock_file"
+    flock -w "${WG_LOCK_TIMEOUT:-10}" -x 9 2>/dev/null || die "Cannot acquire lock: $lock_file"
 }
 
 # Client names: 1-32 chars, letters, digits, hyphen, underscore.

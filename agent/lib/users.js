@@ -23,7 +23,7 @@
 //
 // Password reset: a one-time reset token (hash + 1-hour expiry in
 // the users table). The token is issued either by the operator
-// (`wg user reset-password`, handed to the user out of band) or by
+// (`wireguard user reset-password`, handed to the user out of band) or by
 // e-mail (forgot-password request, see agent/lib/mail.js): the
 // token itself is the same, single-use mechanism in both cases.
 // E-mail is REQUIRED for every user (schema: NOT NULL UNIQUE),
@@ -491,7 +491,7 @@ async function skipFirstLogin(config, username) {
 // asks for both. `superadmin@local` is the ONE documented
 // exception to the e-mail rule: it is inserted directly, never
 // through validateEmail (which rightly rejects it — no dot in
-// the domain), and `wg user create` / the GUI still require a
+// the domain), and `wireguard user create` / the GUI still require a
 // real address for every other user. Returns { created: true } when it created
 // the account, false when users already exist.
 const INITIAL_SUPERADMIN_USER = 'superadmin';

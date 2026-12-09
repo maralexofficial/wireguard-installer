@@ -7,8 +7,9 @@
 // No new runtime dependency beyond i18next/react-i18next, no
 // HTTP backend, no build-time code generation.
 //
-// Languages: German is the default (Alex is German), English is
-// the fallback for missing keys. Russian exists as a third
+// Languages: English is the default when the user has not chosen
+// one; German and Russian are available in the switcher. English
+// is also the fallback for missing keys. Russian exists as a third
 // language; see docs/GUI.md for its coverage note.
 // The choice is persisted in localStorage ("wg-lang").
 //
@@ -32,7 +33,7 @@ export type LanguageCode = (typeof SUPPORTED_LANGUAGES)[number]["code"];
 export const NAMESPACES = ["common", "auth", "dashboard", "clients", "server", "settings", "users", "account"] as const;
 
 const STORAGE_KEY = "wg-lang";
-export const DEFAULT_LANGUAGE: LanguageCode = "de";
+export const DEFAULT_LANGUAGE: LanguageCode = "en";
 
 export function storedLanguage(): LanguageCode {
   try {
@@ -65,7 +66,14 @@ const lazyBackend: BackendModule = {
   },
 };
 
-void i18n
+// i18nReady: resolves when the translations for the active
+// language are loaded. main.tsx waits for it before the first
+// render, so no raw translation keys are ever painted on a cold
+// load (the lazy backend + useSuspense: false used to render
+// before any JSON arrived, and t() returned the key). All
+// namespaces for the active language are in `ns`, so init
+// resolving means they are loaded.
+export const i18nReady = i18n
   .use(lazyBackend)
   .use(initReactI18next)
   .init({

@@ -22,7 +22,7 @@ function main() {
     config = loadConfig();
     agentToken = loadAgentToken(config);
     if (!agentToken) {
-      throw new Error(`Missing agent token file: ${config.AGENT_TOKEN_FILE} (run: wg gui on, or wg agent token-create).`);
+      throw new Error(`Missing agent token file: ${config.AGENT_TOKEN_FILE} (run: wireguard gui on, or wireguard agent token-create).`);
     }
     sessionSecret = loadSessionSecret(config);
   } catch (err) {

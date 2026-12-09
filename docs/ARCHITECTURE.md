@@ -7,7 +7,7 @@
   Linux server. Installs WireGuard, generates the server config, and
   manages clients from a Bash CLI, with file storage. The web GUI docks on the privileged
   agent and works with file storage.
-- **Current version:** 0.2.0
+- **Current version:** 0.2.1
 - **Status:** Phase 3 — web GUI (Express + React), verified locally
   with mocked WireGuard tools and a real browser at phone width.
   No deployment to a production server yet.
@@ -37,7 +37,7 @@
 | `install.sh` | Interactive first-time installer |
 | `update.sh` | Update an installed host to a new version (the only supported update path) |
 | `uninstall.sh` | Stops the service, removes the CLI, optionally deletes the base dir |
-| `bin/wg` | CLI entry point: dispatch and menu only |
+| `bin/wireguard` | CLI entry point: dispatch and menu only |
 | `lib/common.sh` | Logging, root/lock, validation, backup, config validation |
 | `lib/config.sh` | Config parsing (data, never sourced) and derived paths |
 | `lib/network.sh` | Next free client name and tunnel IP |
@@ -46,9 +46,9 @@
 | `lib/clients.sh` | add / list / revoke / export |
 | `lib/server.sh` | Server start/stop/restart/status/show |
 | `lib/sync.sh` | Regenerate `wg0.conf` from storage, validate, apply live |
-| `lib/agent.sh` | Agent token/identity secret, systemd service, GUI toggle (`wg gui`, `wg agent`) |
-| `lib/web.sh` | Web GUI install/manage (`wg web`, GUI service, secret access for the backend user) |
-| `lib/user.sh` | GUI user management (`wg user ...`, root CLI only) |
+| `lib/agent.sh` | Agent token/identity secret, systemd service, GUI toggle (`wireguard gui`, `wireguard agent`) |
+| `lib/web.sh` | Web GUI install/manage (`wireguard web`, GUI service, secret access for the backend user) |
+| `lib/user.sh` | GUI user management (`wireguard user ...`, root CLI only) |
 | `web/server/` | Express backend (unprivileged): `server.js` entry, `app.js` factory, `lib/` (config, session, revocations, agentClient, auth, validate), `routes/` (auth, clients, server, users, settings) |
 | `web/frontend/` | React 19 + TypeScript + Vite app: `src/pages/` (one per route), `src/components/` (Layout, DataTable, ConfirmDialog, Toast, StatCard, QrCode), `src/components/ui/` (vendored TailAdmin components), `src/lib/` (api, permissions, auth) |
 | `web/wireguard-gui.service` | systemd unit template for the Express backend |
@@ -75,7 +75,7 @@
     tests); writes `<base>/installer.conf`, `<base>/wg0.conf`.
   - Dependencies: `wg`, `apt-get` (optional), `sqlite3` (only when
     the GUI is on: `users.db` + `audit.db`).
-- **CLI (`bin/wg`):**
+- **CLI (`bin/wireguard`):**
   - Responsibility: parse the command, load config, take the lock,
     dispatch to a lib function.
   - Inputs / outputs: argv; stdout/stderr.
@@ -103,7 +103,7 @@
     `--allow-downgrade`, shows the plan and asks once, backs up
     first (`<base>/backups/update-<timestamp>/`), replaces only
     code, restarts agent/GUI only when enabled/running, never
-    touches `wg-quick` or `wg0.conf`, verifies with `wg status`
+    touches `wg-quick` or `wg0.conf`, verifies with `wireguard status`
     (+ agent health when the GUI is on). No automatic rollback.
   - Dependencies: `curl`/`tar` for the remote tarball, `systemctl`,
     `wg`, the agent health endpoint.
@@ -134,7 +134,7 @@
     Peers and users are strictly separate. Users are created only
     via the root CLI or the API with `users:create` — no
     self-registration. The GUI (`/users`, superadmin) and the CLI
-    (`wg user ...`, incl. `set-role`) manage the same database;
+    (`wireguard user ...`, incl. `set-role`) manage the same database;
     role changes share the `updateUserRole` guard (no self-change
     via the GUI, never demote the last superadmin).
   - Dependencies: `sqlite3`, Node `crypto` (scrypt, HMAC).
@@ -172,7 +172,7 @@
     settings / users pages; permission-aware UI (hides what the
     role may not do — UX only, never enforcement); mobile-first
     tables; i18n (react-i18next, `src/locales/<lang>/
-    <namespace>.json`, German default, English fallback,
+    <namespace>.json`, English default, German available, English fallback,
     Russian, language switcher in the header, persisted in
     `localStorage`).
   - Inputs / outputs: the Express `/api` only; never the agent.
@@ -185,7 +185,7 @@
 Add a client (file storage — the only storage):
 
 ```text
-wg add alice -> lock -> next free IP -> wg genkey/pubkey
+wireguard add alice -> lock -> next free IP -> wg genkey/pubkey
   -> storage_client_add (client dir + keys)
   -> sync_config: rebuild wg0.conf from client dirs
     -> validate with wg-quick strip -> backup -> install (600)
@@ -199,7 +199,7 @@ state.
 Revoke: `YES` confirmation -> remove from storage -> `sync_config`
 -> remove the export profile.
 
-Server restart: `wg server restart` -> `systemctl restart wg-quick@wg0`
+Server restart: `wireguard server restart` -> `systemctl restart wg-quick@wg0`
 (or `wg-quick down/up` without systemd).
 
 GUI request through the agent (Dual-Check, see `docs/AGENT.md`):
@@ -210,7 +210,7 @@ Express: login/session + role/permission pre-check (UX, early 403)
   -> POST /api/v1/clients + Bearer agent token + X-Agent-Identity
 Agent: verify agent token (401) -> verify HMAC + expiry (403)
   -> load user by uid from users.db -> check permission (403)
-  -> run `wg add` via the CLI -> audit -> JSON response
+  -> run `wireguard add` via the CLI -> audit -> JSON response
 ```
 
 Browser request through Express (see `docs/GUI.md`):
@@ -262,7 +262,7 @@ Browser --session cookie--> Express: verify session (+ revocation
     `last_login_at` is stamped by the agent on every successful
     login; `email` is optional, validated and unique when set.
     Roles are data, not code: new roles are added with
-    `wg user create-role` and take effect immediately.
+    `wireguard user create-role` and take effect immediately.
 - **Relationships:** One client has one tunnel IP, one key pair, one
   export profile. One user has one role; a role has many permissions.
   A peer is never a user: clients live in files, users in `users.db`,
@@ -271,7 +271,7 @@ Browser --session cookie--> Express: verify session (+ revocation
   are preserved verbatim on regeneration. Peers adopted by
   `scripts/migrate.sh` get the `# Client: <name>` marker (comment-only
   rewrite); the original comment is preserved as an extra line below
-  the marker until a later `wg sync` rebuilds the peer blocks.
+  the marker until a later `wireguard sync` rebuilds the peer blocks.
 - **Migrations / schema management:** `CREATE TABLE IF NOT EXISTS`
   for `users.db` (`agent/lib/users.js`) and for the `audit_log` table
   in `audit.db` (`agent/lib/audit.js`, `lib/agent.sh`), both via the
@@ -387,21 +387,21 @@ client storage, and an old `STORAGE_MODE=file` line in
   inbound; the private network from `NETWORK_CIDR`. The agent listens
   on `127.0.0.1:51822` only, the GUI backend on `127.0.0.1:51823`
   only — no public port.
-- **Health checks:** `wg status`, `wg server show`, `wg doctor`,
-  `wg agent status`, agent `GET /health`, GUI backend
+- **Health checks:** `wireguard status`, `wireguard server show`, `wireguard doctor`,
+  `wireguard agent status`, agent `GET /health`, GUI backend
   `GET /api/health`.
 - **Logs and locations:** `journalctl -u wg-quick@wg0`;
   `journalctl -u wireguard-agent`; backups in `<base>/backups/`.
 - **Monitoring / alerting:** none in Phase 1.
 - **Backup / restore:** copy `<base>/` (config, clients, exports,
   backups, `users.db`, `audit.db`). Restore by copying it back and running
-  `wg sync`.
+  `wireguard sync`.
 - **Upgrade / rollback procedure:** `update.sh` is the only supported
   way to move an installed host to a new version — see
   [docs/UPDATE.md](UPDATE.md). It backs up first to
   `<base>/backups/update-<timestamp>/`, replaces only code, never
   restarts `wg-quick` or touches `wg0.conf`, and verifies with a real
-  check (`wg status`, plus the agent health endpoint when the GUI is
+  check (`wireguard status`, plus the agent health endpoint when the GUI is
   on). There is no automatic rollback: on a failed verification the
   backup path is reported and the user restores it by hand (copy the
   backup's `installer.conf` / `wg0.conf` / `clients/` back and the
@@ -435,7 +435,7 @@ client storage, and an old `STORAGE_MODE=file` line in
   CLI surface (`--help`, `--version`,
   `server show` without leaking keys), installer dry run with GUI
   on/off (agent files always installed, service state recorded),
-  `wg gui on/off` toggling the mocked service state, and the agent
+  `wireguard gui on/off` toggling the mocked service state, and the agent
   API end to end (401 without/wrong token, 403 without identity,
   forged booleans and signatures, expired identities, user
   read-only, claimed superadmin role ignored, must-change-password
@@ -492,7 +492,7 @@ client storage, and an old `STORAGE_MODE=file` line in
 | 2026-12-09 | install.sh aborts on an existing wg0.conf with peers, never overwrites it | A fresh install rewrites wg0.conf ([Interface] only); on a running host that would delete every peer and kill all tunnels | Existing installs are adopted with scripts/migrate.sh; the guard runs twice (before prompts, and after the base path was entered) |
 | 2026-12-09 | Peers are adopted automatically by scripts/migrate.sh | Hand-made peers on a v1 host already have a client directory with their keys; matching by public key needs no question per peer | Adoption rewrites only the comment line above the peer block to `# Client: <name>` (original comment preserved below the marker); peers without a matching directory stay unmanaged unless adopted via `--adopt` or interactively; `--force` re-adopts still-unmanaged peers on an already-migrated install |
 | 2026-12-09 | install.sh is first-time install only; migrate and install are separate one-liners, one job each | One script doing migrate + install hid what was happening (the old A/B flow) and asked the installer to decide about a live WireGuard config | `scripts/migrate.sh` (own one-liner) adopts the install; `install.sh` then detects the adopted install and installs CLI/agent/GUI on top; an install with the CLI already present is refused and points at `update.sh` |
-| 2026-12-09 | update.sh is the only way to move an installed host to a new version | Re-running install.sh cannot tell a fresh install from an update: it would re-ask every question and leave the running agent/GUI on the old code (`systemctl enable --now` does not restart an already-active service) | Version check (`sort -V`), downgrade refusal unless `--allow-downgrade`, plan + one confirmation, backup first, only code replaced, agent/GUI restart only when enabled/running, `wg-quick` never restarted, verification with `wg status` + agent health, no automatic rollback |
+| 2026-12-09 | update.sh is the only way to move an installed host to a new version | Re-running install.sh cannot tell a fresh install from an update: it would re-ask every question and leave the running agent/GUI on the old code (`systemctl enable --now` does not restart an already-active service) | Version check (`sort -V`), downgrade refusal unless `--allow-downgrade`, plan + one confirmation, backup first, only code replaced, agent/GUI restart only when enabled/running, `wg-quick` never restarted, verification with `wireguard status` + agent health, no automatic rollback |
 | 2026-12-09 | install.sh is its own remote bootstrap (tarball download, like docker-watchdog) | One-liner installs must work without a clone; one tarball = one consistent snapshot, no per-file fetches | Remote mode needs curl + tar; order is download → guard → prompts/apt/writes; `WG_INSTALL_REF` selects the ref; the tree is extracted to `$PWD/wireguard-installer` and always kept (never under /tmp, never cleaned up) |
 | 2026-12-09 | Fresh installs write the server address with the CIDR prefix (/24), not /32 | /32 on the server's own interface address was wrong | No effect on existing configs (the guard prevents rewrites) |
 
@@ -504,7 +504,7 @@ client storage, and an old `STORAGE_MODE=file` line in
   **Impact:** Revoked peers may linger in the running config on old systems.
   **Possible future action:** On fallback, explicitly `wg set ... remove`
   revoked peers (public key validated by regex first).
-- **Constraint:** In file mode the peer list for `wg list` is parsed
+- **Constraint:** In file mode the peer list for `wireguard list` is parsed
   from `wg0.conf` with awk.
   **Impact:** Fragile if the config is hand-edited in an unexpected shape.
   **Possible future action:** Derive the list from the client directories

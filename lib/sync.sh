@@ -131,7 +131,7 @@ apply_config() {
 }
 
 # doctor: report inconsistencies between storage, wg0.conf and exports.
-# Read-only: it fixes nothing, it only reports. Use `wg sync` to fix
+# Read-only: it fixes nothing, it only reports. Use `wireguard sync` to fix
 # a wg0.conf that drifted from storage.
 doctor() {
     require_config
@@ -151,11 +151,11 @@ doctor() {
             issues=$((issues + 1))
         fi
         if ! grep -Fq "AllowedIPs = $ip/32" "$WG_CONF"; then
-            log_error "Client $name ($ip) is missing from $WG_CONF. Run: wg sync"
+            log_error "Client $name ($ip) is missing from $WG_CONF. Run: wireguard sync"
             issues=$((issues + 1))
         fi
         if [[ ! -f "$EXPORTS_DIR/$name.conf" ]]; then
-            log_error "Client $name has no export profile in $EXPORTS_DIR. Run: wg sync"
+            log_error "Client $name has no export profile in $EXPORTS_DIR. Run: wireguard sync"
             issues=$((issues + 1))
         fi
     done < <(storage_peer_list)

@@ -36,16 +36,16 @@ server_private="$(wg genkey)"
 printf '[Interface]\nPrivateKey = %s\nAddress = 10.66.66.1/32\nListenPort = 51820\n' "$server_private" > "$BASE/wg0.conf"
 chmod 600 "$BASE/wg0.conf"
 mkdir -p "$BASE/clients" "$BASE/exports" "$BASE/backups"
-"$ROOT/bin/wg" agent token-create >/dev/null 2>&1
+"$ROOT/bin/wireguard" agent token-create >/dev/null 2>&1
 node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
-"$ROOT/bin/wg" user create dev --role developer --password 'DevPass123' --email dev@example.com >/dev/null 2>&1
+"$ROOT/bin/wireguard" user create dev --role developer --password 'DevPass123' --email dev@example.com >/dev/null 2>&1
 # A second superadmin for the browser login: /users is
 # superadmin-only, and the initial superadmin still has
 # must_change_password=1 (it cannot open any page yet).
-"$ROOT/bin/wg" user create boss --role superadmin --password 'BossPass123' --email boss@example.com >/dev/null 2>&1
-"$ROOT/bin/wg" add laptop >/dev/null 2>&1
-"$ROOT/bin/wg" add phone-with-a-long-name >/dev/null 2>&1
-WG_AGENT_CLI="$ROOT/bin/wg" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+"$ROOT/bin/wireguard" user create boss --role superadmin --password 'BossPass123' --email boss@example.com >/dev/null 2>&1
+"$ROOT/bin/wireguard" add laptop >/dev/null 2>&1
+"$ROOT/bin/wireguard" add phone-with-a-long-name >/dev/null 2>&1
+WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
 AGENT_PID=$!
 node "$ROOT/web/server/server.js" >>"$TMP/gui.log" 2>&1 &
 GUI_PID=$!

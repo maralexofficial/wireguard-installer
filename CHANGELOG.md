@@ -4,6 +4,70 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-09
+
+### Changed — CLI renamed from `wg` to `wireguard` (BREAKING)
+
+- The CLI is now `wireguard`, not `wg`. The old name shadowed
+  the system `wg` binary in PATH (`/usr/local/bin` precedes
+  `/usr/bin`): every bare `wg ...` call inside the CLI re-invoked
+  the CLI script itself, and the child blocked forever on the
+  flock held by its parent. Live on node1, `wg status` hung
+  during `update.sh` verification, and a stuck `wg sync` then
+  blocked every later `wg` command at the lock — even nonsense
+  ones. Renaming kills the whole deadlock class instead of
+  resolving around it: bare `wg` is the system binary again,
+  everywhere. Update every alias, script and doc that called
+  `wg <cmd>` to `wireguard <cmd>`; the interface stays `wg0`,
+  `wg-quick` and diagnostic `wg show` keep their names.
+- `update.sh` migrates a 0.2.0 install automatically: it
+  installs `/usr/local/bin/wireguard` and DELETES the legacy
+  `/usr/local/bin/wg` (only when it really is the CLI script —
+  header marker checked; a file named `wg` that is not the CLI
+  is left alone). No shim is left at the old path. `install.sh`
+  refuses a reinstall when either binary exists; `uninstall.sh`
+  removes both. The agent prefers `wireguard` and falls back to
+  a marker-checked legacy `/usr/local/bin/wg` only.
+- Defense in depth kept: the update verification `wireguard
+  status` is bounded by `timeout 30`, and `acquire_lock` waits
+  at most `WG_LOCK_TIMEOUT` seconds (default 10) instead of
+  forever. The agent also logs a warning when its live
+  `wg show dump` lookup fails instead of silently returning
+  nothing (that silence made every client look Offline with no
+  trace in the journal).
+
+### Fixed — invisible confirmation prompts
+
+- `update.sh` and `scripts/migrate.sh` asked their one
+  confirmation with `read -r -p "..." ... 2>/dev/null`, but
+  `read -p` prints the prompt to stderr — so the prompt was
+  swallowed and the script waited for an answer to a question
+  the user could not see. The `2>/dev/null` is removed from
+  both reads, so the question is visible.
+
+### Removed — certbot --nginx documentation
+
+- The "If you used `certbot --nginx`" subsection is removed
+  from `docs/REVERSE-PROXY.md`. The vhost example alone is the
+  standard; `certonly --webroot` stays the documented path.
+
+### Fixed — GUI paints raw translation keys on cold load
+
+- On the first (cold) load the GUI showed raw translation keys
+  (e.g. `clients.title`) instead of translated text: the lazy
+  JSON backend with `useSuspense: false` plus a fire-and-forget
+  `i18n.init()` let `main.tsx` render before any translations
+  were loaded. The first render is now gated on the init
+  promise (`i18nReady` in `src/lib/i18n.ts`): no raw keys are
+  ever painted. The app still renders if init somehow rejects.
+
+### Changed — GUI default language is English
+
+- When the user has not chosen a language, the GUI now defaults
+  to English instead of German (`DEFAULT_LANGUAGE` in
+  `src/lib/i18n.ts`). A stored `wg-lang` choice still wins, and
+  the fallback for missing keys stays English.
+
 ## [0.2.0] - 2026-12-09
 
 ### Removed — SQLite client storage

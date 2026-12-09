@@ -61,6 +61,6 @@ esac
 # succeeds. Without this, a trailing `[[ -f ... ]] && cat ...` in
 # the `show`/`dump`/`allowed-ips` branches leaks exit 1 when no
 # peer state exists yet, while the real `wg show` exits 0 with
-# zero peers — which made `wg status` fail in SQLite mode, where
+# zero peers — which made `wireguard status` fail in SQLite mode, where
 # `wg set` is never called and no peer state file exists.
 exit 0

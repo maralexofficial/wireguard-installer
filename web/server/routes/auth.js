@@ -83,7 +83,7 @@ function authRouter(config, agentToken, sessionSecret) {
 
   // POST /api/auth/forgot-password {username, reset_token,
   // new_password}. The reset token comes from the CLI
-  // (`wg user reset-password <username>`, printed once, 1 hour,
+  // (`wireguard user reset-password <username>`, printed once, 1 hour,
   // single use) and is handed to the user out of band — or from
   // the e-mail flow below, when SMTP is configured.
   router.post('/forgot-password', async (req, res) => {

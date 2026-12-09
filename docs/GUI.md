@@ -45,7 +45,7 @@ Browser --HTTPS/HTTP--> Express (127.0.0.1:51823, wireguard-gui user)
 | `web/wireguard-gui.service` | systemd unit template for the backend. |
 | `web/frontend/` | React 19 + TypeScript + Vite + Tailwind v4 app. |
 | `web/frontend/src/locales/` | Translations: `<lang>/<namespace>.json` (`de`/`en`/`ru` × `common`/`auth`/`dashboard`/`clients`/`server`/`settings`/`users`). |
-| `web/frontend/src/lib/i18n.ts` | i18next setup: lazy per-language/per-namespace loading, German default, English fallback, `localStorage` persistence. |
+| `web/frontend/src/lib/i18n.ts` | i18next setup: lazy per-language/per-namespace loading, English default, German available, English fallback, `localStorage` persistence. |
 | `web/frontend/src/components/ui/` | Vendored TailAdmin React components (see below). |
 | `web/frontend/src/components/` | Our components: Layout, DataTable, ConfirmDialog, Toast, StatCard, QrCode, LanguageSwitcher. |
 | `web/frontend/src/pages/` | One file per route (see below), including `Users` (superadmin user management). |
@@ -54,7 +54,7 @@ Browser --HTTPS/HTTP--> Express (127.0.0.1:51823, wireguard-gui user)
 | `agent/lib/users.js` | `users.db`: roles, scrypt hashes, reset tokens, last login. |
 | `tests/i18n-check.js` | Translation key parity (de/en identical, ru subset). |
 | `tests/mocks/sysctl` | Mock for IP-forwarding application (`WG_MOCK_SYSCTL_FAIL=1` makes it fail). |
-| `lib/web.sh` | Installer/CLI helpers: install the GUI, grant secret access, `wg web ...`. |
+| `lib/web.sh` | Installer/CLI helpers: install the GUI, grant secret access, `wireguard web ...`. |
 
 ## Setup / enabling
 
@@ -64,9 +64,9 @@ run when the GUI is enabled:
 
 ```sh
 sudo ./install.sh          # answer "Use the web GUI?" with yes/no
-sudo wg gui on             # enable later (starts agent + GUI backend)
-sudo wg gui off            # disable (stops both, files stay installed)
-sudo wg web status         # backend state
+sudo wireguard gui on             # enable later (starts agent + GUI backend)
+sudo wireguard gui off            # disable (stops both, files stay installed)
+sudo wireguard web status         # backend state
 ```
 
 The backend listens on `127.0.0.1:51823` by default
@@ -81,17 +81,17 @@ nginx example (`TRUST_PROXY=yes`, `APP_URL`,
 
 ### Secrets the backend needs
 
-Three files under `<base>` (created by the installer / `wg gui
+Three files under `<base>` (created by the installer / `wireguard gui
 on`, mode 600, group `wireguard-gui` + 640 so the unprivileged
 backend user can read them — granted at creation time by the
-agent itself and re-granted on every `wg gui on`, so a token
+agent itself and re-granted on every `wireguard gui on`, so a token
 created after the install-time grant never locks the backend
 out):
 
 | File | Purpose |
 |---|---|
-| `<base>/agent-token` | Plain agent token (Express authenticates to the agent). Written by `wg agent token-create` / `token-rotate` next to the hash; never printed except once at creation/rotation, never logged. Same trust level as the identity secret. |
-| `<base>/agent-identity-secret` | Shared HMAC secret; Express signs a fresh identity token for every agent call. Rotated with `wg agent identity-secret-rotate` — Express re-reads the file on every call, no restart needed. |
+| `<base>/agent-token` | Plain agent token (Express authenticates to the agent). Written by `wireguard agent token-create` / `token-rotate` next to the hash; never printed except once at creation/rotation, never logged. Same trust level as the identity secret. |
+| `<base>/agent-identity-secret` | Shared HMAC secret; Express signs a fresh identity token for every agent call. Rotated with `wireguard agent identity-secret-rotate` — Express re-reads the file on every call, no restart needed. |
 | `<base>/express-session-secret` | HMAC secret for the login session cookie. Created by the installer, or by Express on first start when the directory is writable. |
 | `<base>/express-session-revocations.json` | Session revocation list (see below). Created on first logout/password change. |
 
@@ -189,7 +189,7 @@ separately via `password_changed_at` in `users.db`.
   loop.
 - **E-mail is required for every user.** `users.email` is NOT
   NULL + unique (case-insensitive: stored lower-cased). Every
-  creation path requires a valid e-mail: `wg user create`
+  creation path requires a valid e-mail: `wireguard user create`
   (CLI) and `/users` (GUI). The initial superadmin with
   `superadmin@local` is the one documented exception. An e-mail
   can never be cleared to empty, and a duplicate (ignoring
@@ -205,7 +205,7 @@ separately via `password_changed_at` in `users.db`.
   exists or not — no user enumeration. When SMTP is NOT
   configured, the page says so clearly and falls back to the
   CLI-token path: the operator creates a one-time token with
-  `wg user reset-password <username>` (printed once, valid 1
+  `wireguard user reset-password <username>` (printed once, valid 1
   hour, single use) and hands it to the user out of band; the
   same `/forgot-password` page accepts username + token + new
   password. A superadmin can also issue the same token from the
@@ -216,14 +216,14 @@ separately via `password_changed_at` in `users.db`.
   it). The token is shown once in the UI and never logged.
 - No self-registration anywhere. New users are created by a
   manager or superadmin on the `/users` page, or via
-  `wg user create` on the server. A WireGuard peer is never a
-  user. New roles are data: `wg user create-role <role>
+  `wireguard user create` on the server. A WireGuard peer is never a
+  user. New roles are data: `wireguard user create-role <role>
   --permissions <p1,p2,...>` registers a role in `users.db`;
   the GUI role dropdown offers only the four standard roles.
 
 ### User management (`/users`, manager + superadmin)
 
-The `/users` page is the GUI alternative to `wg user ...`:
+The `/users` page is the GUI alternative to `wireguard user ...`:
 same `users.db`, same rules, no separate user store. It lists
 username, role, e-mail, created date, must-change-password flag
 and last login (stamped by the agent on every successful login),
@@ -239,7 +239,7 @@ action: `users:read/create/update/delete/reset-password`) and is
 audit-logged by the agent (`user-create`, `user-role-change`,
 `user-profile-change`, `user-delete`, `user-reset-token`).
 
-The CLI stays the fallback/operator path: `wg user create |
+The CLI stays the fallback/operator path: `wireguard user create |
 list | set-role | set-email | create-role | list-roles |
 reset-password | delete` (root, only when `GUI_ENABLED=yes`).
 Role changes from the CLI use the same `updateUserRole` guard
@@ -322,7 +322,7 @@ data — a server-side operation, never a silent GUI edit),
 `WG_IF` / `NETWORK_CIDR` /
 `SERVER_IP` / `LISTEN_PORT` (they change the tunnel itself; a
 wrong value strands every client), `GUI_ENABLED` (use
-`wg gui on/off`). `STORAGE_MODE` is not a setting anymore: file
+`wireguard gui on/off`). `STORAGE_MODE` is not a setting anymore: file
 storage is the only client storage, and an old `STORAGE_MODE`
 line in `installer.conf` is ignored (unknown key). Unknown keys
 answer 400 `unknown_setting`.
@@ -348,7 +348,8 @@ web/frontend/src/locales/<lang>/<namespace>.json
   <namespace>: common | auth | dashboard | clients | server | settings | users
 ```
 
-- **Default language is German** (Alex is German); **English
+- **Default language is English** when the user has not chosen
+  one (a stored `wg-lang` choice still wins); **English
   is the fallback** for missing keys.
 - **Russian is fully translated** (all namespaces, same key
   set as de/en) — written by the agent, not by a native
@@ -364,7 +365,7 @@ web/frontend/src/locales/<lang>/<namespace>.json
 - All user-visible strings come from the locale files. The
   intentional exceptions are: brand/product names
   ("WireGuard", "WireGuard Installer" as the default app title,
-  `wg user create`), the confirm word `YES` (the same word in
+  `wireguard user create`), the confirm word `YES` (the same word in
   every language, matching the CLI), and developer-only error
   strings thrown when a hook is used outside its provider
   (never shown in the UI).
@@ -500,7 +501,7 @@ for auth (except the auth entry points). Error shape:
 | `GET /api/users` | `users:read` | |
 | `POST /api/users` | `users:create` | `{username, role, password?, email, display_name?}` — e-mail is REQUIRED → generated password shown once when omitted. |
 | `PATCH /api/users/:username` | `users:update` | `{role?, email?, display_name?}` → change role/e-mail. E-mail must stay valid, unique and non-empty. Not your own role, not the last superadmin. |
-| `POST /api/users/:username/reset-token` | `users:reset-password` | Issues a one-time reset token (1 hour, single use) — same flow as `wg user reset-password`. |
+| `POST /api/users/:username/reset-token` | `users:reset-password` | Issues a one-time reset token (1 hour, single use) — same flow as `wireguard user reset-password`. |
 | `DELETE /api/users/:username` | `users:delete` | Cannot delete your own account or the last superadmin. |
 
 > **Why `?confirm=YES` on DELETE:** a DELETE body sent
@@ -548,8 +549,8 @@ and proxies `/api` to the backend.
   agent log).
 - `test_i18n`: `tests/i18n-check.js` — de/en key parity per
   namespace, ru subset, no empty values.
-- `test_cli_user_set_role`: `wg user set-role` on the CLI,
-  last-superadmin guard, last-login column in `wg user list`.
+- `test_cli_user_set_role`: `wireguard user set-role` on the CLI,
+  last-superadmin guard, last-login column in `wireguard user list`.
 - Phone-width check: real browser (Playwright + Chromium) logs
   in as superadmin at 390px, visits dashboard/clients/server/
   users/settings, checks `document.documentElement.scrollWidth

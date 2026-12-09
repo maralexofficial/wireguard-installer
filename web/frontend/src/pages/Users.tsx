@@ -18,14 +18,14 @@ import { Spinner } from "../components/ui/spinner";
 import { TableBody, TableCell, TableHeader, TableRow } from "../components/ui/table";
 
 // The four standard roles. Custom roles (created with
-// `wg user create-role`) are data in the roles table and can be
+// `wireguard user create-role`) are data in the roles table and can be
 // assigned via the CLI; the GUI dropdown offers the standard
 // roles only.
 const ROLES = STANDARD_ROLES;
 
 // UsersPage: full user management for manager and superadmin
 // (users:read/create/update/delete/reset-password), the GUI
-// alternative to `wg user ...` on the server. Both paths manage
+// alternative to `wireguard user ...` on the server. Both paths manage
 // the same users.db. Every action goes through Express (which
 // checks the permission first) to the agent (which re-checks
 // authoritatively with the signed identity and audit-logs it).

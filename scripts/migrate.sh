@@ -40,7 +40,7 @@
 #     comment line is rewritten the same way. Rewriting a comment
 #     line is the ONLY change migration makes to wg0.conf, and only
 #     for adopted peers — peers, keys, IPs and extra AllowedIPs are
-#     never touched. A later `wg sync` rebuilds peer blocks from
+#     never touched. A later `wireguard sync` rebuilds peer blocks from
 #     storage and drops the preserved original comment line.
 #   - WireGuard is NOT restarted by default, so running tunnels keep
 #     working. Use --restart explicitly to restart after validation.
@@ -83,7 +83,7 @@ Usage:
   sudo ./scripts/migrate.sh [options]
 
 Migrate a v1 installation in <base> to the Phase 1 layout
-(wireguard-installer ${VERSION:-0.2.0}).
+(wireguard-installer ${VERSION:-0.2.1}).
 
 Options:
   --base <path>          Base install path (default: /etc/wireguard)
@@ -153,7 +153,7 @@ if [[ -n "$SCRIPT_DIR" ]]; then
 fi
 if [[ -n "$_candidate_root" \
     && -f "$_candidate_root/lib/common.sh" \
-    && -f "$_candidate_root/bin/wg" \
+    && -f "$_candidate_root/bin/wireguard" \
     && -f "$_candidate_root/agent/server.js" \
     && -f "$_candidate_root/scripts/migrate.sh" ]]; then
     ROOT="$_candidate_root"
@@ -189,7 +189,7 @@ else
         || { echo "ERROR: Could not download the repository archive from GitHub."; exit 1; }
     tar -xzf "$TEMP_DIR/wireguard-installer.tar.gz" --strip-components=1 -C "$TEMP_DIR/source" \
         || { echo "ERROR: Could not extract the downloaded repository archive."; exit 1; }
-    for _f in lib/common.sh lib/config.sh bin/wg agent/server.js scripts/migrate.sh install.sh VERSION; do
+    for _f in lib/common.sh lib/config.sh bin/wireguard agent/server.js scripts/migrate.sh install.sh VERSION; do
         [[ -f "$TEMP_DIR/source/$_f" ]] || { echo "ERROR: Downloaded archive is incomplete (missing $_f)."; exit 1; }
     done
     mv "$TEMP_DIR/source" "$_dest" \
@@ -198,7 +198,7 @@ else
     ROOT="$_dest"
 fi
 
-VERSION="$(cat "$ROOT/VERSION" 2>/dev/null || echo "0.2.0")"
+VERSION="$(cat "$ROOT/VERSION" 2>/dev/null || echo "0.2.1")"
 
 # shellcheck source=/dev/null
 source "$ROOT/lib/common.sh"
@@ -363,7 +363,7 @@ restore_backup() {
 # above [Peer] gets the marker inserted. Comment-only change:
 # WireGuard ignores comments, and a full backup already exists
 # before any write. The preserved original comment is cosmetic: a
-# later `wg sync` rebuilds peer blocks from storage and drops it.
+# later `wireguard sync` rebuilds peer blocks from storage and drops it.
 # The list parser tolerates the extra line (only "/^# Client: /"
 # sets the name; plain comment lines are ignored — see
 # lib/storage_file.sh). With --count-only nothing is written.
@@ -720,7 +720,7 @@ main() {
             print_preview 'Migration preview (nothing has been changed yet):' || exit 1
             printf '\n'
             local answer
-            if ! read -r -p "Migrate for real? [y/N]: " answer <&"$tty_fd" 2>/dev/null; then
+            if ! read -r -p "Migrate for real? [y/N]: " answer <&"$tty_fd"; then
                 log_info "Migration cancelled; nothing was changed."
                 exit 0
             fi
@@ -788,7 +788,7 @@ main() {
         exit 1
     fi
     if ! doctor; then
-        log_error "Doctor check reported issues after migration (see above). wg0.conf itself is unchanged and valid; run 'wg doctor' / 'wg sync' to inspect."
+        log_error "Doctor check reported issues after migration (see above). wg0.conf itself is unchanged and valid; run 'wireguard doctor' / 'wireguard sync' to inspect."
         exit 1
     fi
 

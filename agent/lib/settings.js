@@ -50,7 +50,7 @@
 // — changing it is a server-side operation, never a silent GUI
 // edit), WG_IF / NETWORK_CIDR / SERVER_IP / LISTEN_PORT (they change
 // the tunnel itself; a wrong value strands every client).
-// GUI_ENABLED is toggled with `wg gui on/off`, not here.
+// GUI_ENABLED is toggled with `wireguard gui on/off`, not here.
 //
 // IP forwarding failure is NOT hidden: when sysctl or the wg0.conf
 // edit fails, the setting is still saved (the file is the source
@@ -206,7 +206,7 @@ const NOT_EDITABLE = {
   NETWORK_CIDR: 'the private network is set at install time; changing it strands existing clients',
   SERVER_IP: 'the server IP is set at install time; changing it strands existing clients',
   LISTEN_PORT: 'the listen port is set at install time',
-  GUI_ENABLED: 'use wg gui on/off to enable or disable the GUI',
+  GUI_ENABLED: 'use wireguard gui on/off to enable or disable the GUI',
   SMTP_PASSWORD: 'the SMTP password is stored in <base>/smtp-password (mode 600), set it with POST /api/v1/settings/smtp-password — never in installer.conf',
 };
 

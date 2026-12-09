@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# bin/wireguard - wireguard-installer CLI. Dispatch only: every command is
+# implemented in lib/. Run `wireguard --help` for the command list.
+set -Eeuo pipefail
+umask 077
+
+VERSION_FILE="$(dirname "${BASH_SOURCE[0]}")/../VERSION"
+if [[ -f "$VERSION_FILE" ]]; then
+    VERSION="$(cat "$VERSION_FILE")"
+elif [[ -f /usr/local/lib/wireguard-installer/VERSION ]]; then
+    VERSION="$(cat /usr/local/lib/wireguard-installer/VERSION)"
+else
+    VERSION="0.2.1"
+fi
+
+# Resolve the lib directory: next to this script in a checkout, or in
+# /usr/local/lib/wireguard-installer/lib after installation.
+resolve_lib_dir() {
+    local here
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    if [[ -f "$here/lib/common.sh" ]]; then
+        printf '%s' "$here/lib"
+    elif [[ -n "${WG_LIB_DIR:-}" && -d "$WG_LIB_DIR" ]]; then
+        printf '%s' "$WG_LIB_DIR"
+    elif [[ -d /usr/local/lib/wireguard-installer/lib ]]; then
+        printf '%s' /usr/local/lib/wireguard-installer/lib
+    else
+        printf '%s' "$here/lib"
+    fi
+}
+
+LIB_DIR="$(resolve_lib_dir)"
+# shellcheck source=/dev/null
+source "$LIB_DIR/common.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/config.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/network.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/storage_file.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/storage.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/sync.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/clients.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/server.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/agent.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/web.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/user.sh"
+
+usage() {
+    cat <<EOF
+Usage:
+  wireguard clients                  Interactive menu
+  wireguard list [--json]            List clients (JSON for the agent)
+  wireguard add [name] [--public-key <key>]
+                              Create a client (auto name if omitted;
+                              --public-key registers a device-held key)
+  wireguard revoke <name> [--yes]   Revoke a client (asks for YES, unless --yes)
+  wireguard export <name>            Show a client export profile
+  wireguard status                   Show WireGuard interface status
+  wireguard server start|stop|restart|status|show [--json]
+                              Control and inspect the WireGuard server
+  wireguard doctor                   Check storage, config and exports
+  wireguard sync                     Regenerate wg0.conf from storage
+  wireguard gui on|off|status        Enable/disable the web GUI (starts/stops
+                              the privileged agent; the agent files are
+                              always installed, see README)
+  wireguard agent status|start|stop|restart|token-create|token-rotate|identity-secret-rotate
+                              Manage the privileged agent, its token and
+                              its identity-signing secret. The token is
+                              shown once at creation/rotation.
+  wireguard web status|start|stop|restart
+                              Manage the web GUI backend (Express);
+                              only runs when the GUI is enabled.
+  wireguard user create <name> --role <role> [--password <pw>] [--email <mail>] [--display-name <name>]|list|
+    set-role <name> --role <role>|set-email <name> <email>|create-role <role> --permissions <p1,p2,...>|list-roles|
+    reset-password <name>|delete <name>
+                              Manage GUI users (only when the GUI is
+                              enabled; no self-registration in the GUI).
+                              Roles: user, manager, developer,
+                              superadmin (or a custom role created
+                              with create-role). Peers are not users.
+  wireguard --help                   Show this help
+  wireguard --version                Show the version
+EOF
+}
+
+menu() {
+    while true; do
+        clear 2>/dev/null || true
+        echo "========================================"
+        echo "           WIREGUARD MANAGER"
+        echo "========================================"
+        echo
+        echo "  1) List clients"
+        echo "  2) Create client"
+        echo "  3) Export client configuration"
+        echo "  4) Revoke client"
+        echo "  5) WireGuard status"
+        echo "  6) Server details"
+        echo "  7) Restart WireGuard server"
+        echo "  8) Stop WireGuard server"
+        echo
+        echo "  0) Exit"
+        echo
+        local choice name
+        read -r -p "Select an option: " choice
+        case "$choice" in
+            1) list_clients; pause ;;
+            2) read -r -p "Client name (leave empty for automatic): " name; add_client "$name"; pause ;;
+            3) export_client; pause ;;
+            4) revoke_client; pause ;;
+            5) status_cmd; pause ;;
+            6) server_show; pause ;;
+            7) server_restart; pause ;;
+            8) server_stop; pause ;;
+            0) exit 0 ;;
+            *) echo "Invalid selection."; pause ;;
+        esac
+    done
+}
+
+# status_cmd: `wireguard status` must not require the interface to be up
+# in order to print what `wg show` reports.
+status_cmd() {
+    wg show "$WG_IF"
+}
+
+main() {
+    # Help and version work without root and without a config.
+    case "${1:-}" in
+        --help|-h|help) usage; return 0 ;;
+        --version|-v|version) printf 'wireguard-installer %s\n' "$VERSION"; return 0 ;;
+    esac
+    require_root
+    load_config
+    mkdir -p "$CLIENTS_DIR" "$EXPORTS_DIR" "$BACKUPS_DIR"
+    chmod 700 "$CLIENTS_DIR" "$EXPORTS_DIR" "$BACKUPS_DIR" 2>/dev/null || true
+    acquire_lock
+
+    case "${1:-}" in
+        clients|"") menu ;;
+        list) list_clients "${2:-}" ;;
+        add) add_client "${2:-}" "${3:-}" "${4:-}" ;;
+        revoke) revoke_client "${2:-}" "${3:-}" ;;
+        export) export_client "${2:-}" ;;
+        status) status_cmd ;;
+        server)
+            case "${2:-}" in
+                start) server_start ;;
+                stop) server_stop ;;
+                restart) server_restart ;;
+                status) server_status ;;
+                show) server_show "${3:-}" ;;
+                *) log_error "Unknown server command: ${2:-}"; usage; exit 1 ;;
+            esac
+            ;;
+        gui) gui_cmd "${2:-}" ;;
+        agent) agent_cmd "${2:-}" "${3:-}" ;;
+        web) web_cmd "${2:-}" ;;
+        user)
+            shift
+            user_cmd "$@"
+            ;;
+        doctor) doctor ;;
+        sync) sync_config ;;
+        --help|-h|help) usage ;;
+        --version|-v|version) printf 'wireguard-installer %s\n' "$VERSION" ;;
+        *)
+            log_error "Unknown command: ${1:-}"
+            usage
+            exit 1
+            ;;
+    esac
+}
+
+main "$@"

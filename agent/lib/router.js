@@ -53,8 +53,8 @@
 // POST /api/v1/auth/forgot-password-request and
 // GET /api/v1/auth/smtp-status (agent token only — they are how
 // a user proves themselves, or asks for a reset, in the first
-// place). Internal CLI admin commands (wg user ...,
-// wg agent token-*) run as root locally and are separate; they
+// place). Internal CLI admin commands (wireguard user ...,
+// wireguard agent token-*) run as root locally and are separate; they
 // never go through HTTP.
 //
 // Login brute-force guard: 5 failed logins per username within
@@ -538,7 +538,7 @@ async function handleUpdateUser(ctx, body, match) {
 
 // handleCreateResetToken: a superadmin issues a one-time reset
 // token for a user from the GUI. This is the SAME flow as
-// `wg user reset-password` (same createResetToken, same 1-hour
+// `wireguard user reset-password` (same createResetToken, same 1-hour
 // single-use token, same /api/v1/auth/reset-password endpoint
 // that consumes it) — no second reset mechanism exists. The
 // token is returned once and never logged.

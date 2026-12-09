@@ -20,7 +20,7 @@ import { LanguageSwitcher } from "../components/LanguageSwitcher";
 // whether an address exists.
 //
 // SMTP not configured: no e-mail is assumed. The operator creates
-// a one-time reset token on the server (`wg user reset-password
+// a one-time reset token on the server (`wireguard user reset-password
 // <username>`, printed once, valid 1 hour) and hands it to the
 // user out of band; the user enters it here with a new password.
 // Username/token are prefilled from ?username=&token= when the

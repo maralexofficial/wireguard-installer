@@ -16,7 +16,7 @@
 // 15 minutes (see users.IDENTITY_TTL_MS).
 //
 // The shared secret lives in <base>/agent-identity-secret, mode
-// 600, created by `wg agent token-create` / `wg gui on` (see
+// 600, created by `wireguard agent token-create` / `wireguard gui on` (see
 // lib/agent.sh). Express (Phase 3) must be able to read it to sign
 // tokens; the Phase 3 installer grants the Express service user
 // read access (chgrp + chmod 640) — that step is documented in

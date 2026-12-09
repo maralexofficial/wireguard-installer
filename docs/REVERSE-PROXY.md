@@ -94,30 +94,6 @@ The shared webroot is `/var/www/letsencrypt/` (it holds the
 as the webroot. `certbot renew` runs automatically (systemd
 timer); manual certificates need their own renewal step.
 
-### If you used `certbot --nginx` instead
-
-`certbot --nginx -d wg.example.com` also works and writes the
-certificate into the vhost itself — but it rewrites the file
-away from the standard above:
-
-- it adds an `if ($host = wg.example.com) { return 301 https://$host$request_uri; } # managed by Certbot`
-  redirect at the top of the HTTP block, duplicating the plain
-  `return 301` below it;
-- it comments out the `ssl_certificate` /
-  `ssl_certificate_key` lines in the standard position and
-  appends the real ones at the end of the HTTPS block, each
-  with a `# managed by Certbot` comment.
-
-To normalize back to the standard shown here, delete the
-`if (...) { ... } # managed by Certbot` redirect (keep the plain
-`return 301`), move the `ssl_certificate` lines back to the
-position after the log lines, and delete the `# managed by
-Certbot` comments. Then `nginx -t` and reload.
-
-`certbot renew` never touches the vhost; only re-running
-`certbot --nginx -d <domain>` would re-add its bits — use
-`certonly --webroot` for future changes.
-
 ## 5. Add the HTTPS block
 
 Append to the same file

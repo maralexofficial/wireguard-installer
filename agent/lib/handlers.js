@@ -1,6 +1,6 @@
 'use strict';
 // agent/lib/handlers.js - one function per API route.
-// Handlers call the existing `wg` CLI (lib/exec.js) for every
+// Handlers call the existing `wireguard` CLI (lib/exec.js) for every
 // mutation and never re-implement storage, config generation or
 // WireGuard control. Responses are plain JSON objects; private
 // keys appear in exactly one response (the export, see below) and
@@ -54,8 +54,13 @@ async function listClients(ctx) {
   }
   // Live status: merge `wg show <if> dump` by public key. When the
   // interface is down the dump fails — the registry data is still
-  // returned, with live fields set to null.
-  const dump = await runWgDump(config.WG_IF).catch(() => null);
+  // returned, with live fields set to null. A failed dump is
+  // logged: silently swallowing it (the old `.catch(() => null)`)
+  // made every client look Offline with no trace in the journal.
+  const dump = await runWgDump(config.WG_IF).catch((err) => {
+    console.warn(`[agent] live dump failed for ${config.WG_IF}: ${err && err.message ? err.message : err}`);
+    return null;
+  });
   const liveByKey = new Map();
   if (dump) {
     for (const peer of dump.peers) {

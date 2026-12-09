@@ -1,7 +1,8 @@
 // src/components/LanguageSwitcher.tsx - language picker in the
 // header. The choice persists in localStorage (see lib/i18n.ts)
 // and the app re-renders in the new language immediately; the
-// default is German, English is the fallback for missing keys.
+// default is English, German is available in the switcher;
+// English is the fallback for missing keys.
 import { useTranslation } from "react-i18next";
 import { SUPPORTED_LANGUAGES, changeLanguage, type LanguageCode } from "../lib/i18n";
 

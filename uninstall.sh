@@ -10,7 +10,7 @@ set -Eeuo pipefail
 BASE="${1:-/etc/wireguard}"
 WG_IF="${2:-wg0}"
 
-echo "This stops wg-quick@$WG_IF and removes /usr/local/bin/wg."
+echo "This stops wg-quick@$WG_IF and removes /usr/local/bin/wireguard (and the legacy /usr/local/bin/wg if present)."
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     systemctl disable --now "wg-quick@$WG_IF" 2>/dev/null || true
     systemctl disable --now wireguard-agent 2>/dev/null || true
@@ -19,7 +19,7 @@ else
     wg-quick down "$WG_IF" 2>/dev/null || true
 fi
 rm -rf /usr/local/lib/wireguard-installer
-rm -f /usr/local/bin/wg
+rm -f /usr/local/bin/wireguard /usr/local/bin/wg
 rm -f /etc/systemd/system/wireguard-agent.service
 rm -f /etc/systemd/system/wireguard-gui.service
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then

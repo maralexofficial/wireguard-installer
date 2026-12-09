@@ -1,6 +1,6 @@
 'use strict';
 // agent/user-cli.js - operator commands for user management, invoked
-// by `wg user ...` (lib/user.sh). Runs as root, works directly on
+// by `wireguard user ...` (lib/user.sh). Runs as root, works directly on
 // <base>/users.db. Users are created ONLY here (and by the agent's
 // own API with users:create) — never by self-registration in the
 // GUI, and never automatically when a WireGuard peer is created.

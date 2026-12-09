@@ -21,7 +21,7 @@ fail() { FAIL=$((FAIL + 1)); FAILED_TESTS+=("$1"); printf '[FAIL] %s\n' "$1"; }
 # snapshot push writes every file as 0644, and a plain clone can too):
 # restore it so the suite also runs from a 0644 checkout (e.g. GitHub
 # Actions). Harmless when the bits are already set.
-chmod +x "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/bin/wg" \
+chmod +x "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/bin/wireguard" \
     "$ROOT/scripts/migrate.sh" "$ROOT/tests/run.sh" \
     "$ROOT/tests/mocks/"* 2>/dev/null || true
 
@@ -83,7 +83,7 @@ teardown_env() {
 }
 
 wg_cli() {
-    "$ROOT/bin/wg" "$@"
+    "$ROOT/bin/wireguard" "$@"
 }
 
 # --- syntax and lint -------------------------------------------------------
@@ -97,7 +97,7 @@ test_syntax() {
         fi
     done < <(find "$ROOT/bin" "$ROOT/lib" "$ROOT/scripts" "$ROOT/tests" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" -type f -name '*.sh' -print0; find "$ROOT/bin" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/tests/run.sh" -type f -print0)
     # Also check the extensionless entry points explicitly.
-    for f in "$ROOT/bin/wg" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/scripts/migrate.sh"; do
+    for f in "$ROOT/bin/wireguard" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/scripts/migrate.sh"; do
         bash -n "$f" || { fail "bash -n: $f"; rc=1; }
     done
     for f in "$ROOT/tests/mocks/"*; do
@@ -112,7 +112,7 @@ test_shellcheck() {
         return 0
     fi
     local out rc=0
-    out="$(shellcheck -S warning "$ROOT/bin/wg" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/scripts/migrate.sh" "$ROOT/lib/"*.sh "$ROOT/tests/run.sh" 2>&1 || true)"
+    out="$(shellcheck -S warning "$ROOT/bin/wireguard" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/scripts/migrate.sh" "$ROOT/lib/"*.sh "$ROOT/tests/run.sh" 2>&1 || true)"
     if [[ -n "$out" ]]; then
         printf '%s\n' "$out"
         fail "shellcheck warnings/errors"
@@ -223,7 +223,7 @@ test_installer_dry_run_file() {
     assert_contains "$out" "Installation complete." "installer: dry run completes (file)"
     assert_file "$install_base/installer.conf" "installer: installer.conf written"
     assert_file "$install_base/wg0.conf" "installer: wg0.conf written"
-    assert_file "$install_base/.dry-run/wg" "installer: CLI installed in dry run"
+    assert_file "$install_base/.dry-run/wireguard" "installer: CLI installed in dry run"
     assert_contains "$(cat "$install_base/installer.conf")" "BASE=$install_base" "installer: base path recorded"
     rm -rf "$tmp"
     unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE
@@ -284,7 +284,7 @@ test_installer_nonroot_skip() {
 }
 
 # Regression test for the live node1 bug (2026-12-09): resolve_lib_dir()
-# in bin/wg checked [[ -d "$here/lib" ]] — true on every installed
+# in bin/wireguard checked [[ -d "$here/lib" ]] — true on every installed
 # system, because /usr/local/lib always exists — and resolved the lib
 # dir to /usr/local/lib instead of /usr/local/lib/wireguard-installer/lib,
 # so `wg` died with "line 34: /usr/local/lib/common.sh: No such file".
@@ -294,16 +294,16 @@ test_cli_installed_lib_dir() {
     tmp="$(mktemp -d)"
     prefix="$tmp/prefix"
     mkdir -p "$prefix/bin" "$prefix/lib/wireguard-installer/lib"
-    cp "$ROOT/bin/wg" "$prefix/bin/wg"
+    cp "$ROOT/bin/wireguard" "$prefix/bin/wireguard"
     cp "$ROOT/lib/"*.sh "$prefix/lib/wireguard-installer/lib/"
     cp "$ROOT/VERSION" "$prefix/lib/wireguard-installer/VERSION"
-    chmod +x "$prefix/bin/wg"
+    chmod +x "$prefix/bin/wireguard"
     # $prefix/lib exists (it holds wireguard-installer/) but has no
     # common.sh directly in it — exactly like /usr/local/lib on a
     # real host. The old -d check resolved to $prefix/lib and died;
     # the fixed -f check falls through to WG_LIB_DIR.
     out="$(WG_LIB_DIR="$prefix/lib/wireguard-installer/lib" WG_BASE="$tmp/base" \
-        bash "$prefix/bin/wg" --help 2>&1)"
+        bash "$prefix/bin/wireguard" --help 2>&1)"
     assert_contains "$out" "Usage:" "cli: installed layout resolves lib dir past a bare lib/ dir"
     rm -rf "$tmp"
 }
@@ -429,6 +429,40 @@ migrate_cmd() {
 # installer.conf 600 root-owned) — that single run catches all
 # four bugs: package.json, frontend dist, BASE/installer.conf,
 # and agent/lib/identity.js.
+# test_cli_renamed_no_shadow: the CLI is now `wireguard`, not `wg`
+# (0.2.1 rename). The old name shadowed the system binary in PATH,
+# so a bare `wg show` re-invoked the CLI script itself and the
+# child deadlocked on the flock held by its parent (live on node1,
+# 2026-12-09). With the CLI installed as `wireguard` and a (mock)
+# system `wg` anywhere in PATH, `wireguard status` and
+# `wireguard sync` must complete promptly instead of hanging —
+# no self-recursion, no flock self-deadlock.
+test_cli_renamed_no_shadow() {
+    setup_env
+    local cli_dir out rc
+    cli_dir="$TMP/cli"
+    mkdir -p "$cli_dir"
+    cp "$ROOT/bin/wireguard" "$cli_dir/wireguard"
+    chmod 755 "$cli_dir/wireguard"
+    export WG_LIB_DIR="$ROOT/lib"
+    # CLI first in PATH, mock system wg after it.
+    out="$(PATH="$cli_dir:$ROOT/tests/mocks:/usr/bin:/bin" timeout 15 wireguard status 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "renamed cli: wireguard status exits promptly (no self-recursion)"
+    assert_contains "$out" "interface: wg0" "renamed cli: wireguard status shows the interface (mock system wg)"
+    assert_not_contains "$out" "Cannot acquire lock" "renamed cli: no lock contention from a re-invoked CLI"
+    # Mock system wg FIRST in PATH (the other shadowing direction).
+    out="$(PATH="$ROOT/tests/mocks:$cli_dir:/usr/bin:/bin" timeout 15 wireguard status 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "renamed cli: wireguard status works with system wg first in PATH"
+    assert_contains "$out" "interface: wg0" "renamed cli: status still shows the interface"
+    # sync calls `wg show` for the server key and syncconf/set to
+    # apply — it must complete, not hang on its own lock.
+    out="$(PATH="$cli_dir:$ROOT/tests/mocks:/usr/bin:/bin" timeout 15 wireguard sync 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "renamed cli: wireguard sync completes promptly"
+    unset WG_LIB_DIR
+    export PATH="$ORIGINAL_PATH"
+    teardown_env
+}
+
 test_web_install_backend_deps() {
     if [[ "$EUID" -ne 0 ]] || ! command -v setpriv >/dev/null 2>&1; then
         printf '[SKIP] web backend deps test needs root + setpriv\n'
@@ -459,7 +493,7 @@ test_web_install_backend_deps() {
     cp -r "$ROOT/web/frontend/dist" "$slice/web/frontend/dist"
     cp "$ROOT/web/wireguard-gui.service" "$slice/web/wireguard-gui.service"
     chmod -R a+rX "$slice"
-    # Driver: source the slice libs like bin/wg does, then run the
+    # Driver: source the slice libs like bin/wireguard does, then run the
     # installer step. web_install reads WG_WEB_INSTALL_DIR /
     # WG_WEB_SYSTEMD_DIR (test overrides) and WG_BASE.
     cat > "$tmp/driver.sh" <<'DRIVER_EOF'
@@ -560,7 +594,7 @@ EOF
     WG_WEB_USER="$testgrp" WG_BASE="$base" wg_cli agent token-create >/dev/null 2>&1
     # Grant driver: run the REAL _web_grant_secret_access from
     # the slice libs as root (this is what web_install and
-    # `wg gui on` run). It must grant BASE traverse-only (710),
+    # `wireguard gui on` run). It must grant BASE traverse-only (710),
     # installer.conf 640, and the three secrets 640, all group
     # nogroup — and create the session secret (the GUI user
     # cannot create files under a 700 BASE).
@@ -836,7 +870,7 @@ test_migrate_force_readopts() {
 
 # --- update.sh ---------------------------------------------------------------
 
-# setup_update_env: a fake installed tree at $PREFIX (bin/wg,
+# setup_update_env: a fake installed tree at $PREFIX (bin/wireguard,
 # lib/agent/web, VERSION = current tree VERSION, systemd units) plus a base dir with
 # installer.conf, wg0.conf and preserved data (users.db, tokens,
 # secrets). update.sh is driven with env overrides only — it never
@@ -894,7 +928,7 @@ Address = 10.66.66.1/24
 ListenPort = 51820
 EOF
     chmod 600 "$BASE/wg0.conf"
-    cp "$ROOT/bin/wg" "$PREFIX/bin/wg"; chmod 755 "$PREFIX/bin/wg"
+    cp "$ROOT/bin/wireguard" "$PREFIX/bin/wireguard"; chmod 755 "$PREFIX/bin/wireguard"
     cp -r "$ROOT/lib" "$PREFIX/lib/wireguard-installer/lib"
     cp -r "$ROOT/agent" "$PREFIX/lib/wireguard-installer/agent"
     cp -r "$ROOT/web/server" "$PREFIX/lib/wireguard-installer/web/server"
@@ -942,7 +976,7 @@ update_cmd() {
 
 test_update_refuses_without_install() {
     setup_update_env
-    rm -f "$BASE/installer.conf" "$PREFIX/bin/wg"
+    rm -f "$BASE/installer.conf" "$PREFIX/bin/wireguard" "$PREFIX/bin/wg"
     local out rc
     out="$(update_cmd 2>&1)"; rc=$?
     assert_exit "$rc" 1 "update: refuses without an installation (exit 1)"
@@ -997,7 +1031,7 @@ test_update_upgrades_and_preserves() {
     assert_contains "$out" "Updating wireguard-installer from 0.1.0 to 0.2.0" "update: upgrade shows old -> new version"
     assert_contains "$out" "Preserved:" "update: upgrade lists what is preserved"
     assert_contains "$out" "NEVER restarted" "update: upgrade promises no wg-quick restart"
-    assert_contains "$out" "Verification: wg status OK" "update: upgrade verifies with wg status"
+    assert_contains "$out" "Verification: wireguard status OK" "update: upgrade verifies with wireguard status"
     assert_contains "$(cat "$PREFIX/lib/wireguard-installer/VERSION")" "0.2.0" "update: upgrade installs the new version"
     assert_contains "$(cat "$PREFIX/lib/wireguard-installer/web/frontend/dist/index.html")" "new-dist-marker-0.2.0" "update: frontend dist replaced from the source"
     assert_file "$PREFIX/lib/wireguard-installer/update.sh" "update: update.sh itself installed"
@@ -1017,6 +1051,30 @@ test_update_upgrades_and_preserves() {
     assert_not_contains "$(cat "$MOCK_STATE/calls.log" 2>/dev/null || true)" "restart wireguard-agent" "update: GUI off restarts no agent service"
     assert_not_contains "$(cat "$MOCK_STATE/calls.log" 2>/dev/null || true)" "restart wireguard-gui" "update: GUI off restarts no GUI service"
     assert_not_contains "$(cat "$MOCK_STATE/calls.log" 2>/dev/null || true)" "wg-quick" "update: wg-quick never touched"
+    teardown_update_env
+}
+
+# test_update_renames_legacy_binary: a 0.2.0 install has the CLI
+# at $PREFIX/bin/wg. Updating to 0.2.1 must install the new
+# /usr/local/bin/wireguard AND delete the legacy binary (no shim
+# left at the old path), and the update plan must say so.
+test_update_renames_legacy_binary() {
+    setup_update_env
+    # Simulate a 0.2.0 install: only the legacy binary exists.
+    mv "$PREFIX/bin/wireguard" "$PREFIX/bin/wg"
+    printf '0.2.0\n' > "$PREFIX/lib/wireguard-installer/VERSION"
+    local src out rc
+    src="$(make_update_source "$(cat "$ROOT/VERSION")")"
+    export WG_UPDATE_SOURCE_DIR="$src"
+    export WG_UPDATE_SKIP_FRONTEND_BUILD=1
+    out="$(update_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "update rename: upgrade from legacy install exits 0"
+    assert_contains "$out" "Rename:" "update rename: plan mentions the rename"
+    assert_contains "$out" "Removed legacy CLI" "update rename: legacy binary removal reported"
+    assert_file "$PREFIX/bin/wireguard" "update rename: new wireguard binary installed"
+    assert_no_file "$PREFIX/bin/wg" "update rename: legacy wg binary deleted (no shim)"
+    assert_contains "$(cat "$PREFIX/lib/wireguard-installer/VERSION")" "$(cat "$ROOT/VERSION")" "update rename: version updated"
+    assert_contains "$out" "Verification: wireguard status OK" "update rename: verification runs with the new binary"
     teardown_update_env
 }
 
@@ -1131,6 +1189,31 @@ MOCK_EOF
     teardown_update_env
 }
 
+# test_update_prompt_visible_on_pty: the update confirmation
+# question must actually REACH the user. It used to be swallowed
+# (read -p prints to stderr, and the read line ended in
+# 2>/dev/null), so a piped update hung on an invisible question.
+# Run the real upgrade under a pty, answer the question with an
+# empty line (Enter = proceed), and assert the prompt text is in
+# the output and the update completes.
+test_update_prompt_visible_on_pty() {
+    if ! command -v script >/dev/null 2>&1; then
+        printf '[SKIP] `script` not installed (not counted as pass/fail)\n'
+        return 0
+    fi
+    setup_update_env
+    printf '0.1.0\n' > "$PREFIX/lib/wireguard-installer/VERSION"
+    local src out rc
+    src="$(make_update_source "$(cat "$ROOT/VERSION")")"
+    export WG_UPDATE_SOURCE_DIR="$src"
+    export WG_UPDATE_SKIP_FRONTEND_BUILD=1
+    out="$(printf '\n' | timeout 60 script -qec "bash $ROOT/update.sh" /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "update prompt: empty answer proceeds (exit 0)"
+    assert_contains "$out" "Proceed with the update? [Y/n]:" "update prompt: confirmation question is visible"
+    assert_contains "$out" "Verification: wireguard status OK" "update prompt: update completes after the answer"
+    teardown_update_env
+}
+
 test_installer_refuses_reinstall() {
     setup_update_env
     local out rc
@@ -1158,10 +1241,10 @@ test_cli_surface() {
     setup_env
     local out
     out="$(wg_cli --help 2>&1)"
-    assert_contains "$out" "wg server start" "cli: help lists server commands"
-    assert_contains "$out" "wg doctor" "cli: help lists doctor"
+    assert_contains "$out" "wireguard server start" "cli: help lists server commands"
+    assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.0" "cli: version is 0.2.0"
+    assert_contains "$out" "wireguard-installer 0.2.1" "cli: version is 0.2.1"
     out="$(wg_cli server show 2>&1)"
     assert_contains "$out" "Server IP:" "cli: server show prints server IP"
     assert_not_contains "$out" "PrivateKey" "cli: server show never prints private keys"
@@ -1219,7 +1302,7 @@ test_agent_api() {
         body="$(printf '%s' "$1" | tail -n +2)"
     }
     start_agent() {
-        WG_AGENT_CLI="$ROOT/bin/wg" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
         agent_pid=$!
         local _
         for _ in $(seq 1 50); do
@@ -1505,6 +1588,130 @@ test_agent_api() {
 # the permissions it was given; the wildcard `*` grants a
 # permission invented after the role was created; the retired
 # role names admin/viewer grant nothing and cannot be created.
+# test_agent_resolves_real_wg: the agent's live status spawned a
+# bare `wg`, which on an installed host resolves to the CLI script
+# itself — the CLI has no `show` subcommand, so runWgDump silently
+# returned null. resolveWg() must skip CLI copies and return the
+# real binary.
+test_agent_resolves_real_wg() {
+    if ! command -v node >/dev/null 2>&1; then
+        printf '[SKIP] agent real-wg test needs node\n'
+        return 0
+    fi
+    local tmp cli_dir fake_dir resolved
+    tmp="$(mktemp -d)"
+    cli_dir="$tmp/cli"; fake_dir="$tmp/realbin"
+    mkdir -p "$cli_dir" "$fake_dir"
+    cp "$ROOT/bin/wireguard" "$cli_dir/wg"
+    cat > "$fake_dir/wg" <<'FAKE_EOF'
+#!/usr/bin/env bash
+exit 0
+FAKE_EOF
+    chmod 755 "$cli_dir/wg" "$fake_dir/wg"
+    resolved="$(cd "$ROOT" && PATH="$cli_dir:$fake_dir:/usr/bin:/bin" node -e "process.stdout.write(require('$ROOT/agent/lib/exec.js').resolveWg())")"
+    assert_contains "$resolved" "$fake_dir/wg" "agent: resolveWg skips CLI copies and returns the real wg binary"
+    rm -rf "$tmp"
+}
+
+# test_agent_server_status_shadowed_path: the live Server-page 502
+# (2026-12-09): the agent shells out to the CLI (`wireguard server
+# status` -> lib/server.sh `wg show`), and on an installed host a
+# bare `wg` resolves to the CLI script itself, which deadlocks on
+# its own lock — the agent call fails and Express returns 502.
+# Start the real agent with a CLI copy first in PATH and a fake
+# system wg second: GET /api/v1/server/status and /show must
+# return 200 promptly instead of hanging. The same shadowing
+# covers the clients dump path (live 2026-12-09: all-Offline with
+# no journal trace): the fake also answers `show <if> dump`, and
+# GET /api/v1/clients must merge the live fields for a managed
+# client whose key appears in the dump.
+test_agent_server_status_shadowed_path() {
+    if ! command -v node >/dev/null 2>&1; then fail "agent shadowed path: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "agent shadowed path: sqlite3 is not installed"; return 0; fi
+    setup_env
+    printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51898\n' >> "$BASE/installer.conf"
+    local port=51898
+    local token out status body agent_pid=""
+    local cli_dir fake_dir dev_id dev_idt mgr_id mgr_idt
+    cli_dir="$TMP/cli"; fake_dir="$TMP/realbin"
+    mkdir -p "$cli_dir" "$fake_dir"
+    cp "$ROOT/bin/wireguard" "$cli_dir/wireguard"
+    chmod 755 "$cli_dir/wireguard"
+    cat > "$fake_dir/wg" <<'FAKE_EOF'
+#!/usr/bin/env bash
+# Fake system wg binary: `show` (interface + dump) is needed here.
+# Peer lines for `show <if> dump` come from $WG_MOCK_STATE/peers,
+# one tab-separated line per peer (same convention as tests/mocks/wg).
+if [[ "${1:-}" == "show" ]]; then
+    if [[ "${3:-}" == "dump" ]]; then
+        printf 'FAKESYSTEMWGPRIVATEKEYAAAAAAAAAAAAAAAAAAAAAAAAA=\tFAKESYSTEMWGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\t51820\t0\n'
+        [[ -f "${WG_MOCK_STATE:-/tmp/wg-mock-state}/peers" ]] && cat "${WG_MOCK_STATE:-/tmp/wg-mock-state}/peers"
+        exit 0
+    fi
+    printf 'interface: %s\n  public key: FAKESYSTEMWGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n  listening port: 51820\n' "${2:-wg0}"
+    exit 0
+fi
+exit 0
+FAKE_EOF
+    chmod 755 "$fake_dir/wg"
+    api() { node "$ROOT/tests/agent_http.js" "$port" "$1" "$2" "${3:-}" "${4:-}" "${5:-}"; }
+    sign() { node "$ROOT/tests/agent_identity.js" "$BASE/agent-identity-secret" "$1" "$2" "$3" "${4:-}"; }
+    split() {
+        status="$(printf '%s' "$1" | head -n 1)"
+        body="$(printf '%s' "$1" | tail -n +2)"
+    }
+    start_agent() {
+        PATH="$cli_dir:$fake_dir:/usr/local/bin:/usr/bin:/bin" WG_AGENT_CLI="$cli_dir/wireguard" WG_LIB_DIR="$ROOT/lib" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        agent_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/agent_http.js" "$port" GET /health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    stop_agent() {
+        if [[ -n "${agent_pid:-}" ]]; then
+            kill "$agent_pid" 2>/dev/null || true
+            wait "$agent_pid" 2>/dev/null || true
+            agent_pid=""
+        fi
+    }
+    wg_cli agent token-create >/dev/null 2>&1
+    token="$(cat "$BASE/agent-token")"
+    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    wg_cli user create dev --role developer --password 'DevPass123' --email 'dev@example.com' >/dev/null 2>&1
+    dev_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='dev';")"
+    dev_idt="$(sign "$dev_id" dev developer)"
+    wg_cli user create mgr --role manager --password 'MgrPass123' --email 'mgr@example.com' >/dev/null 2>&1
+    mgr_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='mgr';")"
+    mgr_idt="$(sign "$mgr_id" mgr manager)"
+    # Clients dump path: add a managed client (keys come from the
+    # test mock wg on the ambient PATH), then seed the fake dump
+    # with a peer line for its key — recent handshake, some traffic.
+    if ! wg_cli add shadowpeer >/dev/null 2>&1; then fail "agent shadowed path: could not add shadowpeer client"; teardown_env; return 0; fi
+    local shadow_pub shadow_hs
+    shadow_pub="$(cat "$BASE/clients/shadowpeer/public.key")"
+    shadow_hs=$(( $(date +%s) - 10 ))
+    printf '%s\t(none)\t198.51.100.7:51820\t10.66.66.2/32\t%s\t5336789\t7670000\t25\n' "$shadow_pub" "$shadow_hs" > "$MOCK_STATE/peers"
+    if ! start_agent; then fail "agent shadowed path: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
+    out="$(timeout 15 node "$ROOT/tests/agent_http.js" "$port" GET /api/v1/server/status "$token" "$dev_idt")"; split "$out"
+    assert_exit "$status" 200 "agent shadowed: server status -> 200 (no deadlock, no 502)"
+    assert_contains "$body" "FAKESYSTEMWG" "agent shadowed: server status comes from the real wg binary"
+    out="$(timeout 15 node "$ROOT/tests/agent_http.js" "$port" GET /api/v1/server/show "$token" "$dev_idt")"; split "$out"
+    assert_exit "$status" 200 "agent shadowed: server show -> 200"
+    assert_contains "$body" "10.66.66.1" "agent shadowed: server show has the server IP"
+    out="$(timeout 15 node "$ROOT/tests/agent_http.js" "$port" GET /api/v1/clients "$token" "$mgr_idt")"; split "$out"
+    assert_exit "$status" 200 "agent shadowed: clients list -> 200 (dump path works)"
+    assert_contains "$body" "shadowpeer" "agent shadowed: clients list has the managed client"
+    assert_contains "$body" '"connected":true' "agent shadowed: dump handshake marks the client connected"
+    assert_contains "$body" '"transfer_rx":5336789' "agent shadowed: dump transfer_rx merged"
+    assert_contains "$body" '198.51.100.7:51820' "agent shadowed: dump endpoint merged"
+    stop_agent
+    teardown_env
+}
+
 test_permissions_model() {
     if ! command -v node >/dev/null 2>&1; then fail "permissions model: node is not installed"; return 0; fi
     if ! command -v sqlite3 >/dev/null 2>&1; then fail "permissions model: sqlite3 is not installed"; return 0; fi
@@ -1521,7 +1728,7 @@ test_permissions_model() {
         body="$(printf '%s' "$1" | tail -n +2)"
     }
     start_agent() {
-        WG_AGENT_CLI="$ROOT/bin/wg" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
         agent_pid=$!
         local _
         for _ in $(seq 1 50); do
@@ -1630,7 +1837,7 @@ test_permissions_model() {
     teardown_env
 }
 
-# test_gui_toggle: `wg gui on/off` toggles the agent service state
+# test_gui_toggle: `wireguard gui on/off` toggles the agent service state
 # (mocked systemctl tracks enabled/active), user management is
 # refused while the GUI is off, and token-create also creates the
 # identity secret.
@@ -2169,6 +2376,7 @@ test_migrate_interactive_preview_default_no() {
     out="$(printf '\n' | timeout 60 script -qec "bash $ROOT/scripts/migrate.sh --base $BASE" /dev/null 2>&1)"; rc=$?
     assert_exit "$rc" 0 "migrate interactive: empty answer exits 0 (cancel, not error)"
     assert_contains "$out" "Migration preview (nothing has been changed yet)" "migrate interactive: preview runs first"
+    assert_contains "$out" "Migrate for real? [y/N]:" "migrate interactive: confirmation prompt is visible"
     assert_contains "$out" "Migration cancelled; nothing was changed." "migrate interactive: default NO cancels"
     assert_no_file "$BASE/installer.conf" "migrate interactive: cancelled run writes no installer.conf"
     if [[ "$(cat "$BASE/wg0.conf")" == "$before" ]]; then pass "migrate interactive: cancelled run leaves wg0.conf unchanged"; else fail "migrate interactive: cancelled run leaves wg0.conf unchanged"; fi
@@ -2197,7 +2405,7 @@ test_installer_adopted_install() {
     assert_contains "$out" "Installation complete." "adopted install: installation completes"
     assert_not_contains "$out" "Existing WireGuard configuration with peers detected" "adopted install: peer guard does not fire"
     assert_not_contains "$out" "already installed" "adopted install: no reinstall refusal (no CLI installed yet)"
-    assert_file "$BASE/.dry-run/wg" "adopted install: CLI installed (dry run)"
+    assert_file "$BASE/.dry-run/wireguard" "adopted install: CLI installed (dry run)"
     assert_contains "$(cat "$BASE/wg0.conf")" "# Client: android-s22" "adopted install: wg0.conf markers survive the install"
     assert_contains "$(cat "$BASE/wg0.conf")" "# Client: laptop" "adopted install: laptop marker survives the install"
     assert_contains "$(cat "$BASE/installer.conf")" "GUI_ENABLED=no" "adopted install: GUI choice recorded"
@@ -2256,6 +2464,18 @@ test_frontend_build() {
 
 # test_i18n: translation key parity (de/en identical, ru a subset
 # with no unknown keys, no empty values) via tests/i18n-check.js.
+# test_i18n_init_gate: the GUI must never paint raw translation
+# keys on a cold load — main.tsx waits for the i18n init promise
+# before the first render (see src/lib/i18n.ts, i18nReady). Also
+# pins the default language: English when the user has not
+# chosen one (a stored wg-lang choice still wins).
+test_i18n_init_gate() {
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/i18n.ts")" "export const i18nReady" "i18n: init promise is exported (i18nReady)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/main.tsx")" "i18nReady.then(renderApp, renderApp)" "i18n: first render waits on i18nReady"
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/main.tsx")" 'import "./lib/i18n";' "i18n: main.tsx no longer fire-and-forget imports i18n"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/i18n.ts")" 'export const DEFAULT_LANGUAGE: LanguageCode = "en"' "i18n: default language is English"
+}
+
 test_i18n() {
     if ! command -v node >/dev/null 2>&1; then fail "i18n: node is not installed"; return 0; fi
     local out
@@ -2266,8 +2486,8 @@ test_i18n() {
     printf '%s\n' "$out" | grep '^\[PASS\]'
 }
 
-# test_cli_user_set_role: `wg user set-role` (CLI fallback for the
-# GUI role editor), `wg user set-email`, `wg user create-role` and
+# test_cli_user_set_role: `wireguard user set-role` (CLI fallback for the
+# GUI role editor), `wireguard user set-email`, `wireguard user create-role` and
 # the last-superadmin guard on the CLI path.
 test_cli_user_set_role() {
     if ! command -v node >/dev/null 2>&1; then fail "cli user set-role: node is not installed"; return 0; fi
@@ -2362,7 +2582,7 @@ test_gui_api() {
         return 0
     }
     start_agent_gui() {
-        WG_AGENT_CLI="$ROOT/bin/wg" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
         agent_pid=$!
         local _
         for _ in $(seq 1 50); do
@@ -2738,7 +2958,7 @@ test_first_login_skip() {
         body="$(printf '%s' "$1" | tail -n +2)"
     }
     start_agent() {
-        WG_AGENT_CLI="$ROOT/bin/wg" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
         agent_pid=$!
         local _
         for _ in $(seq 1 50); do
@@ -2807,7 +3027,7 @@ test_first_login_skip() {
 # test_email_required: e-mail is REQUIRED for every user (Alex,
 # 2026-12-09) — otherwise forgot-password is pointless. The
 # initial superadmin is the ONE documented exception with the
-# placeholder superadmin@local; `wg user create` and the API
+# placeholder superadmin@local; `wireguard user create` and the API
 # require a real, valid, unique address. The initial credentials
 # are documented in README.md, docs/GUI.md and docs/SECURITY.md.
 test_email_required() {
@@ -2867,7 +3087,7 @@ test_smtp() {
     }
     mail_count() { [[ -f "$TMP/smtp-mail.jsonl" ]] && tr -d ' ' <<< "$(wc -l < "$TMP/smtp-mail.jsonl")" || echo 0; }
     start_agent() {
-        WG_AGENT_CLI="$ROOT/bin/wg" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
         agent_pid=$!
         local _
         for _ in $(seq 1 50); do
@@ -3011,6 +3231,7 @@ main() {
     test_installer_dry_run_file
     test_installer_nonroot_skip
     test_cli_installed_lib_dir
+    test_cli_renamed_no_shadow
     test_web_install_backend_deps
     test_installer_dry_run_gui
     test_installer_existing_peers_abort
@@ -3027,12 +3248,15 @@ main() {
     test_installer_local_no_download
     test_gui_toggle
     test_agent_api
+    test_agent_resolves_real_wg
+    test_agent_server_status_shadowed_path
     test_permissions_model
     test_first_login_skip
     test_email_required
     test_smtp
     test_frontend_build
     test_i18n
+    test_i18n_init_gate
     test_gui_api
     test_cli_user_set_role
     test_migrate_dry_run
@@ -3047,10 +3271,12 @@ main() {
     test_update_noop_when_current
     test_update_downgrade_refused_and_allowed
     test_update_upgrades_and_preserves
+    test_update_renames_legacy_binary
     test_update_frontend_dist_kept_without_source_dist
     test_update_restarts_services_when_gui_on
     test_update_health_failure_reported
     test_update_backend_npm_ci
+    test_update_prompt_visible_on_pty
     test_installer_refuses_reinstall
     test_cli_surface
     printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

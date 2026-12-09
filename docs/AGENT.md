@@ -17,8 +17,8 @@ extra.
   **disabled and stopped** — it does not run and listens on no port.
 - **GUI on** (`GUI_ENABLED=yes`): the agent service is **enabled and
   started**.
-- Changeable afterwards: `wg gui on` / `wg gui off` (see
-  `docs/CLI.md`). The CLI itself (`wg list/add/revoke/...`) works
+- Changeable afterwards: `wireguard gui on` / `wireguard gui off` (see
+  `docs/CLI.md`). The CLI itself (`wireguard list/add/revoke/...`) works
   **without** the agent running and without a GUI — it talks directly
   to the files. The agent is only the bridge for the
   GUI backend (Express, Phase 3).
@@ -53,7 +53,7 @@ A request to any `/api/v1/*` route carries **two** credentials for
    the *caller* (Express / the operator's tooling) to the agent.
    Stored only as a SHA-256 hash in `<base>/agent-token.hash`
    (mode 600), shown in full only once at creation/rotation
-   (`wg agent token-create` / `wg agent token-rotate`). Missing or
+   (`wireguard agent token-create` / `wireguard agent token-rotate`). Missing or
    wrong token → **401**, no action taken.
 2. **Signed user identity** — `X-Agent-Identity: <TOKEN>`.
    Authenticates the *human*. Express signs a short-lived token
@@ -106,8 +106,8 @@ Payload: `{ "uid": 3, "username": "usr", "role": "user",
 "iat": 1765280000, "exp": 1765280900 }` — `iat`/`exp` are Unix
 seconds. The signing secret lives in
 `<base>/agent-identity-secret` (mode 600), created together with
-the agent token by `wg agent token-create` / `wg gui on`, rotated
-with `wg agent identity-secret-rotate` (all outstanding identity
+the agent token by `wireguard agent token-create` / `wireguard gui on`, rotated
+with `wireguard agent identity-secret-rotate` (all outstanding identity
 tokens die immediately). The secret is never printed, never logged,
 and never sent over the API.
 
@@ -124,7 +124,7 @@ and never sent over the API.
 > `<base>/agent-identity-secret` to sign tokens and
 > `<base>/agent-token` (plain token, mode 600, written by `wg
 > agent token-create` / `token-rotate`) to authenticate to the
-> agent. The installer / `wg gui on` grants the `wireguard-gui`
+> agent. The installer / `wireguard gui on` grants the `wireguard-gui`
 > group read access (`chgrp wireguard-gui` + `chmod 640`) via
 > `lib/web.sh`. The agent itself only ever reads the secret
 > file; it never writes it.
@@ -140,7 +140,7 @@ The agent checks PERMISSIONS, never roles (see
 `agent/lib/permissions.js`). Roles are only bundles: a role is a
 name in the `roles` table plus rows in `role_permissions`, both
 in `users.db`, resolved fresh on every request. A new role is
-data (`wg user create-role`), never a code change.
+data (`wireguard user create-role`), never a code change.
 
 | Role | Permissions |
 |---|---|
@@ -164,7 +164,7 @@ A **WireGuard peer is NOT a user.** Peers live in the client
 registry (files), users live in the separate
 `<base>/users.db`. Creating a peer never creates a login, and
 deleting a user never touches a peer. New users are created **only**
-via the CLI (`wg user create <username> --role <role>`, root only,
+via the CLI (`wireguard user create <username> --role <role>`, root only,
 only when `GUI_ENABLED=yes`) or via the API with `users:create`.
 There is **no self-registration** in the GUI.
 
@@ -176,7 +176,7 @@ username within 10 minutes → 429.
 ### Initial superadmin
 
 Username `superadmin`, initial password `superadmin`, e-mail
-`superadmin@local`, created on first GUI activation (`wg gui on`
+`superadmin@local`, created on first GUI activation (`wireguard gui on`
 / install with GUI on) when no users exist yet. These are fixed
 **example data** — the password is hashed, never stored or logged
 in plaintext, and `superadmin@local` is a placeholder, not a real
@@ -201,7 +201,7 @@ address. Both MUST be changed on first login.
 
 One token mechanism, two paths. The CLI path: the operator
 creates a one-time reset token with
-`wg user reset-password <username>` (printed once, valid 1 hour,
+`wireguard user reset-password <username>` (printed once, valid 1 hour,
 single use) and hands it to the user out of band. The e-mail
 path: when SMTP is configured, the user enters their e-mail
 (`POST /api/v1/auth/forgot-password-request`) and the backend
@@ -216,7 +216,7 @@ minutes). The GUI (Phase 3) offers both paths on
 otherwise. The token is consumed by
 `POST /api/v1/auth/reset-password` with
 `{ username, reset_token, new_password }`. An expired, wrong or
-already-used token is rejected. `wg user list` lists all users.
+already-used token is rejected. `wireguard user list` lists all users.
 
 ## API reference
 
@@ -248,13 +248,13 @@ agent token **and** a signed identity with the listed permission.
 | `DELETE /api/v1/clients/:name` | `clients:delete` | Body `{ "confirm": "YES" }` required → `{ revoked: name }`. |
 | `GET /api/v1/clients/:name/export?confirm=YES` | `clients:export` | `{ name, profile }`. The **only** response that carries a private key. |
 | `GET /api/v1/server/status` | `server:read` | `{ interface, status }` (CLI status text, key material stripped). |
-| `GET /api/v1/server/show` | `server:read` | Server details as JSON (same as `wg server show --json`). |
+| `GET /api/v1/server/show` | `server:read` | Server details as JSON (same as `wireguard server show --json`). |
 | `POST /api/v1/server/start` | `server:start` | → `{ server: "start", ok: true }`. |
 | `POST /api/v1/server/stop` | `server:stop` | → `{ server: "stop", ok: true }`. |
 | `POST /api/v1/server/restart` | `server:restart` | Body `{ "confirm": "YES" }` required. |
 | `GET /api/v1/logs?lines=N` | `server:logs` | Last N lines of `journalctl -u wg-quick@<if>` (N clamped 1–500, default 100). |
 | `POST /api/v1/sync` | `server:sync` | Regenerates `wg0.conf` from storage → `{ synced: true }`. |
-| `GET /api/v1/doctor` | `server:doctor` | `{ ok, issues }` (same as `wg doctor`). |
+| `GET /api/v1/doctor` | `server:doctor` | `{ ok, issues }` (same as `wireguard doctor`). |
 | `GET /api/v1/users` | `users:read` | `{ users: [{ username, role, must_change_password, created_at, last_login_at, email, display_name }] }`. |
 | `POST /api/v1/users` | `users:create` | `{ username, role, password?, email, display_name? }` — e-mail is REQUIRED, validated, unique (case-insensitive) → created user (+ `generated_password` when no password was given, shown once). |
 | `PATCH /api/v1/users/:username` | `users:update` | `{ role?, email?, display_name? }` → updated user. E-mail must stay valid, unique and non-empty. Not your own role, not the last superadmin. |
@@ -286,7 +286,7 @@ missing permission → 403 `forbidden`; identity problems → 403
 ## curl examples
 
 `<TOKEN>` is the agent token (shown once by
-`wg agent token-create`), `<IDENTITY>` is the signed identity
+`wireguard agent token-create`), `<IDENTITY>` is the signed identity
 token. In Phase 3 Express builds `<IDENTITY>` itself; for testing,
 sign one with the agent's own module (this is what the test suite
 does in `tests/agent_identity.js`):
@@ -339,11 +339,11 @@ curl -X POST http://127.0.0.1:51822/api/v1/server/restart \
 
 ## Token rotation
 
-- Agent token: `wg agent token-rotate` — prints the new token
+- Agent token: `wireguard agent token-rotate` — prints the new token
   once; the old token stops working immediately (the agent reads
   the hash file on every request). Update Express with the new
   token right away.
-- Identity secret: `wg agent identity-secret-rotate` — all
+- Identity secret: `wireguard agent identity-secret-rotate` — all
   outstanding identity tokens die immediately; Express must re-read
   the secret file before signing new ones.
 
@@ -371,15 +371,15 @@ instead of listening without authentication.
 
 | Symptom | Cause / fix |
 |---|---|
-| `401 unauthorized` | Missing or wrong agent token. Re-create/rotate with `wg agent token-rotate` and update Express. |
+| `401 unauthorized` | Missing or wrong agent token. Re-create/rotate with `wireguard agent token-rotate` and update Express. |
 | `403 invalid_identity` | Missing, malformed or forged identity token, unknown uid, or username mismatch. Express must sign with the current shared secret. |
 | `403 identity_expired` | Token older than 15 minutes. Sign a fresh one. |
 | `403 identity_revoked` | Password changed after the token was issued. Sign a fresh one after login. |
 | `403 password_change_required` | First login with the initial password. Change it via `POST /api/v1/auth/change-password`. |
-| `403 forbidden` | The database role lacks the permission for this action (check `wg user list` and the role matrix above). |
-| `503 identity_unavailable` | The identity secret file is missing/unreadable. Check `<base>/agent-identity-secret` (mode 600) or re-create it with `wg agent token-create --force` / `wg gui on`. |
-| Connection refused | The agent is not running — expected when the GUI is off. `wg gui on` to start it; `wg agent status` shows the state. |
-| `500 cli_failed` | The underlying `wg` CLI failed; the message (key material stripped) says why. Check `wg doctor` and the agent log (`journalctl -u wireguard-agent`). |
+| `403 forbidden` | The database role lacks the permission for this action (check `wireguard user list` and the role matrix above). |
+| `503 identity_unavailable` | The identity secret file is missing/unreadable. Check `<base>/agent-identity-secret` (mode 600) or re-create it with `wireguard agent token-create --force` / `wireguard gui on`. |
+| Connection refused | The agent is not running — expected when the GUI is off. `wireguard gui on` to start it; `wireguard agent status` shows the state. |
+| `500 cli_failed` | The underlying `wg` CLI failed; the message (key material stripped) says why. Check `wireguard doctor` and the agent log (`journalctl -u wireguard-agent`). |
 
 ## Files
 
@@ -396,7 +396,7 @@ instead of listening without authentication.
 | `agent/lib/handlers.js` | One function per API route. |
 | `agent/lib/router.js` | Route table + token/identity/permission enforcement. |
 | `agent/lib/audit.js` | Audit to stderr + `audit_log` table in `audit.db`. |
-| `agent/user-cli.js` | Root helper behind `wg user ...`. |
+| `agent/user-cli.js` | Root helper behind `wireguard user ...`. |
 | `agent/wireguard-agent.service` | systemd unit template (installed by `install.sh`). |
 | `agent/package.json` | No dependencies — Node stdlib only. |
 | `agent/README.md` | Short pointer to this document. |

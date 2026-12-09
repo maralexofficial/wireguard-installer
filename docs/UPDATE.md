@@ -22,7 +22,10 @@ overridden with `WG_UPDATE_REF` (or `--ref`, see below).
 ## What happens, in order
 
 1. **Refusal when there is nothing to update.** The update needs
-   `<base>/installer.conf` AND `/usr/local/bin/wg`. When either is
+   `<base>/installer.conf` AND `/usr/local/bin/wireguard`. A
+   legacy 0.2.0 install with the CLI at `/usr/local/bin/wg`
+   counts as installed and is migrated (the new binary is
+   installed and the legacy one deleted, no shim). When either is
    missing it refuses and points at the `install.sh` one-liner
    instead — that is a first install, not an update.
 2. **Version check.** The installed version
@@ -41,7 +44,7 @@ overridden with `WG_UPDATE_REF` (or `--ref`, see below).
    replaced. It contains `installer.conf`, `wg0.conf`,
    `clients/` and the previous installed tree (`previous-tree/`).
    A backup failure aborts before any replacement.
-5. **Only code is replaced:** `/usr/local/bin/wg`, `lib/`,
+5. **Only code is replaced:** `/usr/local/bin/wireguard`, `lib/`,
    `agent/`, `web/` (backend + frontend dist), `VERSION`,
    `update.sh` itself, and the systemd units when they changed.
    Executable bits are re-applied (a snapshot push writes every
@@ -61,7 +64,7 @@ overridden with `WG_UPDATE_REF` (or `--ref`, see below).
    on). With the GUI off they stay stopped/disabled.
    `wg-quick@<interface>` and the WireGuard interface are NEVER
    restarted or touched — tunnels stay up through an update.
-7. **Verification with a real check.** `wg status` must succeed;
+7. **Verification with a real check.** `wireguard status` must succeed;
    when the GUI is on, the agent health endpoint
    (`localhost:51822/health`, port from `AGENT_PORT`) must answer
    ok. If verification fails, the failure and the backup path are
@@ -105,11 +108,11 @@ sudo rm -rf /etc/wireguard/clients
 sudo cp -a "$BACKUP/clients" /etc/wireguard/clients
 sudo cp -a "$BACKUP/previous-tree/." /usr/local/lib/wireguard-installer/
 sudo systemctl restart wireguard-agent wireguard-gui   # only if the GUI is on
-sudo wg status                                          # verify
+sudo wireguard status                                          # verify
 ```
 
 Restoring `wg0.conf` from the backup does not touch the running
-interface by itself — run `wg sync` if the live config must be
+interface by itself — run `wireguard sync` if the live config must be
 re-applied from the restored files. The backup's
 `previous-tree/` is the complete installed tree as it was before
 the update (CLI, `lib/`, `agent/`, `web/`, `VERSION`,
