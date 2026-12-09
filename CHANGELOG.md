@@ -6,6 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — CI manual trigger
+
+- `.github/workflows/ci.yml` now also runs on `workflow_dispatch`, so
+  the test suite can be started manually from the Actions tab.
+  (Not yet on GitHub: the file must be uploaded by the maintainer,
+  the Muse GitHub App cannot write workflow files.)
+
+### Fixed — CI permission denied (executable bits lost in snapshot push)
+
+- `tests/run.sh` restores the executable bit on the entry points
+  (`install.sh`, `uninstall.sh`, `bin/wg`, `scripts/migrate.sh`,
+  itself, `tests/mocks/*`) at startup, so the suite also runs from
+  a plain 0644 checkout as delivered by the GitHub snapshot push.
+  The workflow now runs `bash tests/run.sh` instead of
+  `tests/run.sh`, so it no longer depends on the bit at all.
+
 ### Fixed — install.sh existing-config guard + Address prefix
 
 - `install.sh` no longer overwrites a WireGuard config that

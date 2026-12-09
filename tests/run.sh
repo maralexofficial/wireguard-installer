@@ -17,6 +17,14 @@ FAILED_TESTS=()
 pass() { PASS=$((PASS + 1)); printf '[PASS] %s\n' "$1"; }
 fail() { FAIL=$((FAIL + 1)); FAILED_TESTS+=("$1"); printf '[FAIL] %s\n' "$1"; }
 
+# A checkout may lose the executable bit on the entry points (a GitHub
+# snapshot push writes every file as 0644, and a plain clone can too):
+# restore it so the suite also runs from a 0644 checkout (e.g. GitHub
+# Actions). Harmless when the bits are already set.
+chmod +x "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/bin/wg" \
+    "$ROOT/scripts/migrate.sh" "$ROOT/tests/run.sh" \
+    "$ROOT/tests/mocks/"* 2>/dev/null || true
+
 assert_contains() { # assert_contains <haystack> <needle> <name>
     if printf '%s' "$1" | grep -Fq "$2"; then pass "$3"; else fail "$3 (missing: $2)"; fi
 }
