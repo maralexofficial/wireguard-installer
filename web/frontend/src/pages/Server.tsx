@@ -1,0 +1,186 @@
+import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { api, ApiError, type ServerShow } from "../lib/api";
+import { useAuth } from "../lib/auth";
+import { can } from "../lib/permissions";
+import { PageHeader } from "../components/Layout";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { useToast } from "../components/Toast";
+import { Alert, AlertDescription } from "../components/ui/alert";
+import { Button } from "../components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import { Spinner } from "../components/ui/spinner";
+
+function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-gray-100 py-2.5 last:border-0 sm:flex-nowrap dark:border-gray-800">
+      <dt className="w-36 shrink-0 text-sm font-medium text-gray-500 dark:text-gray-400">{label}</dt>
+      <dd className="min-w-0 text-sm break-words text-gray-900 dark:text-white">{children}</dd>
+    </div>
+  );
+}
+
+export function ServerPage() {
+  const { t } = useTranslation("server");
+  const { t: tc } = useTranslation("common");
+  const { user } = useAuth();
+  const toast = useToast();
+  const [show, setShow] = useState<ServerShow | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [logs, setLogs] = useState<string[]>([]);
+  const [doctor, setDoctor] = useState<{ ok: boolean; issues: string[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [restartOpen, setRestartOpen] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [s, st, l, d] = await Promise.all([api.serverShow(), api.serverStatus(), api.serverLogs(100), api.serverDoctor()]);
+      setShow(s);
+      setStatus(st.status);
+      setLogs(l.lines);
+      setDoctor(d);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("loadingFailed"));
+    }
+  }, [t]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function action(kind: "start" | "stop" | "restart") {
+    setBusy(kind);
+    try {
+      await api.serverAction(kind);
+      toast.success(t(`actionDone.${kind}`));
+      await load();
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : t(`actionFailed.${kind}`));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function sync() {
+    setBusy("sync");
+    try {
+      await api.serverSync();
+      toast.success(t("synced"));
+      await load();
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : t("syncFailed"));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const canRestart = can(user?.role, "server:restart");
+  const canSync = can(user?.role, "server:sync");
+
+  return (
+    <div>
+      <PageHeader
+        title={t("title")}
+        description={t("description")}
+        actions={
+          <>
+            {canSync && (
+              <Button variant="outline" disabled={busy !== null} onClick={sync}>
+                {busy === "sync" ? t("syncing") : t("sync")}
+              </Button>
+            )}
+            {canRestart && (
+              <>
+                <Button variant="outline" disabled={busy !== null} onClick={() => action("start")}>
+                  {t("start")}
+                </Button>
+                <Button variant="outline" disabled={busy !== null} onClick={() => action("stop")}>
+                  {t("stop")}
+                </Button>
+                <Button variant="destructive" disabled={busy !== null} onClick={() => setRestartOpen(true)}>
+                  {t("restart")}
+                </Button>
+              </>
+            )}
+          </>
+        }
+      />
+      {error && (
+        <Alert variant="destructive" className="mb-4">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      {doctor && !doctor.ok && (
+        <Alert variant="destructive" className="mb-4">
+          <AlertDescription>{doctor.issues.join(" ") || t("doctorIssues")}</AlertDescription>
+        </Alert>
+      )}
+      {!show ? (
+        <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
+          <Spinner /> {tc("loading")}
+        </div>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle>{t("details")}</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <dl>
+                <DetailRow label={t("interface")}>{show.interface}</DetailRow>
+                <DetailRow label={t("state")}>{show.state}</DetailRow>
+                <DetailRow label={t("serverIp")}>{show.server_ip}</DetailRow>
+                <DetailRow label={t("network")}>{show.network}</DetailRow>
+                <DetailRow label={t("listenPort")}>{show.listen_port}</DetailRow>
+                <DetailRow label={t("endpoint")}>{show.endpoint || "—"}</DetailRow>
+                <DetailRow label={t("clientDns")}>{show.client_dns}</DetailRow>
+                <DetailRow label={t("ipForwarding")}>{show.ip_forwarding}</DetailRow>
+                <DetailRow label={t("storageMode")}>{show.storage_mode}</DetailRow>
+                <DetailRow label={t("managedClients")}>{show.managed_clients}</DetailRow>
+                <DetailRow label={t("basePath")}>{show.base_path}</DetailRow>
+              </dl>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>{t("status")}</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <pre className="overflow-x-auto rounded-lg bg-gray-100 p-3 text-xs leading-relaxed whitespace-pre dark:bg-gray-900">
+                {status ?? "—"}
+              </pre>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+      <Card className="mt-4">
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle>{t("logs")}</CardTitle>
+            <Button variant="outline" size="sm" onClick={load}>
+              {tc("refresh")}
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <pre className="max-h-96 overflow-auto rounded-lg bg-gray-100 p-3 text-xs leading-relaxed whitespace-pre dark:bg-gray-900">
+            {logs.length ? logs.join("\n") : t("noLogs")}
+          </pre>
+        </CardContent>
+      </Card>
+      <ConfirmDialog
+        open={restartOpen}
+        onOpenChange={setRestartOpen}
+        title={t("restartDialog.title")}
+        description={t("restartDialog.description")}
+        confirmLabel={t("restartDialog.confirm")}
+        busy={busy === "restart"}
+        onConfirm={async () => {
+          setRestartOpen(false);
+          await action("restart");
+        }}
+      />
+    </div>
+  );
+}

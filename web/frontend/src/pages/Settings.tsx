@@ -1,0 +1,504 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { api, ApiError, type Settings, type SettingsUpdateResult } from "../lib/api";
+import { useAuth } from "../lib/auth";
+import { can } from "../lib/permissions";
+import { PageHeader } from "../components/Layout";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { useToast } from "../components/Toast";
+import { LanguageSwitcher } from "../components/LanguageSwitcher";
+import { Alert, AlertDescription } from "../components/ui/alert";
+import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import { Field, FieldLabel } from "../components/ui/field";
+import { Input } from "../components/ui/input";
+import { Spinner } from "../components/ui/spinner";
+
+// Settings that the GUI may change (superadmin only). Everything
+// else on this page is read-only: AGENT_BIND stays localhost, and
+// BASE / STORAGE_MODE move data, so they are server-side
+// operations, never silent GUI edits. See agent/lib/settings.js
+// for the same list and the validation rules.
+const EDITABLE_KEYS = [
+  "APP_TITLE",
+  "APP_URL",
+  "TRUST_PROXY",
+  "IP_FORWARDING",
+  "ENDPOINT",
+  "CLIENT_DNS",
+  "GUI_BIND",
+  "GUI_PORT",
+  "AGENT_PORT",
+] as const;
+
+const YES_NO_KEYS = new Set(["TRUST_PROXY", "IP_FORWARDING"]);
+
+// SMTP settings (e-mail for password resets + test e-mails).
+// They are saved through the same settings API as the keys above
+// (SMTP_HOST empty = e-mail sending disabled); the PASSWORD is not
+// a setting — it lives in <base>/smtp-password and is set through
+// POST /api/settings/smtp-password. All SMTP changes take effect
+// immediately, no restart: the agent re-reads them on every send.
+const SMTP_KEYS = ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_FROM", "SMTP_SECURE"] as const;
+
+type SmtpSecure = "none" | "starttls" | "tls";
+
+// SettingsPage: the GUI alternative to editing installer.conf.
+// Save goes Express -> agent (Dual-Check, settings:write): the
+// agent validates every value, writes installer.conf atomically
+// (backup first), applies IP forwarding live, and reports what
+// needs a restart. The restart is a separate, confirmed action —
+// never automatic — because it drops the GUI and the agent.
+export function SettingsPage() {
+  const { t } = useTranslation("settings");
+  const { t: tc } = useTranslation("common");
+  const { user } = useAuth();
+  const toast = useToast();
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [smtpForm, setSmtpForm] = useState<Record<string, string>>({});
+  const [smtpPassword, setSmtpPassword] = useState("");
+  const [smtpPasswordSet, setSmtpPasswordSet] = useState(false);
+  const [smtpPasswordBusy, setSmtpPasswordBusy] = useState(false);
+  const [clearPwOpen, setClearPwOpen] = useState(false);
+  const [clearPwBusy, setClearPwBusy] = useState(false);
+  const [testEmailOpen, setTestEmailOpen] = useState(false);
+  const [testEmailBusy, setTestEmailBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [saveResult, setSaveResult] = useState<SettingsUpdateResult | null>(null);
+  const [restartOpen, setRestartOpen] = useState(false);
+  const [restartBusy, setRestartBusy] = useState(false);
+
+  const canEdit = can(user?.role, "settings:write");
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api.settings();
+      setSettings(data);
+      const next: Record<string, string> = {};
+      for (const key of EDITABLE_KEYS) next[key] = data.settings[key] ?? "";
+      setForm(next);
+      const smtpNext: Record<string, string> = {};
+      for (const key of SMTP_KEYS) smtpNext[key] = data.settings[key] ?? "";
+      setSmtpForm(smtpNext);
+      setSmtpPasswordSet(data.smtp.password_set);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("loadingFailed"));
+    }
+  }, [t]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  function setField(key: string, value: string) {
+    setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  function setSmtpField(key: string, value: string) {
+    setSmtpForm((current) => ({ ...current, [key]: value }));
+  }
+
+  async function onSave(e: FormEvent) {
+    e.preventDefault();
+    if (!settings) return;
+    setSaveError(null);
+    setSaveResult(null);
+    const changes: Record<string, string> = {};
+    for (const key of EDITABLE_KEYS) {
+      if (form[key] !== (settings.settings[key] ?? "")) changes[key] = form[key];
+    }
+    for (const key of SMTP_KEYS) {
+      if (smtpForm[key] !== (settings.settings[key] ?? "")) changes[key] = smtpForm[key];
+    }
+    if (Object.keys(changes).length === 0) {
+      toast.success(t("noChanges"));
+      return;
+    }
+    setSaveBusy(true);
+    try {
+      const result = await api.updateSettings(changes);
+      setSaveResult(result);
+      toast.success(t("saved"));
+      await load();
+    } catch (err) {
+      setSaveError(err instanceof ApiError ? err.message : t("saveFailed"));
+    } finally {
+      setSaveBusy(false);
+    }
+  }
+
+  async function onRestart() {
+    setRestartBusy(true);
+    try {
+      await api.restartServices();
+      toast.success(t("restartScheduled"));
+      setRestartOpen(false);
+      setSaveResult(null);
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : t("restartFailed"));
+    } finally {
+      setRestartBusy(false);
+    }
+  }
+
+  // The SMTP password is stored separately from the settings
+  // (never in installer.conf, never returned by any API) — saving
+  // it is its own call, not part of the settings save above. The
+  // field is write-only: after saving it is cleared, and the page
+  // only ever shows whether a password is stored, never the value.
+  async function onSaveSmtpPassword() {
+    if (!smtpPassword) return;
+    setSmtpPasswordBusy(true);
+    try {
+      const result = await api.setSmtpPassword(smtpPassword);
+      setSmtpPasswordSet(result.password_set);
+      setSmtpPassword("");
+      toast.success(t("smtp.passwordSaved"));
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : t("smtp.passwordSaveFailed"));
+    } finally {
+      setSmtpPasswordBusy(false);
+    }
+  }
+
+  async function onClearSmtpPassword() {
+    setClearPwBusy(true);
+    try {
+      const result = await api.setSmtpPassword("");
+      setSmtpPasswordSet(result.password_set);
+      setSmtpPassword("");
+      setClearPwOpen(false);
+      toast.success(t("smtp.passwordCleared"));
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : t("smtp.passwordSaveFailed"));
+    } finally {
+      setClearPwBusy(false);
+    }
+  }
+
+  async function onTestEmail() {
+    setTestEmailBusy(true);
+    try {
+      const result = await api.sendTestEmail();
+      toast.success(t("smtp.testEmailSent", { to: result.to }));
+      setTestEmailOpen(false);
+    } catch (e) {
+      // The real server error (e.g. connection refused, auth
+      // failed) is the diagnosis — show it as-is, no generic text.
+      toast.error(e instanceof ApiError ? e.message : t("smtp.testEmailFailed"));
+    } finally {
+      setTestEmailBusy(false);
+    }
+  }
+
+  const restartNeeded = saveResult
+    ? saveResult.restart_required.gui || saveResult.restart_required.agent || saveResult.restart_required.interface
+    : false;
+
+  function textField(key: string, label: string, hint: string, inputMode?: "text" | "url") {
+    return (
+      <Field>
+        <FieldLabel htmlFor={`setting-${key}`}>{label}</FieldLabel>
+        <Input
+          id={`setting-${key}`}
+          value={form[key] ?? ""}
+          onChange={(e) => setField(key, e.target.value)}
+          autoComplete="off"
+          inputMode={inputMode === "url" ? "url" : undefined}
+          disabled={!canEdit}
+        />
+        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{hint}</p>
+      </Field>
+    );
+  }
+
+  function yesNoField(key: string, label: string, hint: string) {
+    return (
+      <Field>
+        <FieldLabel htmlFor={`setting-${key}`}>{label}</FieldLabel>
+        <select
+          id={`setting-${key}`}
+          value={form[key] ?? "no"}
+          onChange={(e) => setField(key, e.target.value)}
+          disabled={!canEdit}
+          className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white"
+        >
+          <option value="yes">yes</option>
+          <option value="no">no</option>
+        </select>
+        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{hint}</p>
+      </Field>
+    );
+  }
+
+  function smtpTextField(key: string, label: string, hint: string, type: "text" | "email" = "text") {
+    return (
+      <Field>
+        <FieldLabel htmlFor={`smtp-${key}`}>{label}</FieldLabel>
+        <Input
+          id={`smtp-${key}`}
+          type={type}
+          value={smtpForm[key] ?? ""}
+          onChange={(e) => setSmtpField(key, e.target.value)}
+          autoComplete="off"
+          disabled={!canEdit}
+        />
+        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{hint}</p>
+      </Field>
+    );
+  }
+
+  function smtpSecureField() {
+    return (
+      <Field>
+        <FieldLabel htmlFor="smtp-SMTP_SECURE">{t("smtp.secure")}</FieldLabel>
+        <select
+          id="smtp-SMTP_SECURE"
+          value={(smtpForm.SMTP_SECURE as SmtpSecure) || "starttls"}
+          onChange={(e) => setSmtpField("SMTP_SECURE", e.target.value)}
+          disabled={!canEdit}
+          className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white"
+        >
+          <option value="none">{t("smtp.secureNone")}</option>
+          <option value="starttls">{t("smtp.secureStarttls")}</option>
+          <option value="tls">{t("smtp.secureTls")}</option>
+        </select>
+        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("smtp.secureHint")}</p>
+      </Field>
+    );
+  }
+
+  function readRow(label: string, value: string, note?: string) {
+    return (
+      <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-gray-100 py-2.5 last:border-0 sm:flex-nowrap dark:border-gray-800">
+        <dt className="w-36 shrink-0 text-sm font-medium text-gray-500 dark:text-gray-400">{label}</dt>
+        <dd className="min-w-0 text-sm break-words text-gray-900 dark:text-white">
+          {value || "—"}
+          {note && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{note}</p>}
+        </dd>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <PageHeader title={t("title")} description={t("description")} />
+      {error && (
+        <Alert variant="destructive" className="mb-4">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      {!settings ? (
+        <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
+          <Spinner /> {tc("loading")}
+        </div>
+      ) : (
+        <form onSubmit={onSave} className="flex flex-col gap-4">
+          {saveError && (
+            <Alert variant="destructive">
+              <AlertDescription>{saveError}</AlertDescription>
+            </Alert>
+          )}
+          {saveResult && saveResult.apply_failed.length > 0 && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {t("applyFailedTitle")}: {saveResult.apply_failed.join(" ")}
+              </AlertDescription>
+            </Alert>
+          )}
+          {saveResult && saveResult.applied.length > 0 && (
+            <Alert>
+              <AlertDescription>
+                {t("appliedTitle")}: {saveResult.applied.join(" ")}
+              </AlertDescription>
+            </Alert>
+          )}
+          {restartNeeded && saveResult && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {t("restartTitle")}: {t("restartDescription")}{" "}
+                <Button variant="outline" size="sm" type="button" onClick={() => setRestartOpen(true)}>
+                  {t("restartButton")}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("generalTitle")}</CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                <p className="text-sm text-gray-500 dark:text-gray-400">{t("generalDescription")}</p>
+                {textField("APP_TITLE", t("appTitle"), t("appTitleHint"))}
+                {textField("APP_URL", t("appUrl"), t("appUrlHint"), "url")}
+                <Field>
+                  <FieldLabel>{t("languageTitle")}</FieldLabel>
+                  <div>
+                    <LanguageSwitcher />
+                  </div>
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("languageDescription")}</p>
+                </Field>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("networkTitle")}</CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                <p className="text-sm text-gray-500 dark:text-gray-400">{t("networkDescription")}</p>
+                {textField("ENDPOINT", t("endpoint"), t("endpointHint"))}
+                {textField("CLIENT_DNS", t("clientDns"), t("clientDnsHint"))}
+                {yesNoField("IP_FORWARDING", t("ipForwarding"), t("ipForwardingHint"))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("serverTitle")}</CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                <p className="text-sm text-gray-500 dark:text-gray-400">{t("serverDescription")}</p>
+                {textField("GUI_BIND", t("guiBind"), t("guiBindHint"))}
+                {textField("GUI_PORT", t("guiPort"), t("guiPortHint"))}
+                {textField("AGENT_PORT", t("agentPort"), t("agentPortHint"))}
+                {yesNoField("TRUST_PROXY", t("trustProxy"), t("trustProxyHint"))}
+              </CardContent>
+            </Card>
+
+            {canEdit && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>{t("smtp.title")}</CardTitle>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-4">
+                  <p className="text-sm text-gray-500 dark:text-gray-400">{t("smtp.description")}</p>
+                  {!settings.smtp.configured && (
+                    <Alert>
+                      <AlertDescription>{t("smtp.notConfigured")}</AlertDescription>
+                    </Alert>
+                  )}
+                  {smtpTextField("SMTP_HOST", t("smtp.host"), t("smtp.hostHint"))}
+                  {smtpTextField("SMTP_PORT", t("smtp.port"), t("smtp.portHint"))}
+                  {smtpTextField("SMTP_USER", t("smtp.user"), t("smtp.userHint"))}
+                  {smtpTextField("SMTP_FROM", t("smtp.from"), t("smtp.fromHint"), "email")}
+                  {smtpSecureField()}
+                  <Field>
+                    <FieldLabel htmlFor="smtp-password">{t("smtp.password")}</FieldLabel>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        id="smtp-password"
+                        type="password"
+                        value={smtpPassword}
+                        onChange={(e) => setSmtpPassword(e.target.value)}
+                        autoComplete="new-password"
+                        placeholder={t("smtp.passwordPlaceholder")}
+                        className="min-w-0 flex-1"
+                      />
+                      <Badge variant="light" color={smtpPasswordSet ? "success" : "warning"}>
+                        {smtpPasswordSet ? t("smtp.passwordSet") : t("smtp.passwordNotSet")}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("smtp.passwordHint")}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button type="button" variant="outline" size="sm" disabled={!smtpPassword || smtpPasswordBusy} onClick={onSaveSmtpPassword}>
+                        {smtpPasswordBusy ? t("smtp.savingPassword") : t("smtp.savePassword")}
+                      </Button>
+                      {smtpPasswordSet && (
+                        <Button type="button" variant="outline" size="sm" disabled={clearPwBusy} onClick={() => setClearPwOpen(true)}>
+                          {t("smtp.clearPassword")}
+                        </Button>
+                      )}
+                      <Button type="button" variant="outline" size="sm" disabled={testEmailBusy || !settings.smtp.configured} onClick={() => setTestEmailOpen(true)}>
+                        {t("smtp.testEmail")}
+                      </Button>
+                    </div>
+                  </Field>
+                </CardContent>
+              </Card>
+            )}
+
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("configTitle")}</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <dl>
+                  {readRow(t("wgIf"), settings.settings.WG_IF)}
+                  {readRow(t("networkCidr"), settings.settings.NETWORK_CIDR)}
+                  {readRow(t("serverIp"), settings.settings.SERVER_IP)}
+                  {readRow(t("listenPort"), settings.settings.LISTEN_PORT)}
+                  {readRow(t("endpoint"), settings.settings.ENDPOINT)}
+                  {readRow(t("agentBind"), settings.settings.AGENT_BIND, t("agentBindLocked"))}
+                  {readRow(t("storageMode"), settings.settings.STORAGE_MODE, t("storageModeNote"))}
+                  {readRow(t("basePath"), settings.settings.BASE, t("basePathNote"))}
+                  {readRow(t("guiEnabled"), settings.settings.GUI_ENABLED)}
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 py-2.5 sm:flex-nowrap">
+                    <dt className="w-36 shrink-0 text-sm font-medium text-gray-500 dark:text-gray-400">{t("agentTitle")}</dt>
+                    <dd className="min-w-0 text-sm text-gray-900 dark:text-white">
+                      <Badge variant="light" color={settings.agent.reachable ? "success" : "error"}>
+                        {settings.agent.reachable
+                          ? `${t("agentReachable")}${settings.agent.version ? ` (${settings.agent.version})` : ""}`
+                          : t("agentUnreachable")}
+                      </Badge>
+                    </dd>
+                  </div>
+                </dl>
+                <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{t("readOnlyNote")}</p>
+              </CardContent>
+            </Card>
+          </div>
+
+          {canEdit && (
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" disabled={saveBusy}>
+                {saveBusy ? t("saving") : t("save")}
+              </Button>
+              {restartNeeded && (
+                <Button variant="outline" type="button" disabled={restartBusy} onClick={() => setRestartOpen(true)}>
+                  {restartBusy ? t("restarting") : t("restartButton")}
+                </Button>
+              )}
+            </div>
+          )}
+        </form>
+      )}
+
+      <ConfirmDialog
+        open={restartOpen}
+        onOpenChange={setRestartOpen}
+        title={t("restartConfirmTitle")}
+        description={t("restartConfirmDescription")}
+        confirmLabel={t("restartConfirmLabel")}
+        busy={restartBusy}
+        onConfirm={onRestart}
+      />
+
+      <ConfirmDialog
+        open={clearPwOpen}
+        onOpenChange={setClearPwOpen}
+        title={t("smtp.clearConfirmTitle")}
+        description={t("smtp.clearConfirmDescription")}
+        confirmLabel={t("smtp.clearConfirmLabel")}
+        busy={clearPwBusy}
+        onConfirm={onClearSmtpPassword}
+      />
+
+      <ConfirmDialog
+        open={testEmailOpen}
+        onOpenChange={setTestEmailOpen}
+        title={t("smtp.testEmailConfirmTitle")}
+        description={t("smtp.testEmailConfirmDescription")}
+        confirmLabel={t("smtp.testEmailConfirmLabel")}
+        busy={testEmailBusy}
+        onConfirm={onTestEmail}
+      />
+    </div>
+  );
+}

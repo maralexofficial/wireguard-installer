@@ -1,0 +1,59 @@
+'use strict';
+// web/server/app.js - Express app factory. Kept separate from
+// server.js so tests can start the app on an ephemeral port with
+// a temp base directory, without touching the real install.
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const { authRouter } = require('./routes/auth');
+const { accountRouter } = require('./routes/account');
+const { clientsRouter } = require('./routes/clients');
+const { serverRouter } = require('./routes/server');
+const { usersRouter } = require('./routes/users');
+const { settingsRouter } = require('./routes/settings');
+
+function createApp(config, agentToken, sessionSecret) {
+  const app = express();
+  app.disable('x-powered-by');
+  // Trust proxy: only when TRUST_PROXY=yes in installer.conf.
+  // Default off — trusting X-Forwarded-For without a proxy in
+  // front lets any client spoof its IP. The setting needs a
+  // backend restart (it is read here, at startup).
+  app.set('trust proxy', config.TRUST_PROXY === 'yes');
+  app.use(express.json({ limit: '64kb' }));
+
+  // Health for the systemd unit / load balancer: no auth, no
+  // secrets, just "the backend is up".
+  app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+
+  app.use('/api/auth', authRouter(config, agentToken, sessionSecret));
+  app.use('/api/account', accountRouter(config, agentToken, sessionSecret));
+  app.use('/api/clients', clientsRouter(config, agentToken, sessionSecret));
+  app.use('/api/server', serverRouter(config, agentToken, sessionSecret));
+  app.use('/api/users', usersRouter(config, agentToken, sessionSecret));
+  app.use('/api/settings', settingsRouter(config, agentToken, sessionSecret));
+
+  // The React build, when installed (production). In development
+  // the Vite dev server serves the app and proxies /api here.
+  const distDir = path.join(__dirname, '..', 'frontend', 'dist');
+  if (fs.existsSync(path.join(distDir, 'index.html'))) {
+    app.use(express.static(distDir, { index: false }));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) return next();
+      return res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  // JSON errors only — never an HTML error page for /api.
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, next) => {
+    if (err && err.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'invalid_request', message: 'Invalid JSON body.' });
+    }
+    return res.status(500).json({ error: 'internal', message: 'Internal error.' });
+  });
+
+  return app;
+}
+
+module.exports = { createApp };

@@ -1,0 +1,305 @@
+// src/lib/api.ts - typed client for the Express backend API.
+// The browser talks ONLY to Express (/api). It never talks to the
+// privileged agent directly and never sees the agent token.
+import type { TFunction } from "i18next";
+
+export interface UserInfo {
+  user_id: number;
+  username: string;
+  role: string;
+  email: string;
+  must_change_password: boolean;
+  first_login_skipped: boolean;
+}
+
+export interface Client {
+  name: string;
+  tunnel_ip: string;
+  public_key: string;
+  type?: string;
+  endpoint: string | null;
+  latest_handshake: string | null;
+  transfer_rx: number | null;
+  transfer_tx: number | null;
+  connected: boolean;
+}
+
+export interface ServerShow {
+  interface: string;
+  server_ip: string;
+  network: string;
+  listen_port: number;
+  endpoint: string;
+  client_dns: string;
+  ip_forwarding: string;
+  storage_mode: string;
+  gui_enabled: string;
+  base_path: string;
+  config: string;
+  managed_clients: number;
+  state: string;
+}
+
+export interface GuiUser {
+  username: string;
+  role: string;
+  must_change_password: boolean;
+  created_at: string;
+  last_login_at: string | null;
+  email: string;
+  display_name: string | null;
+}
+
+export interface Account {
+  id: number;
+  username: string;
+  role: string;
+  email: string;
+  display_name: string | null;
+  must_change_password: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface DashboardSummary {
+  server: {
+    interface: string;
+    state: string;
+    endpoint: string;
+    network: string;
+    server_ip: string;
+    storage_mode: string;
+    listen_port: number;
+  };
+  clients_total: number;
+  clients_connected: number;
+  recent_clients: {
+    name: string;
+    tunnel_ip: string;
+    connected: boolean;
+    latest_handshake: string | null;
+  }[];
+  doctor: { ok: boolean; issues: string[] };
+}
+
+export interface SettingsUpdateResult {
+  updated: Record<string, string>;
+  restart_required: { gui: boolean; agent: boolean; interface: boolean };
+  applied: string[];
+  apply_failed: string[];
+}
+
+export type TranslateFn = TFunction<"common", undefined>;
+
+export interface Settings {
+  settings: Record<string, string>;
+  // SMTP status from the agent (GET /api/settings): the password
+  // itself never leaves the agent — only password_set.
+  smtp: {
+    configured: boolean;
+    password_set: boolean;
+    host: string;
+    port: number;
+    user: string;
+    from: string;
+    secure: "none" | "starttls" | "tls";
+  };
+  agent: { reachable: boolean; version: string | null };
+}
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const res = await fetch(path, {
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  });
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    // A non-JSON response is a server error, not a success.
+  }
+  if (!res.ok) {
+    const body = (data || {}) as { error?: string; message?: string };
+    throw new ApiError(res.status, body.error || "request_failed", body.message || `Request failed (${res.status}).`);
+  }
+  return data as T;
+}
+
+export const api = {
+  login: (username: string, password: string) =>
+    request<UserInfo>("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  logout: () => request<{ logged_out: boolean }>("/api/auth/logout", { method: "POST" }),
+  me: () => request<UserInfo>("/api/auth/me"),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ password_changed: boolean }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+  forgotPassword: (username: string, reset_token: string, new_password: string) =>
+    request<{ password_reset: boolean }>("/api/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ username, reset_token, new_password }),
+    }),
+  // Forgot password BY E-MAIL: the server always answers the same
+  // generic response, whether the address exists or not — the UI
+  // must never reveal whether an address is registered.
+  forgotPasswordRequest: (email: string) =>
+    request<{ request_received: boolean; smtp_configured: boolean }>("/api/auth/forgot-password-request", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  smtpConfigured: () => request<{ smtp_configured: boolean }>("/api/auth/smtp-configured"),
+  skipFirstLogin: () =>
+    request<{ skipped: boolean; username: string }>("/api/auth/skip-first-login", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+
+  account: () => request<Account>("/api/account"),
+  updateProfile: (display_name: string | null) =>
+    request<{ username: string; email: string; display_name: string | null }>("/api/account/profile", {
+      method: "PATCH",
+      body: JSON.stringify({ display_name }),
+    }),
+  updateEmail: (email: string) =>
+    request<{ username: string; email: string; display_name: string | null }>("/api/account/email", {
+      method: "PATCH",
+      body: JSON.stringify({ email }),
+    }),
+
+  dashboard: () => request<DashboardSummary>("/api/server/dashboard"),
+
+  listClients: () => request<Client[]>("/api/clients"),
+  createClient: (name?: string, publicKey?: string) =>
+    request<{ name: string; tunnel_ip: string; device_held_key: boolean }>("/api/clients", {
+      method: "POST",
+      body: JSON.stringify({ name: name || undefined, publicKey: publicKey || undefined }),
+    }),
+  revokeClient: (name: string) =>
+    request<{ revoked: string }>(`/api/clients/${encodeURIComponent(name)}?confirm=YES`, { method: "DELETE" }),
+  exportClient: (name: string) =>
+    request<{ name: string; profile: string }>(`/api/clients/${encodeURIComponent(name)}/export?confirm=YES`),
+
+  serverStatus: () => request<{ interface: string; status: string }>("/api/server/status"),
+  serverShow: () => request<ServerShow>("/api/server/show"),
+  serverAction: (action: "start" | "stop" | "restart") =>
+    request<{ server: string; ok: boolean }>(`/api/server/${action}`, {
+      method: "POST",
+      body: JSON.stringify(action === "restart" ? { confirm: "YES" } : {}),
+    }),
+  serverLogs: (lines = 100) => request<{ interface: string; lines: string[] }>(`/api/server/logs?lines=${lines}`),
+  serverDoctor: () => request<{ ok: boolean; issues: string[] }>("/api/server/doctor"),
+  serverSync: () => request<{ synced: boolean }>("/api/server/sync", { method: "POST" }),
+
+  listUsers: () => request<{ users: GuiUser[] }>("/api/users"),
+  // E-mail is REQUIRED for every user (the backend rejects a
+  // missing or invalid address) — no user is created without one.
+  createUser: (username: string, role: string, email: string, password?: string, display_name?: string) =>
+    request<{ username: string; role: string; generated_password: string | null }>("/api/users", {
+      method: "POST",
+      body: JSON.stringify({ username, role, password: password || undefined, email, display_name: display_name || undefined }),
+    }),
+  // E-mail can be changed to another valid address, never cleared
+  // to empty (the backend rejects that) — so `email` is a plain
+  // string here, not `string | null`.
+  updateUser: (username: string, fields: { role?: string; email?: string; display_name?: string | null }) =>
+    request<{ username: string; role?: string; email?: string; display_name?: string | null }>(
+      `/api/users/${encodeURIComponent(username)}`,
+      { method: "PATCH", body: JSON.stringify(fields) },
+    ),
+  updateUserRole: (username: string, role: string) =>
+    request<{ username: string; role: string }>(`/api/users/${encodeURIComponent(username)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    }),
+  issueResetToken: (username: string) =>
+    request<{ username: string; reset_token: string; expires_at: string }>(
+      `/api/users/${encodeURIComponent(username)}/reset-token`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+  deleteUser: (username: string) =>
+    request<{ deleted: string }>(`/api/users/${encodeURIComponent(username)}`, { method: "DELETE" }),
+
+  settings: () => request<Settings>("/api/settings"),
+  updateSettings: (settings: Record<string, string>) =>
+    request<SettingsUpdateResult>("/api/settings", { method: "POST", body: JSON.stringify({ settings }) }),
+  // The SMTP password lives in <base>/smtp-password (mode 600),
+  // never in installer.conf and never in a GET response: an empty
+  // password clears the stored one.
+  setSmtpPassword: (password: string) =>
+    request<{ password_set: boolean }>("/api/settings/smtp-password", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+  // Test e-mail: no `to` sends to the caller's own address.
+  sendTestEmail: (to?: string) =>
+    request<{ sent: boolean; to: string; message_id: string }>("/api/settings/test-email", {
+      method: "POST",
+      body: JSON.stringify({ to: to || undefined }),
+    }),
+  restartServices: () =>
+    request<{ restart_scheduled: boolean; services: string[] }>("/api/settings/restart-services", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+};
+
+// isValidEmail: the same rule the backend enforces (see
+// web/server/lib/validate.js and agent/lib/validate.js) —
+// non-empty, at most 254 chars, one @, a dot after it. Used for
+// client-side validation only; the server checks again.
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export function isValidEmail(email: string): boolean {
+  return typeof email === "string" && email.length <= 254 && EMAIL_RE.test(email);
+}
+
+// formatBytes: human-readable transfer sizes for the client list.
+export function formatBytes(bytes: number | null): string {
+  if (bytes === null || bytes === undefined) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(1)} ${units[unit]}`;
+}
+
+// formatHandshake: "2 min ago" / "never" for the client list.
+// The translate function comes from the caller (useTranslation
+// 'common') so the strings live in the locale files, not here.
+export function formatHandshake(iso: string | null, t: TranslateFn): string {
+  if (!iso) return t("never");
+  const ms = Date.now() - Date.parse(iso);
+  if (Number.isNaN(ms) || ms < 0) return "—";
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return t("time.secondsAgo", { count: seconds });
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return t("time.minutesAgo", { count: minutes });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t("time.hoursAgo", { count: hours });
+  return t("time.daysAgo", { count: Math.floor(hours / 24) });
+}
+
+// formatDateTime: a timestamp in the user's language ("last login",
+// "created"). Null renders as "—"; the caller maps null to the
+// translated "never" where that reads better.
+export function formatDateTime(iso: string | null, lang: string): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString(lang);
+}

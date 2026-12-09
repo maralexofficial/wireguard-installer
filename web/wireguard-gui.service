@@ -1,0 +1,25 @@
+[Unit]
+Description=wireguard-installer web GUI (Express backend)
+After=network.target wireguard-agent.service
+Wants=wireguard-agent.service
+
+[Service]
+Type=simple
+User=wireguard-gui
+Group=wireguard-gui
+WorkingDirectory=/usr/local/lib/wireguard-installer/web/server
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=5
+# Unprivileged by design: the backend never runs as root and never
+# calls wg/systemctl/journalctl — it talks to the privileged agent
+# on localhost only (see docs/GUI.md). No ProtectSystem=strict here:
+# the base path is configurable, so a hardcoded ReadWritePaths
+# would break non-default bases; the backend only reads its three
+# secret files under <base> (see lib/config.js).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
