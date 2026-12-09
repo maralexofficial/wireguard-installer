@@ -1,0 +1,20 @@
+# Generated / secret / local state - never commit these.
+*.key
+*.conf
+*.db
+*.db-journal
+agent-token.hash
+agent-token
+agent-identity-secret
+express-session-secret
+smtp-password
+.initial-superadmin-notice
+clients/
+exports/
+backups/
+installer.conf
+wg0.conf
+node_modules/
+web/frontend/dist/
+/tmp/
+*.log
