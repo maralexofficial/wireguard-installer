@@ -1,0 +1,497 @@
+# wireguard-installer — Architecture
+
+## 1. Project overview
+
+- **Project name:** wireguard-installer
+- **Purpose:** Interactive WireGuard installer and client manager for a
+  Linux server. Installs WireGuard, generates the server config, and
+  manages clients from a Bash CLI, with file storage by default and
+  optional SQLite storage as the basis for a future web interface.
+- **Current version:** 0.1.0
+- **Status:** Phase 3 — web GUI (Express + React), verified locally
+  with mocked WireGuard tools and a real browser at phone width.
+  No deployment to a production server yet.
+- **Primary users / use cases:** A server operator who wants to add,
+  list, revoke and export WireGuard clients, and start/stop/restart
+  the WireGuard server, without hand-editing `wg0.conf`; and (from
+  Phase 3) a web GUI that does the same through the agent, from a
+  phone or a desktop browser.
+
+## 2. Technology stack
+
+| Area | Technology | Version / notes |
+|---|---|---|
+| Language(s) | Bash + Node.js (agent, GUI backend) + TypeScript (GUI frontend) | Bash 4+, `set -Eeuo pipefail`, `umask 077`; agent: Node stdlib only, zero dependencies; backend: Express; frontend: React 19 |
+| Framework(s) | Express 4 (backend), React 19 + React Router 8 + Vite + Tailwind v4 (frontend) | Frontend built on a trimmed TailAdmin React template (see docs/GUI.md) |
+| Runtime | Linux, root | `wg`, `wg-quick`, `systemctl`; agent needs `node`; GUI backend runs unprivileged as `wireguard-gui` |
+| Database / storage | Files (default), SQLite (opt-in) | `sqlite3` CLI, schema in `lib/storage_sqlite.sh`; users in `users.db` (`agent/lib/users.js`) |
+| Frontend / UI | React app served by the Express backend | Mobile-first; tables stay tables on phones (scrollable container) |
+| Build tooling | Vite + TypeScript for the frontend | `npm run build` in `web/frontend`; backend has no build step |
+| Testing | `tests/run.sh` | `bash -n`, shellcheck when installed, `node --check`, mocked `wg`/`wg-quick`/`systemctl`/`journalctl`, live agent + GUI API tests, frontend build check, phone-width browser check |
+| Deployment / hosting | Host-native via `install.sh` | No container, no Docker |
+
+## 3. Repository structure
+
+| Path | Responsibility |
+|---|---|
+| `install.sh` | Interactive installer |
+| `uninstall.sh` | Stops the service, removes the CLI, optionally deletes the base dir |
+| `bin/wg` | CLI entry point: dispatch and menu only |
+| `lib/common.sh` | Logging, root/lock, validation, backup, config validation |
+| `lib/config.sh` | Config parsing (data, never sourced) and derived paths |
+| `lib/network.sh` | Next free client name and tunnel IP |
+| `lib/storage_file.sh` | File storage backend |
+| `lib/storage_sqlite.sh` | SQLite storage backend, incl. the activation check |
+| `lib/storage.sh` | Backend switch and migration helpers |
+| `lib/clients.sh` | add / list / revoke / export |
+| `lib/server.sh` | Server start/stop/restart/status/show |
+| `lib/sync.sh` | Regenerate `wg0.conf` from storage, validate, apply live |
+| `lib/agent.sh` | Agent token/identity secret, systemd service, GUI toggle (`wg gui`, `wg agent`) |
+| `lib/web.sh` | Web GUI install/manage (`wg web`, GUI service, secret access for the backend user) |
+| `lib/user.sh` | GUI user management (`wg user ...`, root CLI only) |
+| `web/server/` | Express backend (unprivileged): `server.js` entry, `app.js` factory, `lib/` (config, session, revocations, agentClient, auth, validate), `routes/` (auth, clients, server, users, settings) |
+| `web/frontend/` | React 19 + TypeScript + Vite app: `src/pages/` (one per route), `src/components/` (Layout, DataTable, ConfirmDialog, Toast, StatCard, QrCode), `src/components/ui/` (vendored TailAdmin components), `src/lib/` (api, permissions, auth) |
+| `web/wireguard-gui.service` | systemd unit template for the Express backend |
+| `agent/` | Privileged agent (Node.js stdlib only): `server.js` entry, `lib/router.js` (route table + auth), `lib/auth.js` (agent token), `lib/identity.js` (HMAC identity), `lib/permissions.js` (role matrix), `lib/users.js` (`users.db`), `lib/handlers.js` (one function per route), `lib/exec.js` (`execFile` only), `lib/audit.js`, `lib/validate.js`, `lib/config.js`; `user-cli.js` (root helper); `wireguard-agent.service` (systemd unit) |
+| `docs/` | Authoritative documentation |
+| `tests/` | Test suite and mocks for `wg`, `wg-quick`, `systemctl`, `ip`, `curl`, `journalctl`; `agent_http.js` / `agent_identity.js` helpers for the agent API tests |
+| `VERSION`, `CHANGELOG.md` | Version and release notes (must match) |
+
+## 4. Architecture and components
+
+### Component map
+
+- **Installer (`install.sh`):**
+  - Responsibility: ask for all settings, check SQLite before activating
+    it, generate server keys, write `installer.conf` and `wg0.conf`,
+    enable IP forwarding and the service, install the CLI.
+  - Inputs / outputs: answers on stdin (or `WG_INSTALL_*` env vars in
+    tests); writes `<base>/installer.conf`, `<base>/wg0.conf`.
+  - Dependencies: `wg`, `apt-get` (optional), `sqlite3` (only for SQLite mode).
+- **CLI (`bin/wg`):**
+  - Responsibility: parse the command, load config, take the lock,
+    dispatch to a lib function.
+  - Inputs / outputs: argv; stdout/stderr.
+  - Dependencies: all `lib/` modules.
+- **Storage backends (`lib/storage_*.sh`, switch in `lib/storage.sh`):**
+  - Responsibility: one interface (`storage_client_*`) with two
+    implementations. File mode: `wg0.conf` + per-client directories are
+    the truth. SQLite mode: the DB is the truth for the CLI.
+  - Dependencies: `sqlite3` (SQLite mode only).
+- **Sync (`lib/sync.sh`):**
+  - Responsibility: the only path from storage to WireGuard. Rebuilds
+    `wg0.conf` from storage, validates it with `wg-quick strip`,
+    installs it atomically, applies it with `wg syncconf` (fallback
+    `wg set` per peer).
+  - Dependencies: `wg`, `wg-quick`.
+- **Server control (`lib/server.sh`):**
+  - Responsibility: start/stop/restart via `systemctl wg-quick@<if>`
+    (fallback `wg-quick up/down`), status via `wg show`, overview via
+    `server_show` (never prints private keys).
+- **Privileged agent (`agent/`):**
+  - Responsibility: the ONLY component that performs privileged
+    WireGuard operations for the GUI backend. It exposes a JSON API
+    on `127.0.0.1:51822` and calls the existing `wg` CLI for every
+    mutation — it never re-implements storage, config generation or
+    WireGuard control. Installed ALWAYS by `install.sh`; the service
+    runs only when the GUI is enabled (`GUI_ENABLED=yes`).
+  - Inputs / outputs: HTTP JSON (see `docs/AGENT.md`); stdout/stderr
+    for the audit log.
+  - Dependencies: `node`, the `wg` CLI, `wg show dump`, `journalctl`,
+    `sqlite3` (users/audit DBs).
+- **User management (`agent/lib/users.js`, `agent/user-cli.js`):**
+  - Responsibility: GUI users in the separate `<base>/users.db`
+    (roles, scrypt password hashes, reset tokens, last login).
+    Peers and users are strictly separate. Users are created only
+    via the root CLI or the API with `users:create` — no
+    self-registration. The GUI (`/users`, superadmin) and the CLI
+    (`wg user ...`, incl. `set-role`) manage the same database;
+    role changes share the `updateUserRole` guard (no self-change
+    via the GUI, never demote the last superadmin).
+  - Dependencies: `sqlite3`, Node `crypto` (scrypt, HMAC).
+- **GUI settings (`agent/lib/settings.js`):**
+  - Responsibility: the editable subset of `installer.conf`
+    (`APP_TITLE`, `APP_URL`, `TRUST_PROXY`, `IP_FORWARDING`,
+    `ENDPOINT`, `CLIENT_DNS`, `GUI_BIND`, `GUI_PORT`,
+    `AGENT_PORT`). Validates every value, writes the file
+    atomically (backup in `<base>/backups/` first, untouched
+    lines preserved), applies IP forwarding live (`sysctl` +
+    `sysctl.d` file + NAT rules in `wg0.conf`, the install.sh
+    path), and reports `restart_required` (`gui`/`agent`/
+    `interface`) plus `applied`/`apply_failed`. Express never
+    writes the file. `AGENT_BIND`, `BASE`, `STORAGE_MODE`,
+    `WG_IF`, `NETWORK_CIDR`, `SERVER_IP`, `LISTEN_PORT` and
+    `GUI_ENABLED` are not editable here (400 `not_editable`).
+  - Dependencies: `sysctl`, `ip route` (for the NAT outbound
+    interface), the config file itself.
+- **Express backend (`web/server/`):**
+  - Responsibility: the ONLY caller of the agent. Serves the
+    React build, owns the login session (HMAC cookie, 8 h, with a
+    revocation list), checks login + permission first (Dual-Check,
+    part 1), signs a fresh identity token per agent call, and
+    proxies the agent API as `/api/*`. Never touches WireGuard.
+    `GET /api/settings` re-reads `installer.conf` on every call
+    so GUI-saved values show without a restart; `trust proxy`
+    follows `TRUST_PROXY` at startup.
+  - Inputs / outputs: HTTP JSON + the React app; agent JSON in,
+    JSON out.
+  - Dependencies: `express`, the agent (localhost), the three
+    secret files under `<base>`.
+- **React frontend (`web/frontend/`):**
+  - Responsibility: login / dashboard / clients / server /
+    settings / users pages; permission-aware UI (hides what the
+    role may not do — UX only, never enforcement); mobile-first
+    tables; i18n (react-i18next, `src/locales/<lang>/
+    <namespace>.json`, German default, English fallback,
+    Russian, language switcher in the header, persisted in
+    `localStorage`).
+  - Inputs / outputs: the Express `/api` only; never the agent.
+  - Dependencies: React 19, React Router, Tailwind v4, trimmed
+    TailAdmin UI components, `qrcode` for profile QR codes,
+    `i18next` + `react-i18next`.
+
+## 5. Data flow
+
+Add a client (file mode):
+
+```text
+wg add alice -> lock -> next free IP -> wg genkey/pubkey
+  -> storage_client_add (client dir + keys)
+  -> sync_config: rebuild wg0.conf from client dirs
+    -> validate with wg-quick strip -> backup -> install (600)
+    -> wg syncconf wg0 wg0.conf
+  -> print name, IP, export profile path
+```
+
+Add a client (SQLite mode): identical, except the client row goes into
+SQLite first and `wg0.conf` plus the export profile are generated
+from the DB. WireGuard never reads the DB.
+
+Revoke: `YES` confirmation -> remove from storage -> `sync_config`
+-> remove the export profile.
+
+Server restart: `wg server restart` -> `systemctl restart wg-quick@wg0`
+(or `wg-quick down/up` without systemd).
+
+GUI request through the agent (Dual-Check, see `docs/AGENT.md`):
+
+```text
+Express: login/session + role/permission pre-check (UX, early 403)
+  -> signs identity {uid, username, role, iat, exp} (HMAC, 15 min)
+  -> POST /api/v1/clients + Bearer agent token + X-Agent-Identity
+Agent: verify agent token (401) -> verify HMAC + expiry (403)
+  -> load user by uid from users.db -> check permission (403)
+  -> run `wg add` via the CLI -> audit -> JSON response
+```
+
+Browser request through Express (see `docs/GUI.md`):
+
+```text
+Browser --session cookie--> Express: verify session (+ revocation
+  list) -> check permission (early 403) -> sign fresh identity
+  -> agent (see above) -> JSON back to the browser
+```
+
+## 6. Interfaces and integrations
+
+| Interface / integration | Purpose | Authentication / security notes |
+|---|---|---|
+| `wg` CLI | Operator interface | Root only; lock file prevents races |
+| `wg-quick strip` | Config validation before apply | Runs on a temp copy, never on the live file |
+| `wg syncconf` / `wg set` | Apply config live | Called only by `lib/sync.sh` |
+| `systemctl wg-quick@<if>` | Server lifecycle | systemd unit, no direct socket access |
+| `journalctl -u wg-quick@<if>` | Logs for the web UI | Read-only, via the privileged agent |
+| SQLite DB `<base>/clients.db` | Client registry in SQLite mode | File mode 600, root only |
+| SQLite DB `<base>/users.db` | GUI users, roles, permissions | File mode 600, root + agent only |
+| Agent API `127.0.0.1:51822` | GUI backend interface | Agent token + signed identity, Dual-Check; JSON only |
+| GUI backend `127.0.0.1:51823` | Browser interface | Session cookie (HMAC, 8 h, revocation list); JSON only for `/api` |
+| `<base>/agent-token.hash` | Agent token (hash only) | Mode 600, shown in full only once |
+| `<base>/agent-token` | Plain agent token for Express | Mode 600, group `wireguard-gui` 640 after install |
+| `<base>/express-session-secret` | Login session HMAC secret | Mode 600, group `wireguard-gui` 640 after install |
+| `<base>/express-session-revocations.json` | Revoked sessions | Mode 600; logout + password change write here |
+| `<base>/agent-identity-secret` | HMAC secret for identity tokens | Mode 600, never printed or logged |
+
+## 7. Data model and persistence
+
+- **Database / storage:** Files by default; SQLite when opted in.
+- **Important entities / tables:**
+  - File mode: `<base>/clients/<name>/{private.key, public.key, tunnel-ip}`,
+    `<base>/exports/<name>.conf`, peers in `wg0.conf` marked `# Client: <name>`.
+  - SQLite mode: `clients(name PRIMARY KEY, tunnel_ip UNIQUE,
+    public_key, private_key, created_at, updated_at, notes, status)`,
+    `audit_log(id, action, client, detail, created_at)`.
+  - Users (separate DB `<base>/users.db`): `users(id, username UNIQUE,
+    password_hash, role, must_change_password, password_changed_at,
+    reset_token_hash, reset_expires_at, created_at, updated_at,
+    last_login_at, email UNIQUE, display_name)`,
+    `roles(name PRIMARY KEY, description)`,
+    `role_permissions(role, permission)` (seeded from
+    `agent/lib/permissions.js`; the agent resolves user → role →
+    permissions fresh from the database on every request).
+    `last_login_at` is stamped by the agent on every successful
+    login; `email` is optional, validated and unique when set.
+    Roles are data, not code: new roles are added with
+    `wg user create-role` and take effect immediately.
+- **Relationships:** One client has one tunnel IP, one key pair, one
+  export profile. One user has one role; a role has many permissions.
+  A peer is never a user: the two tables live in different databases
+  and are never joined. Unmanaged peers (peers in `wg0.conf` without a
+  `# Client:` marker) are preserved verbatim on regeneration in file mode.
+- **Migrations / schema management:** `CREATE TABLE IF NOT EXISTS` in
+  `lib/storage_sqlite.sh`; `wg migrate-to-sqlite` / `wg migrate-to-file`
+  move clients between backends, backup first.
+- **Backup and retention considerations:** Timestamped `wg0.conf`
+  backups in `<base>/backups/` before every change. The SQLite DB
+  should be backed up together with `wg0.conf`; it holds private keys
+  in SQLite mode.
+
+## 8. Configuration and environment
+
+See `docs/CONFIGURATION.md`. Summary:
+
+| Variable / setting | Required? | Purpose | Example / default |
+|---|---|---|---|
+| `WG_IF` | No | Interface name | `wg0` |
+| `BASE` | No | Base install path (only path asked) | `/etc/wireguard` |
+| `NETWORK_CIDR` | No | Private network | `10.66.66.0/24` |
+| `SERVER_IP` | No | Server address in that network | `10.66.66.1` |
+| `LISTEN_PORT` | No | UDP listen port | `51820` |
+| `ENDPOINT` | No | Public endpoint for clients | `203.0.113.10:51820` |
+| `CLIENT_DNS` | No | DNS handed to clients | `1.1.1.1` |
+| `IP_FORWARDING` | No | Enable IP forwarding (`yes`/`no`) | `yes` |
+| `STORAGE_MODE` | No | `file` or `sqlite` | `file` |
+| `GUI_ENABLED` | No | Run the agent / web GUI (`yes`/`no`) | `no` |
+| `AGENT_BIND` | No | Agent listen address | `127.0.0.1` |
+| `AGENT_PORT` | No | Agent listen port | `51822` |
+| `GUI_BIND` | No | Express backend listen address | `127.0.0.1` |
+| `GUI_PORT` | No | Express backend listen port | `51823` |
+| `APP_TITLE` | No | Display name in the GUI header | `WireGuard Installer` |
+| `APP_URL` | No | Public URL the GUI is reachable at | _(empty)_ |
+| `TRUST_PROXY` | No | Trust `X-Forwarded-*` from a reverse proxy (`yes`/`no`) | `no` |
+
+Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
+`<base>/exports`, `<base>/backups`, `<base>/clients.db`,
+`<base>/installer.conf`, `<base>/users.db`,
+`<base>/agent-token.hash`, `<base>/agent-token`,
+`<base>/agent-identity-secret`, `<base>/express-session-secret`,
+`<base>/express-session-revocations.json`. No real secrets are in this document.
+
+## 9. Security model
+
+- Root-only CLI; `umask 077`; keys and configs are mode 600,
+  directories mode 700.
+- Config is parsed as data, never sourced or executed.
+- No hardcoded host, IP, endpoint or secret in the code. Example
+  values in docs/tests only (TEST-NET addresses such as `203.0.113.10`).
+- Client names, IPs, ports and endpoints are validated before use.
+  Public keys are validated with a regex before being passed to
+  `wg set`. Private keys are never printed or logged.
+- `wg0.conf` is backed up before every change and validated with
+  `wg-quick strip` before it is installed or applied.
+- Revoke and uninstall-delete require an explicit `YES` typed in.
+- A single lock file (`/run/lock/wg-client-manager.lock`) serialises
+  all CLI invocations.
+- The privileged agent is the only component that performs privileged
+  operations for the GUI: it binds to localhost only, needs an agent
+  token (hash only, mode 600) plus a signed user identity, and
+  re-checks every permission against `users.db` (Dual-Check, same
+  principle as the docker-watchdog broker). It never trusts a boolean
+  from the caller, accepts only its allowlisted routes, validates all
+  input at the boundary, fails closed, and audits every mutation and
+  every rejected identity. Private keys are never logged and never
+  returned except in the one-time export. See `docs/AGENT.md` and
+  `docs/SECURITY.md`.
+- The Express backend runs unprivileged as `wireguard-gui`, binds to
+  localhost by default, and is the only caller of the agent. It
+  enforces login + permission server-side on every route, signs a
+  fresh identity per agent call, and revokes sessions on logout
+  and password change (see `docs/GUI.md`). The browser never sees
+  the agent token and never talks to the agent.
+- SQLite mode: the DB file is mode 600 and holds private keys; treat
+  it like a key file, back it up encrypted or not at all off-host.
+  `users.db` is mode 600 too and holds password hashes (scrypt) —
+  never plaintext.
+
+## 10. Development workflow
+
+- **Install dependencies:** none beyond Bash and the test mocks
+  for the CLI/agent. The GUI backend needs `npm install` in
+  `web/server/`; the frontend needs `npm install` + `npm run
+  build` in `web/frontend/`.
+- **Run locally:** `sudo ./install.sh` on a test machine, or the CLI
+  against a temp base with `WG_BASE` / `WG_SKIP_ROOT_CHECK=1` (tests only).
+  GUI dev: backend `npm start` in `web/server/`, frontend
+  `npm run dev` in `web/frontend/` (Vite proxies `/api`).
+- **Run tests:** `tests/run.sh`
+- **Lint / static analysis:** `shellcheck` when installed; `bash -n`
+  always runs in the test suite; `node --check` on agent + GUI
+  server JS; `tsc -b` on the frontend as part of its build.
+- **Build:** frontend only — `npm run build` in `web/frontend/`
+  (output `web/frontend/dist/`, served by the backend). The
+  backend and the agent have no build step; files are copied by
+  `install.sh`.
+- **Database setup / migrations:** `sqlite3` schema is created by
+  `sqlite_init`; migrations are the `wg migrate-to-*` commands.
+
+## 11. Deployment and operations
+
+- **Deployment method:** host-native `install.sh`, no container.
+- **Runtime services:** `wg-quick@<interface>` (systemd);
+  `wireguard-agent` (systemd, only when the GUI is enabled);
+  `wireguard-gui` (Express backend, systemd, only when the GUI
+  is enabled, user `wireguard-gui`).
+- **Required ports / network access:** UDP `LISTEN_PORT` (default 51820)
+  inbound; the private network from `NETWORK_CIDR`. The agent listens
+  on `127.0.0.1:51822` only, the GUI backend on `127.0.0.1:51823`
+  only — no public port.
+- **Health checks:** `wg status`, `wg server show`, `wg doctor`,
+  `wg agent status`, agent `GET /health`, GUI backend
+  `GET /api/health`.
+- **Logs and locations:** `journalctl -u wg-quick@wg0`;
+  `journalctl -u wireguard-agent`; backups in `<base>/backups/`.
+- **Monitoring / alerting:** none in Phase 1.
+- **Backup / restore:** copy `<base>/` (config, clients, exports,
+  backups, DB in SQLite mode). Restore by copying it back and running
+  `wg sync`.
+- **Upgrade / rollback procedure:** re-run `install.sh` on a fresh
+  host — it keeps an existing server key and backs up `wg0.conf`.
+  On a host that already runs WireGuard with peers, `install.sh`
+  refuses to run at all (existing-config guard, see section 13);
+  adopt it with `scripts/migrate.sh` instead. Roll back by
+  restoring a backup from `<base>/backups/` and running `wg sync`.
+- **Remote install:** `install.sh` is its own bootstrap (like
+  docker-watchdog): `curl -fsSL
+  https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/install.sh
+  | sudo bash` downloads the repo tarball (`WG_INSTALL_REF`,
+  default `main`), extracts it to a temp directory and runs the
+  installer from there. One tarball = one consistent snapshot.
+  Order: download → existing-config guard → prompts/apt/writes.
+
+## 12. Testing strategy
+
+- `tests/run.sh`: `bash -n` on every script, shellcheck when
+  installed (skipped, not faked, when missing), `node --check` on
+  the agent, and behaviour tests with mocked `wg`, `wg-quick`,
+  `systemctl`, `ip`, `curl` and `journalctl` in a temp PATH and temp
+  base directory. The agent API tests start the real agent against
+  the mocks. No real interface is created.
+- Covered: add/list/revoke in file mode, auto name/IP allocation,
+  duplicate and invalid name rejection, revoke confirmation,
+  doctor/sync drift repair, backup creation, SQLite add/list/revoke,
+  file-to-SQLite migration, installer dry run, SQLite fallback when
+  the `sqlite3` binary is missing, CLI surface (`--help`, `--version`,
+  `server show` without leaking keys), installer dry run with GUI
+  on/off (agent files always installed, service state recorded),
+  `wg gui on/off` toggling the mocked service state, and the agent
+  API end to end (401 without/wrong token, 403 without identity,
+  forged booleans and signatures, expired identities, user
+  read-only, claimed superadmin role ignored, must-change-password
+  gate, password-change revocation, reset-token single use, token
+  rotation, missing identity secret failing closed, private keys
+  never in responses or logs).
+- Covered in Phase 3: the Express backend end to end with the real
+  agent (login wrong password 401, no session 401, must-change
+  gate 403, session cleared after password change, logout clears
+  the session, user write 403, permission matrix per route,
+  shell injection rejected, export/revoke confirm rules,
+  reset-token single use, agent unreachable → 502, no private key
+  in list responses, settings + agent health, frontend served at
+  `/`), the frontend build (`tsc -b && vite build`), installer
+  dry-run for the web GUI files and service state, and a real
+  browser login at 390px width (dashboard/clients/server,
+  page scrollWidth ≤ 390, tables scroll inside their container).
+- Covered: the existing-config guard (`install.sh` aborts on a
+  `wg0.conf` with peers, `wg0.conf` byte-identical afterwards, no
+  `installer.conf` written; empty and interface-only configs
+  proceed, interface-only keeps its `PrivateKey`; fresh installs
+  write the server address with the CIDR prefix, not `/32`), and
+  the remote bootstrap (tarball download from a local `file://`
+  tarball, guard still fires; local clones never attempt a
+  download).
+- Not covered in Phase 3: a real WireGuard interface on a live host,
+  systemd integration on a live host, the installer with real `apt`,
+  the agent running as a real systemd service, the GUI backend as a
+  real systemd service.
+
+## 13. Architectural decisions
+
+| Date | Decision | Rationale | Consequences |
+|---|---|---|---|
+| 2026-12-09 | Files are the default storage | Simplest, debuggable with `cat`, matches the original script | SQLite is opt-in only |
+| 2026-12-09 | In SQLite mode the DB is the truth, `wg0.conf` is generated | A web UI needs structured queries; WireGuard only reads files, so a single sync path is the bridge | Hand edits to `wg0.conf` are overwritten in SQLite mode; generated files carry a "do not edit" header |
+| 2026-12-09 | Only the base path is asked in the installer | Fewer questions, no inconsistent paths | All sub-paths are derived from `BASE` |
+| 2026-12-09 | `wg syncconf` first, `wg set` as fallback | `syncconf` replaces the peer set without tearing the tunnel down | On old `wg` versions the fallback sets peers one by one |
+| 2026-12-09 | Config parsed as data, never sourced | A crafted config cannot execute code | Only known keys are accepted |
+| 2026-12-09 | Small Bash modules, one responsibility each | Follows the maralex development standard | More files, but each is independently testable |
+| 2026-12-09 | No web UI in Phase 1 | CLI + storage first; the UI docks on the SQLite/sync layer later | UI work is a separate phase |
+| 2026-12-09 | Agent is a Node.js stdlib-only service on 127.0.0.1:51822 | No dependencies to audit; 51820 is WG UDP, 51821 is the TailAdmin demo port | Express (Phase 3) talks to it over localhost with a token |
+| 2026-12-09 | Dual-Check: Express pre-checks, agent re-checks authoritatively with a signed identity (HMAC) | A boolean from the caller is forgeable; the broker must re-check live state, same principle as docker-watchdog | The agent loads user + permissions from users.db on every request; the role in the token is never trusted |
+| 2026-12-09 | install.sh ALWAYS installs the agent, service runs only with GUI on | The agent is part of the installation; the GUI choice is only about running it | GUI off leaves the service installed but disabled/stopped |
+| 2026-12-09 | Session revocation list for the GUI login session | A self-contained HMAC cookie cannot be invalidated by clearing it client-side | Logout revokes the token hash; password change/reset revokes all of the user's sessions (file `<base>/express-session-revocations.json`) |
+| 2026-12-09 | DELETE confirm as a query parameter (`?confirm=YES`) | Express's JSON parser drops chunked DELETE bodies without Content-Length, so a body confirm is unreliable | Express forwards `{confirm:"YES"}` to the agent in the body (fetch sets Content-Length); the agent still enforces it |
+| 2026-12-09 | TailAdmin React template, trimmed | The full template is 21 MB with ~40 dependencies (charts, maps, calendar) this GUI never uses | Only the 11 UI components actually used were vendored; demo pages/charts/maps/i18n were left out |
+| 2026-12-09 | Stateless identity tokens (15 min) + password-change revocation, no server-side sessions | No session store to maintain or leak; revocation via expiry and `password_changed_at` | No logout endpoint — Express discards the token client-side |
+| 2026-12-09 | install.sh aborts on an existing wg0.conf with peers, never overwrites it | A fresh install rewrites wg0.conf ([Interface] only); on a running host that would delete every peer and kill all tunnels | Existing installs are adopted with scripts/migrate.sh; the guard runs twice (before prompts, and after the base path was entered) |
+| 2026-12-09 | install.sh is its own remote bootstrap (tarball download, like docker-watchdog) | One-liner installs must work without a clone; one tarball = one consistent snapshot, no per-file fetches | Remote mode needs curl + tar; order is download → guard → prompts/apt/writes; `WG_INSTALL_REF` selects the ref |
+| 2026-12-09 | Fresh installs write the server address with the CIDR prefix (/24), not /32 | /32 on the server's own interface address was wrong | No effect on existing configs (the guard prevents rewrites) |
+
+## 14. Known constraints and technical debt
+
+- **Constraint:** `wg syncconf` needs a recent `wireguard-tools`; old
+  versions fall back to per-peer `wg set`, which does not remove
+  revoked peers live until a restart.
+  **Impact:** Revoked peers may linger in the running config on old systems.
+  **Possible future action:** On fallback, explicitly `wg set ... remove`
+  revoked peers (public key validated by regex first).
+- **Constraint:** In file mode the peer list for `wg list` is parsed
+  from `wg0.conf` with awk.
+  **Impact:** Fragile if the config is hand-edited in an unexpected shape.
+  **Possible future action:** SQLite mode avoids this entirely.
+- **Constraint:** The installer writes NAT `PostUp`/`PostDown` rules
+  only when a default route is found.
+  **Impact:** On hosts without a default route, forwarding rules must
+  be added by hand.
+  **Possible future action:** Ask for the outbound interface in the installer.
+- **Constraint:** No automated test on a live host yet.
+  **Impact:** systemd and real `apt` paths are untested.
+  **Possible future action:** A daylight test install on a spare host.
+- **Constraint:** Express (Phase 3) must read
+  `<base>/agent-identity-secret` (mode 600) to sign identity tokens
+  and `<base>/agent-token` to authenticate to the agent.
+  **Impact:** The installer grants the Express service user read
+  access (`chgrp wireguard-gui` + `chmod 640`); until then the
+  backend refuses to start (missing token) or the agent fails
+  closed (503).
+  **Possible future action:** None — implemented in Phase 3
+  (`lib/web.sh`, `lib/agent.sh`).
+- **Constraint:** A stolen GUI session cookie stays usable until
+  its 8-hour expiry unless the user logs out or changes their
+  password (the revocation list only covers those two events).
+  **Impact:** Session theft window of up to 8 hours.
+  **Possible future action:** Shorter session TTL, or an
+  agent-side session check per request.
+- **Constraint:** No automated test on a live host yet.
+  **Impact:** systemd and real `apt` paths are untested.
+  **Possible future action:** A daylight test install on a spare host.
+
+## 15. Change history
+
+| Date | Change | Notes |
+|---|---|---|
+| 2026-12-09 | Phase 1 created | Installer, modular CLI, file + SQLite storage, docs, mocked tests |
+| 2026-12-09 | Phase 2 created | Privileged agent (Node stdlib), Dual-Check identity, permission system foundation, GUI toggle, agent API tests |
+| 2026-12-09 | Phase 3 created | Web GUI: Express backend (unprivileged, session + revocation, Dual-Check part 1) + React 19 app on a trimmed TailAdmin React template, mobile-first tables, GUI API tests, frontend build test, phone-width browser check |
+| 2026-12-09 | Phase 3 extension: GUI users, i18n, editable settings | `/users` page (superadmin, Dual-Check, audit-logged, last login), `wg user set-role`, editable `/settings` via the agent (atomic write, backup, IP-forwarding application, restart reporting, confirmed restart-services), i18n de/en/ru with react-i18next (German default, English fallback), 381 tests green, phone-width check incl. `/users` + `/settings` |
+
+### Roadmap (later phases, not built in Phase 3)
+
+Inspired by a review of wg-easy (https://github.com/wg-easy/wg-easy)
+on 2026-12-09. Deliberately NOT copied: its Docker-only deployment
+with `NET_ADMIN`/`SYS_MODULE`, its Nuxt/Vue stack, its AGPL licence,
+and its IPv6/Amnezia complexity. This project stays host-native via
+`install.sh`, Bash CLI first, Express.js + React later, MIT, lean.
+
+- Client enable/disable (instead of only delete).
+- Client expiry date (`expires_at`).
+- Key rotation.
+- One-time links for client onboarding.

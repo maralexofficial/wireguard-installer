@@ -1,0 +1,27 @@
+# wireguard-agent.service - systemd unit for the privileged agent.
+# Installed by install.sh to /etc/systemd/system/wireguard-agent.service.
+# The service is ENABLED and STARTED only when the web GUI is used
+# (GUI_ENABLED=yes); with GUI off it is installed but disabled and
+# stopped, and the agent does not run or listen anywhere.
+# See README.md ("The agent is always installed") and docs/AGENT.md.
+[Unit]
+Description=wireguard-installer privileged agent
+After=network.target wg-quick@wg0.service
+Wants=wg-quick@wg0.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/node /usr/local/lib/wireguard-installer/agent/server.js
+Restart=on-failure
+RestartSec=5
+# The agent runs as root because it must call wg/systemctl and read
+# /etc/wireguard (mode 700). It does only what its allowlist permits:
+# see docs/AGENT.md and docs/SECURITY.md. NoNewPrivileges and
+# PrivateTmp limit what a compromised agent process could do.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
