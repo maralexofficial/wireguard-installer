@@ -66,7 +66,11 @@ GUI_ANSWERED=0
 # was downloaded into TEMP_DIR; 0 when run from a local clone.
 REMOTE_MODE=0
 
-[[ "${WG_SKIP_ROOT_CHECK:-0}" == "1" ]] || [[ $EUID -eq 0 ]] || { echo "ERROR: Run as root."; exit 1; }
+# A dry run changes nothing on the system (no apt, no sysctl, no
+# systemd; it only writes the chosen base and .dry-run records), so
+# it needs no root either — the same escape hatch the test suite
+# uses for its mocked runs. A real install still requires root.
+[[ "${WG_INSTALL_DRY_RUN:-0}" == "1" ]] || [[ "${WG_SKIP_ROOT_CHECK:-0}" == "1" ]] || [[ $EUID -eq 0 ]] || { echo "ERROR: Run as root."; exit 1; }
 
 # Resolve the directory of this script, if it was run from a file
 # (empty when piped in via stdin, e.g. the one-liner above).

@@ -32,6 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   green locally as root. The check now honours the variable, and
   the suite has a regression test that runs the dry-run install
   as UID 1000 with and without the variable.
+- Follow-up: honouring the variable alone was not enough — the
+  installer tests run with `WG_INSTALL_DRY_RUN=1` but never set
+  `WG_SKIP_ROOT_CHECK`, so CI still failed with the same 58
+  errors. A dry run changes nothing on the system (no apt, no
+  sysctl, no systemd), so the root check now also skips in dry-run
+  mode; a real install still requires root. The regression test
+  covers the dry-run-without-skip case as well.
+- Follow-up 2: the non-root simulation still showed 16 remote
+  A/B failures — `migrate.sh` calls `require_root`, which only
+  honours `WG_SKIP_ROOT_CHECK`, and the remote tests never set
+  it. Those tests now export the variable (the same mocked-run
+  declaration `setup_env` already makes for every other test).
 
 ### Fixed — install.sh existing-config guard + Address prefix
 

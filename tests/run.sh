@@ -314,6 +314,18 @@ test_installer_nonroot_skip() {
         PATH="$ROOT/tests/mocks:/usr/bin:/bin" \
         bash "$copy/install.sh" < /dev/null 2>&1)"; rc=$?
     assert_contains "$out" "ERROR: Run as root." "installer: non-root without skip is refused"
+    # A dry run changes nothing on the system, so it needs no root
+    # either — this is the case the CI installer tests exercise
+    # (they all run with WG_INSTALL_DRY_RUN=1 and no skip variable).
+    out="$(setpriv --reuid=1000 --regid=1000 --clear-groups env \
+        PATH="$ROOT/tests/mocks:/usr/bin:/bin" \
+        WG_INSTALL_DRY_RUN=1 WG_INSTALL_IF=wg0 WG_INSTALL_CIDR=10.66.66.0/24 \
+        WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820 \
+        WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1 \
+        WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base" \
+        WG_INSTALL_STORAGE=file \
+        bash "$copy/install.sh" < /dev/null 2>&1)"
+    assert_contains "$out" "Installation complete." "installer: non-root dry run completes without skip"
     rm -rf "$tmp"
 }
 
@@ -1332,7 +1344,7 @@ EOF
     kept="$(printf '%s' "$out" | tr -d '\r' | sed -n 's/^The downloaded repository is kept at: //p' | head -n 1)"
     assert_file "$kept/scripts/migrate.sh" "installer remote: kept tree has migrate.sh"
     export PATH="$ROOT/tests/mocks:$ORIGINAL_PATH"
-    if bash "$kept/scripts/migrate.sh" --base "$install_base" --dry-run >/dev/null 2>&1; then
+    if WG_SKIP_ROOT_CHECK=1 bash "$kept/scripts/migrate.sh" --base "$install_base" --dry-run >/dev/null 2>&1; then
         pass "installer remote: migrate.sh --dry-run runs from the kept tree"
     else
         fail "installer remote: migrate.sh --dry-run runs from the kept tree"
@@ -1397,6 +1409,7 @@ EOF
     export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
     export WG_INSTALL_STORAGE=file
+    export WG_SKIP_ROOT_CHECK=1 # mocked run: migrate.sh also needs the skip
     export WG_INSTALL_ARCHIVE_URL="file://$tarball"
     export TMPDIR="$tmp/bootstrap-tmp"
     export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
@@ -1417,7 +1430,7 @@ EOF
         fail "installer remote A: downloaded tree cleaned up after success"
     fi
     rm -rf "$tmp"
-    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE WG_INSTALL_ARCHIVE_URL TMPDIR
+    unset WG_SKIP_ROOT_CHECK WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE WG_INSTALL_ARCHIVE_URL TMPDIR
     export PATH="$ORIGINAL_PATH"
 }
 
@@ -1475,6 +1488,7 @@ EOF
     export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
     export WG_INSTALL_STORAGE=file
+    export WG_SKIP_ROOT_CHECK=1 # mocked run: migrate.sh also needs the skip
     export WG_INSTALL_ARCHIVE_URL="file://$tarball"
     export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
     out="$(printf 'A\n' | timeout 60 script -qec "bash $lone/install.sh" /dev/null 2>&1)"; rc=$?
@@ -1489,7 +1503,7 @@ EOF
     assert_no_file "$install_base/installer.conf" "installer remote A-fail: no installer.conf written"
     [[ -n "$kept" ]] && rm -rf "$(dirname "$kept")"
     rm -rf "$tmp"
-    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE WG_INSTALL_ARCHIVE_URL
+    unset WG_SKIP_ROOT_CHECK WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE WG_INSTALL_ARCHIVE_URL
     export PATH="$ORIGINAL_PATH"
 }
 
@@ -1537,6 +1551,7 @@ EOF
     export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
     export WG_INSTALL_STORAGE=file
+    export WG_SKIP_ROOT_CHECK=1 # mocked run: migrate.sh also needs the skip
     export WG_INSTALL_ARCHIVE_URL="file://$tarball"
     export TMPDIR="$tmp/bootstrap-tmp"
     export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
@@ -1568,7 +1583,7 @@ EOF
         fail "installer remote B: downloaded tree cleaned up after success"
     fi
     rm -rf "$tmp"
-    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE WG_INSTALL_ARCHIVE_URL TMPDIR
+    unset WG_SKIP_ROOT_CHECK WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE WG_INSTALL_ARCHIVE_URL TMPDIR
     export PATH="$ORIGINAL_PATH"
 }
 
