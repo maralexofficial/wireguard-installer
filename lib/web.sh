@@ -9,8 +9,9 @@
 # via group + chmod 640; the files stay mode 600 for everyone else.
 # shellcheck shell=bash
 
-WEB_INSTALL_DIR="/usr/local/lib/wireguard-installer/web"
-WEB_USER="wireguard-gui"
+WEB_INSTALL_DIR="${WG_WEB_INSTALL_DIR:-/usr/local/lib/wireguard-installer/web}"
+WEB_SYSTEMD_DIR="${WG_WEB_SYSTEMD_DIR:-/etc/systemd/system}"
+WEB_USER="${WG_WEB_USER:-wireguard-gui}"
 
 # _web_dir: where the GUI code lives. Installed location first,
 # then the checkout next to this repo (development / tests).
@@ -39,15 +40,31 @@ _web_has_systemctl() {
         && { [[ -d /run/systemd/system ]] || [[ "${WG_AGENT_FORCE_SYSTEMCTL:-0}" == "1" ]]; }
 }
 
-# _web_grant_secret_access: the backend user must read the agent
-# token and the identity secret. Group wireguard-gui + 640 keeps
-# them unreadable for everyone else. Skipped silently when a file
-# does not exist yet (created later by `wg agent token-create` /
-# `wg gui on` — grant again then via web_install/web_enable).
+# _web_grant_secret_access: the backend user must read installer.conf
+# (loadConfig at startup), the agent token and the identity secret.
+# Group wireguard-gui + 640 keeps them unreadable for everyone else.
+# BASE itself is 700 on fresh installs, so the group also gets
+# traverse-only access (710: group x, no directory listing) —
+# without it every file grant below is a no-op. Private keys stay
+# 600 root and unreadable by the backend user, by design. Skipped
+# silently when a file does not exist yet (created later by `wg
+# agent token-create` / `wg gui on` — grant again then via
+# web_install/web_enable). The agent ALSO grants the token and the
+# identity secret at creation time (lib/agent.sh), so a grant can
+# never go stale when a token is created after the install-time
+# grant ran.
 _web_grant_secret_access() {
     local plain="${AGENT_TOKEN_FILE%.hash}"
     if ! getent group "$WEB_USER" >/dev/null 2>&1; then
         return 0
+    fi
+    # Traverse-only for the group on BASE (no listing).
+    chgrp "$WEB_USER" "$BASE" 2>/dev/null || true
+    chmod 710 "$BASE" 2>/dev/null || true
+    # installer.conf: read by the backend at startup.
+    if [[ -f "$BASE/installer.conf" ]]; then
+        chgrp "$WEB_USER" "$BASE/installer.conf" 2>/dev/null || true
+        chmod 640 "$BASE/installer.conf" 2>/dev/null || true
     fi
     for f in "$plain" "$AGENT_IDENTITY_SECRET_FILE"; do
         if [[ -f "$f" ]]; then
@@ -77,6 +94,11 @@ web_install() {
     if [[ "${DRY_RUN:-0}" == "1" ]]; then
         mkdir -p "$BASE/.dry-run/web/server"
         cp -r "$dir/server/"* "$BASE/.dry-run/web/server/" 2>/dev/null || true
+        # Backend dependencies would be installed with npm ci (the
+        # tarball ships no node_modules); record that, like the
+        # service-state files below.
+        printf 'npm-ci\n' > "$BASE/.dry-run/web/backend-deps"
+        echo "(dry run: backend dependencies would be installed with npm ci)"
         cp "$dir/wireguard-gui.service" "$BASE/.dry-run/wireguard-gui.service" 2>/dev/null || true
         if [[ -d "$dir/frontend/dist" ]]; then
             mkdir -p "$BASE/.dry-run/web/frontend"
@@ -102,6 +124,17 @@ web_install() {
     install -d -m 755 "$WEB_INSTALL_DIR/server"
     cp -r "$dir/server/"* "$WEB_INSTALL_DIR/server/"
     chmod 755 "$WEB_INSTALL_DIR/server"
+    # Backend dependencies: the tarball ships no node_modules
+    # (gitignored), so install them now — without express, `node
+    # server.js` dies with MODULE_NOT_FOUND and the GUI service
+    # crash-loops (live finding 2026-12-09). Same pattern as the
+    # frontend build below.
+    if command -v npm >/dev/null 2>&1; then
+        (cd "$WEB_INSTALL_DIR/server" && npm ci --omit=dev --no-audit --no-fund >/dev/null 2>&1) \
+            || echo "WARNING: Could not install the web backend dependencies; run 'npm ci --omit=dev' in $WEB_INSTALL_DIR/server and re-run the installer."
+    else
+        echo "WARNING: npm was not found, so the web backend dependencies were not installed; install Node.js and run 'npm ci --omit=dev' in $WEB_INSTALL_DIR/server."
+    fi
     # Frontend: build it when no dist exists yet (needs node+npm).
     if [[ ! -f "$dir/frontend/dist/index.html" ]]; then
         if command -v npm >/dev/null 2>&1; then
@@ -116,7 +149,16 @@ web_install() {
         install -d -m 755 "$WEB_INSTALL_DIR/frontend"
         cp -r "$dir/frontend/dist" "$WEB_INSTALL_DIR/frontend/dist"
     fi
-    install -m 644 "$dir/wireguard-gui.service" /etc/systemd/system/wireguard-gui.service
+    # Deterministic modes for the whole installed web tree: the
+    # backend runs as the unprivileged wireguard-gui user and must
+    # read every file. Repo files are 660; with umask 077 a plain
+    # cp -r installs them as 600 and the service dies with
+    # ERR_INVALID_PACKAGE_CONFIG on its own package.json (live
+    # finding 2026-12-09). npm ci runs under the same umask, so
+    # this must come AFTER it. a+rX = dirs 755, files 644
+    # (preserving existing +x).
+    chmod -R a+rX "$WEB_INSTALL_DIR"
+    install -m 644 "$dir/wireguard-gui.service" "$WEB_SYSTEMD_DIR/wireguard-gui.service"
     _web_grant_secret_access
     if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
         systemctl daemon-reload

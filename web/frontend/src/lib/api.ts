@@ -32,7 +32,6 @@ export interface ServerShow {
   endpoint: string;
   client_dns: string;
   ip_forwarding: string;
-  storage_mode: string;
   gui_enabled: string;
   base_path: string;
   config: string;
@@ -68,7 +67,6 @@ export interface DashboardSummary {
     endpoint: string;
     network: string;
     server_ip: string;
-    storage_mode: string;
     listen_port: number;
   };
   clients_total: number;

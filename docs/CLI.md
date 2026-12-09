@@ -57,7 +57,7 @@ Show the WireGuard interface status (`wg show <interface>`).
   systemd is running, otherwise `wg-quick up/down`.
 - `status`: `wg show <interface>`.
 - `show`: configuration overview (interface, server IP, network,
-  listen port, endpoint, DNS, forwarding, storage mode, base path,
+  listen port, endpoint, DNS, forwarding, base path,
   client count, state). Private keys are never printed.
 
 ```bash
@@ -67,7 +67,7 @@ sudo wg server show
 
 ## `wg doctor`
 
-Read-only check: storage mode, config validation, every managed
+Read-only check: storage, config validation, every managed
 client present in `wg0.conf` and with an export profile. Reports
 issues; fixes nothing. Use `wg sync` to fix drift.
 
@@ -77,12 +77,52 @@ Regenerate `wg0.conf` (and export profiles) from the current storage,
 validate it, install it and apply it live with `wg syncconf`
 (fallback: `wg set` per peer).
 
-## `wg migrate-to-sqlite` / `wg migrate-to-file`
+## Migrating a v1 installation / peer adoption (`scripts/migrate.sh`)
 
-Move all clients between storage backends. A backup of `wg0.conf`
-is taken first. After `migrate-to-sqlite`, set
-`STORAGE_MODE=sqlite` in `installer.conf` to use SQLite as the source
-of truth (and vice versa). See `docs/STORAGE.md`.
+A v1 installation (the original monolithic script: `wg0.conf` with
+hand-made peers, client directories under `<base>/clients/`, no
+`installer.conf`) is migrated with its own one-liner — never by
+re-running `install.sh`, which refuses a config with peers:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/scripts/migrate.sh | sudo bash
+# or from a local clone:
+sudo ./scripts/migrate.sh --dry-run   # print what would change, write nothing
+sudo ./scripts/migrate.sh --yes       # migrate for real, without asking
+```
+
+When run interactively with no `--dry-run`/`--yes` flags, the
+dry-run preview runs first (prints only, changes nothing), then ONE
+question asks whether to migrate for real (default NO). Without a
+terminal and without `--yes` it aborts safely. Flags: `--force`
+(migrate again on an already-migrated install — re-adopts peers
+that are still unmanaged), `--adopt <ip>=<name>` (adopt an
+unmanaged peer as a managed client; repeatable), `--check`
+(same as `--dry-run`), `--restart` (restart WireGuard after
+validation; off by default, tunnels stay up otherwise).
+
+**Automatic peer adoption.** A peer whose public key matches an
+existing client directory is adopted automatically as a managed
+client named after the client directory (e.g. `android-s22`,
+`laptop`), in interactive AND non-interactive runs. Adoption
+rewrites ONLY the comment line above the peer block in `wg0.conf`
+from `# <whatever>` to `# Client: <name>` — the original comment
+is preserved as an extra line directly below the marker (a later
+`wg sync` rebuilds peer blocks and drops that preserved line).
+WireGuard ignores comments, so tunnels are unaffected, and a full
+backup exists before any write. The client directory is kept
+as-is (keys, `.conf`, extra `AllowedIPs` preserved); an export
+profile is generated only if missing. Peers WITHOUT a matching
+client directory stay unmanaged and verbatim unless adopted via
+`--adopt` or interactively. After adoption `wg list` shows them
+as managed clients.
+
+On success `migrate.sh` prints the next step: install the CLI,
+agent and GUI with the install one-liner — `install.sh` detects
+the adopted install (`installer.conf` present, no installed CLI
+yet) and installs on top of it. See the
+[Migration section](../README.md#migration-from-a-v1-installation)
+in the README and [docs/LIVE-TEST.md](LIVE-TEST.md).
 
 ## `wg gui on|off|status` (Phase 2, web backend in Phase 3)
 

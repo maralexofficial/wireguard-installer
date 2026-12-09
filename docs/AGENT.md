@@ -20,7 +20,7 @@ extra.
 - Changeable afterwards: `wg gui on` / `wg gui off` (see
   `docs/CLI.md`). The CLI itself (`wg list/add/revoke/...`) works
   **without** the agent running and without a GUI — it talks directly
-  to files/SQLite as in Phase 1. The agent is only the bridge for the
+  to the files. The agent is only the bridge for the
   GUI backend (Express, Phase 3).
 
 ## Binding and port
@@ -161,7 +161,7 @@ by manager and superadmin only; `settings:*` by superadmin
 only.
 
 A **WireGuard peer is NOT a user.** Peers live in the client
-registry (files / `clients.db`), users live in the separate
+registry (files), users live in the separate
 `<base>/users.db`. Creating a peer never creates a login, and
 deleting a user never touches a peer. New users are created **only**
 via the CLI (`wg user create <username> --role <role>`, root only,
@@ -352,8 +352,8 @@ curl -X POST http://127.0.0.1:51822/api/v1/server/restart \
 Every mutating action (add, revoke, restart, start, stop, sync,
 export, token rotation, user changes) and every rejected identity
 or forbidden call is written to stderr (systemd journal when the
-agent runs as a service) and, in SQLite mode, to the `audit_log`
-table. Each entry has time, action, client, and the actor's token
+agent runs as a service) and to the `audit_log` table in the
+separate `<base>/audit.db` (via the `sqlite3` CLI). Each entry has time, action, client, and the actor's token
 fingerprint (first 8 chars of the token hash). The token itself
 and any private key are **never** logged. Private keys are never
 returned in JSON except in the one-time export download.
@@ -395,7 +395,7 @@ instead of listening without authentication.
 | `agent/lib/exec.js` | `execFile` only: `wg` CLI, `wg show dump`, `journalctl`. |
 | `agent/lib/handlers.js` | One function per API route. |
 | `agent/lib/router.js` | Route table + token/identity/permission enforcement. |
-| `agent/lib/audit.js` | Audit to stderr + SQLite `audit_log`. |
+| `agent/lib/audit.js` | Audit to stderr + `audit_log` table in `audit.db`. |
 | `agent/user-cli.js` | Root helper behind `wg user ...`. |
 | `agent/wireguard-agent.service` | systemd unit template (installed by `install.sh`). |
 | `agent/package.json` | No dependencies — Node stdlib only. |

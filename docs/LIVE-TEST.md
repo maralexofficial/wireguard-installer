@@ -1,24 +1,35 @@
-# Live test on node1 — install.sh guard + migration
+# Live test on node1 — migrate, then install
 
-This is the procedure Alex ordered for the first live test:
-verify that `install.sh` detects a non-empty `wg0.conf` and aborts
-before touching anything. Run it on node1, where WireGuard is
-already running with two peers (Samsung Galaxy S22 `10.66.66.2`,
-Laptop `10.66.66.3`).
+This is the procedure Alex ordered for the first live test on
+node1, where WireGuard is already running with two peers (Samsung
+Galaxy S22 `10.66.66.2`, Laptop `10.66.66.3`).
+
+Migration and installation are two separate steps with one job
+each — there is no combined migrate-and-install flow anymore.
+`install.sh` is a first-time installer only: it never migrates and
+never overwrites a `wg0.conf` with peers. It aborts with exit 1
+(the peer guard, in both guard positions) and points at the
+migrate one-liner instead. So the live procedure is:
+
+1. **Migrate** with the `scripts/migrate.sh` one-liner (adopts the
+   running installation).
+2. **Install** with the `install.sh` one-liner (installs the CLI,
+   agent and GUI on top of the adopted install).
 
 ## 0. Preconditions
 
 - The repo has been pushed to GitHub (`main` branch). The remote
-  one-liner only works after that; until then, copy the repo to
+  one-liners only work after that; until then, copy the repo to
   node1 (e.g. `scp -r` / `git clone` after the push) and run the
-  local `./install.sh`.
-- You are root (or `sudo`) on node1, in the repo directory.
+  local `./scripts/migrate.sh` / `./install.sh`.
+- You are root (or `sudo`) on node1.
 - A shell with the WireGuard tools (`wg`, `wg-quick`).
 
 ## 1. Snapshot before (do this first)
 
 ```bash
 sha256sum /etc/wireguard/wg0.conf | tee /tmp/wg0-before.sha256
+cp /etc/wireguard/wg0.conf /tmp/wg0-before.conf
 wg show wg0
 cp -a /etc/wireguard /tmp/wireguard-backup-before-test
 ```
@@ -27,103 +38,113 @@ Record the output of `wg show wg0`: both peers must show a
 recent handshake and transfer counters. This is the baseline the
 tunnels are up.
 
-## 2. Run install.sh — the guard asks how to proceed
+## 2. Migrate — the migrate one-liner
 
 ```bash
-sudo ./install.sh
-# or, once pushed:
-# curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/scripts/migrate.sh | sudo bash
+# or from a local clone:
+# sudo ./scripts/migrate.sh
 ```
 
-With a terminal, the guard does not just abort — it asks:
+When run interactively with no `--dry-run`/`--yes` flags, the
+dry-run preview runs FIRST (prints only, changes nothing), then
+ONE question asks whether to migrate for real (default NO).
+`--dry-run` alone prints the preview and exits 0, changing
+nothing; `--yes` migrates for real without asking. Without a
+terminal and without `--yes` it aborts safely. The script reads
+its questions from `/dev/tty` when piped in, so the one-liner
+still asks interactively.
 
-```
-ERROR: Existing WireGuard configuration with peers detected: /etc/wireguard/wg0.conf
-install.sh will not overwrite it. To adopt this installation, run:
-  /tmp/tmp.XXXXXXXX/source/scripts/migrate.sh --dry-run
-  /tmp/tmp.XXXXXXXX/source/scripts/migrate.sh
-An existing WireGuard installation was found. How do you want to proceed?
-  A) Dry run first (recommended): migrate.sh --dry-run shows what would
-     happen. If it succeeds, migration runs for real and the installation
-     (agent + GUI) continues automatically — no second question.
-  B) Migrate directly: migrate.sh runs now, then the installation continues
-     automatically. You confirm once, after a warning.
-  N) Abort (default): stop here. The downloaded repo stays at /tmp/tmp.XXXXXXXX/source.
-Choice [A/B/N] (default N):
-```
+Expected during the migration:
 
-For the live test, choose **A** (recommended). Expected sequence:
+1. The preview shows the two peers and what would change.
+2. After confirming, the real migration runs: full backup to
+   `/etc/wireguard/backups/migration-<timestamp>/`,
+   `installer.conf` + per-client `tunnel-ip` files written,
+   missing export profiles generated.
+3. **Automatic peer adoption:** both peers match a client
+   directory by public key, so both are adopted automatically as
+   managed clients named after their directories
+   (`android-s22`, `laptop`). Adoption rewrites ONLY the comment
+   line above each peer block in `wg0.conf` — from
+   `# Samsung Galaxy S22` to `# Client: android-s22` (and
+   `# Laptop` to `# Client: laptop`) — with the original comment
+   preserved as an extra line directly below the marker. That is
+   a comment-only change: WireGuard ignores comments, so the
+   tunnels are unaffected. Nothing else in `wg0.conf` changes:
+   peers, keys, IPs and the extra `10.255.250.1/32` in the S22
+   profile are preserved verbatim. WireGuard is NOT restarted.
+4. On success it prints the next step: install the CLI, agent
+   and GUI with the install one-liner.
 
-1. `migrate.sh --dry-run` prints what would change (2 unmanaged
-   peers kept verbatim, nothing written) and exits 0.
-2. Without a second question, the real `migrate.sh --yes` runs:
-   backup to `/etc/wireguard/backups/migration-<timestamp>/`,
-   `installer.conf` + client directories written, `wg0.conf`
-   untouched.
-3. The installation continues automatically: only the GUI yes/no
-   question is asked (the adopted `installer.conf` is
-   authoritative for everything else), then the CLI, the agent
-   and the GUI files are installed. No second `install.sh` run,
-   no second confirmation.
-4. The downloaded repo is cleaned up after the complete run.
-
-If the dry run fails, everything stops: the error is shown,
-nothing further runs, and the kept repo path is printed so
-`migrate.sh` can be run from there by hand.
-
-Without a terminal (scripted/pipe run), there is no question:
-the installer aborts with exit 1 and prints the kept path of
-the downloaded repo, e.g. `The downloaded repository is kept
-at: /tmp/tmp.XXXXXXXX/source` — run
-`<that-path>/scripts/migrate.sh --dry-run` from there by hand.
-In a local clone there is no downloaded tree to keep, so the
-abort just points at `scripts/migrate.sh` in the repo.
-
-Note: in the piped one-liner, stdin is the curl pipe, so the
-GUI question after a migration takes its default (`no`); enable
-the GUI afterwards with `wg gui on` if wanted.
-
-## 3. Verify after the run (path A chosen)
-
-After choosing A and letting the installation finish:
+Verify after the migration, before installing:
 
 ```bash
-sha256sum -c /tmp/wg0-before.sha256   # must say OK — wg0.conf untouched
-wg show wg0                            # both peers still connected
-wg clients                             # both clients listed (android-s22, laptop)
+diff /tmp/wg0-before.conf /etc/wireguard/wg0.conf
+# must show ONLY the two comment-line rewrites (+ the preserved
+# original comments below the markers) — no peer, key or IP change
+wg show wg0    # both peers still connected
 ```
 
-`migrate.sh` preserves `wg0.conf`, the server key, both peers
-and the extra `10.255.250.1/32` in the S22 profile verbatim, and
-does not restart WireGuard. The adopted `installer.conf` is in
-place, and the CLI, agent and GUI are installed. If the checksum
-differs, or a peer is gone, STOP — do not continue. Restore from
+If the diff shows anything but comment lines, or a peer is gone,
+STOP — do not continue. Restore from
 `/tmp/wireguard-backup-before-test` and report the failure.
 
-## 4. The other paths (only if not A)
+## 3. Install — the install one-liner
 
-- **N / no terminal:** the installer aborts with exit 1 and
-  prints the kept path of the downloaded repo, e.g.
-  `The downloaded repository is kept at:
-  /tmp/tmp.XXXXXXXX/source`. Verify nothing changed first
-  (step 3 checks above, but with the pre-run snapshot), then run
-  the migration by hand from the kept tree:
+```bash
+curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/install.sh | sudo bash
+# or from the kept tree: sudo ./wireguard-installer/install.sh
+```
 
-  ```bash
-  /tmp/tmp.XXXXXXXX/source/scripts/migrate.sh --dry-run   # print what would change, write nothing
-  /tmp/tmp.XXXXXXXX/source/scripts/migrate.sh --yes       # adopt the installation (no restart by default)
-  ```
+After the standalone migrate, `installer.conf` exists, so
+`install.sh` detects the adopted install (installer.conf present,
+no installed CLI yet) and skips the peer guard and the fresh
+`wg0.conf` rewrite, installing CLI/agent/GUI on top of it. Only
+the GUI yes/no question is asked (the adopted `installer.conf`
+is authoritative for everything else).
 
-  Re-run `wg show wg0` after the migration: both peers must
-  still be connected. Only then install the agent and GUI: run
-  `install.sh` again from the kept tree and choose A — the guard
-  fires again (wg0.conf still has peers, by design), but
-  `migrate.sh` detects the already-adopted installation, exits
-  0, and the installation continues automatically.
+Note: in the piped one-liner, stdin is the curl pipe, so the GUI
+question takes its default (`no`); enable the GUI afterwards
+with `wg gui on` if wanted.
 
-- **B:** like A, but the migration starts immediately after the
-  warning and a literal `YES` confirmation, then the
-  installation continues automatically. Verify as in step 3.
+An installation that already has the CLI installed is refused
+by `install.sh` — updates go through `update.sh` (see
+[docs/UPDATE.md](UPDATE.md)).
+
+The downloaded repo stays in `./wireguard-installer` in the
+directory where the one-liner ran — on success as well as on
+abort. Re-running a one-liner later replaces a previous download
+(recognised by the `.wireguard-installer-downloaded` marker).
+
+## 4. Verify after the run
+
+```bash
+wg show wg0                            # both peers still connected
+wg list                                # both clients listed as managed (android-s22, laptop)
+sudo wg clients                        # interactive menu works
+sudo wg server show                    # server details, no keys printed
+```
+
+`migrate.sh` preserved `wg0.conf` apart from the two adopted
+comment lines, the server key, both peers and the extra
+`10.255.250.1/32` in the S22 profile verbatim, and did not
+restart WireGuard. The adopted `installer.conf` is in place, and
+the CLI, agent and GUI are installed. If a peer is gone, STOP —
+do not continue. Restore from `/tmp/wireguard-backup-before-test`
+and report the failure.
+
+## 5. Re-adopting peers that stayed unmanaged
+
+If a peer had no matching client directory at migrate time, it
+stayed unmanaged and verbatim. It can be adopted later without
+re-installing anything:
+
+```bash
+sudo ./scripts/migrate.sh --force   # re-adopts still-unmanaged peers
+# or adopt one peer explicitly:
+sudo ./scripts/migrate.sh --force --adopt 10.66.66.9=printer
+```
 
 ## What the guard checks
 
@@ -134,15 +155,15 @@ differs, or a peer is gone, STOP — do not continue. Restore from
 - It aborts only when the config is non-empty **and** contains a
   `[Peer]` section. A missing, empty or interface-only config
   proceeds (an interface-only config keeps its `PrivateKey`).
-- In the remote one-liner case the order is: download + extract
-  the tarball into a temp directory (harmless, nothing outside
-  `/tmp`) → guard → only then prompts, `apt`, writes.
-- With a terminal, the guard asks (A: dry run, then automatic
-  migrate + continue; B: direct migrate after a warning and a
-  literal `YES`, then continue automatically; N: abort). Without
-  a terminal it aborts with exit 1 and prints the kept path of
-  the downloaded repo. The downloaded tree is cleaned up only
-  after a complete run, never on abort. In dry-run mode
-  (`WG_INSTALL_DRY_RUN=1`) a migration chosen via A/B still runs
-  for real — it only touches the chosen base — while the rest of
-  the installation stays a dry run.
+- The guard is a hard abort (exit 1) in both positions: it prints
+  the error and points at the migrate one-liner (remote mode) or
+  `scripts/migrate.sh` (local clone). There is no question, no
+  A/B choice, no automatic migration inside `install.sh`.
+- In the remote one-liner case the order is: download the tarball
+  to a temp directory, extract it to `./wireguard-installer` in
+  the directory where the one-liner runs (harmless, nothing
+  outside that directory and the tarball temp dir) → guard → only
+  then prompts, `apt`, writes. The downloaded tree in
+  `./wireguard-installer` is always kept — on success and on
+  abort — never cleaned up. In dry-run mode
+  (`WG_INSTALL_DRY_RUN=1`) the installation stays a dry run.

@@ -21,15 +21,15 @@ fail() { FAIL=$((FAIL + 1)); FAILED_TESTS+=("$1"); printf '[FAIL] %s\n' "$1"; }
 # snapshot push writes every file as 0644, and a plain clone can too):
 # restore it so the suite also runs from a 0644 checkout (e.g. GitHub
 # Actions). Harmless when the bits are already set.
-chmod +x "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/bin/wg" \
+chmod +x "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/bin/wg" \
     "$ROOT/scripts/migrate.sh" "$ROOT/tests/run.sh" \
     "$ROOT/tests/mocks/"* 2>/dev/null || true
 
 assert_contains() { # assert_contains <haystack> <needle> <name>
-    if printf '%s' "$1" | grep -Fq "$2"; then pass "$3"; else fail "$3 (missing: $2)"; fi
+    if printf '%s' "$1" | grep -Fq -- "$2"; then pass "$3"; else fail "$3 (missing: $2)"; fi
 }
 assert_not_contains() {
-    if printf '%s' "$1" | grep -Fq "$2"; then fail "$3 (unexpected: $2)"; else pass "$3"; fi
+    if printf '%s' "$1" | grep -Fq -- "$2"; then fail "$3 (unexpected: $2)"; else pass "$3"; fi
 }
 assert_file() { # assert_file <path> <name>
     if [[ -f "$1" ]]; then pass "$2"; else fail "$2 (missing file: $1)"; fi
@@ -41,9 +41,8 @@ assert_exit() { # assert_exit <actual> <expected> <name>
     if [[ "$1" == "$2" ]]; then pass "$3"; else fail "$3 (exit $1, expected $2)"; fi
 }
 
-# setup_env <storage_mode>: fresh temp base + config + server config.
+# setup_env: fresh temp base + config + server config.
 setup_env() {
-    local mode="${1:-file}"
     TMP="$(mktemp -d)"
     BASE="$TMP/wg"
     MOCK_STATE="$TMP/mock-state"
@@ -63,7 +62,6 @@ LISTEN_PORT=51820
 ENDPOINT=203.0.113.10:51820
 CLIENT_DNS=1.1.1.1
 IP_FORWARDING=yes
-STORAGE_MODE=$mode
 EOF
     chmod 600 "$BASE/installer.conf"
     local server_private
@@ -97,9 +95,9 @@ test_syntax() {
             fail "bash -n: $f"
             rc=1
         fi
-    done < <(find "$ROOT/bin" "$ROOT/lib" "$ROOT/scripts" "$ROOT/tests" "$ROOT/install.sh" "$ROOT/uninstall.sh" -type f -name '*.sh' -print0; find "$ROOT/bin" "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/tests/run.sh" -type f -print0)
+    done < <(find "$ROOT/bin" "$ROOT/lib" "$ROOT/scripts" "$ROOT/tests" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" -type f -name '*.sh' -print0; find "$ROOT/bin" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/tests/run.sh" -type f -print0)
     # Also check the extensionless entry points explicitly.
-    for f in "$ROOT/bin/wg" "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/scripts/migrate.sh"; do
+    for f in "$ROOT/bin/wg" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/scripts/migrate.sh"; do
         bash -n "$f" || { fail "bash -n: $f"; rc=1; }
     done
     for f in "$ROOT/tests/mocks/"*; do
@@ -114,7 +112,7 @@ test_shellcheck() {
         return 0
     fi
     local out rc=0
-    out="$(shellcheck -S warning "$ROOT/bin/wg" "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/scripts/migrate.sh" "$ROOT/lib/"*.sh "$ROOT/tests/run.sh" 2>&1 || true)"
+    out="$(shellcheck -S warning "$ROOT/bin/wg" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/scripts/migrate.sh" "$ROOT/lib/"*.sh "$ROOT/tests/run.sh" 2>&1 || true)"
     if [[ -n "$out" ]]; then
         printf '%s\n' "$out"
         fail "shellcheck warnings/errors"
@@ -126,7 +124,7 @@ test_shellcheck() {
 # --- file mode --------------------------------------------------------------
 
 test_file_add_list() {
-    setup_env file
+    setup_env
     local out
     out="$(wg_cli add alice 2>&1)"
     assert_contains "$out" "Client successfully created." "file: add alice"
@@ -141,7 +139,7 @@ test_file_add_list() {
 }
 
 test_file_auto_name_and_ip() {
-    setup_env file
+    setup_env
     wg_cli add >/dev/null 2>&1
     wg_cli add >/dev/null 2>&1
     local out
@@ -153,7 +151,7 @@ test_file_auto_name_and_ip() {
 }
 
 test_file_duplicate_and_invalid() {
-    setup_env file
+    setup_env
     wg_cli add alice >/dev/null 2>&1
     local out rc
     out="$(wg_cli add alice 2>&1)"; rc=$?
@@ -165,7 +163,7 @@ test_file_duplicate_and_invalid() {
 }
 
 test_file_revoke() {
-    setup_env file
+    setup_env
     wg_cli add alice >/dev/null 2>&1
     local out
     out="$(printf 'no\n' | wg_cli revoke alice 2>&1)"
@@ -180,7 +178,7 @@ test_file_revoke() {
 }
 
 test_file_sync_and_doctor() {
-    setup_env file
+    setup_env
     wg_cli add alice >/dev/null 2>&1
     # Simulate drift: truncate wg0.conf back to the interface section.
     awk '/^# Client: alice/{exit} {print}' "$BASE/wg0.conf" > "$BASE/wg0.conf.drift"
@@ -196,7 +194,7 @@ test_file_sync_and_doctor() {
 }
 
 test_file_backup() {
-    setup_env file
+    setup_env
     wg_cli add alice >/dev/null 2>&1
     local count=0 f
     for f in "$BASE/backups"/wg0.conf.*; do
@@ -206,49 +204,8 @@ test_file_backup() {
     teardown_env
 }
 
-# --- sqlite mode ------------------------------------------------------------
 
-test_sqlite_add_list_revoke() {
-    setup_env sqlite
-    if ! command -v sqlite3 >/dev/null 2>&1; then
-        printf '[SKIP] sqlite3 not installed\n'
-        teardown_env
-        return 0
-    fi
-    local out
-    out="$(wg_cli add bob 2>&1)"
-    assert_contains "$out" "Client successfully created." "sqlite: add bob"
-    assert_contains "$out" "Tunnel IP: 10.66.66.2" "sqlite: first client gets .2"
-    assert_file "$BASE/clients.db" "sqlite: database created"
-    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: bob" "sqlite: wg0.conf generated from DB"
-    assert_contains "$(cat "$BASE/wg0.conf")" "do not edit" "sqlite: generated config is marked as generated"
-    out="$(wg_cli list 2>&1)"
-    assert_contains "$out" "bob" "sqlite: list reads from DB"
-    out="$(printf 'YES\n' | wg_cli revoke bob 2>&1)"
-    assert_contains "$out" "successfully revoked" "sqlite: revoke with YES succeeds"
-    assert_not_contains "$(wg_cli list 2>&1)" "bob" "sqlite: revoked client gone from DB list"
-    teardown_env
-}
 
-test_sqlite_migration() {
-    setup_env file
-    if ! command -v sqlite3 >/dev/null 2>&1; then
-        printf '[SKIP] sqlite3 not installed\n'
-        teardown_env
-        return 0
-    fi
-    wg_cli add alice >/dev/null 2>&1
-    wg_cli add carol >/dev/null 2>&1
-    local out
-    out="$(wg_cli migrate-to-sqlite 2>&1)"
-    assert_contains "$out" "Imported 2 client(s)" "sqlite: file->sqlite import"
-    # Switch the mode in the config, then list from the DB.
-    sed -i 's/STORAGE_MODE=file/STORAGE_MODE=sqlite/' "$BASE/installer.conf"
-    out="$(wg_cli list 2>&1)"
-    assert_contains "$out" "alice" "sqlite: migrated alice listed from DB"
-    assert_contains "$out" "carol" "sqlite: migrated carol listed from DB"
-    teardown_env
-}
 
 # --- installer ---------------------------------------------------------------
 
@@ -261,17 +218,15 @@ test_installer_dry_run_file() {
     export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
     export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
-    export WG_INSTALL_STORAGE=file
     export PATH="$ROOT/tests/mocks:$ORIGINAL_PATH"
     out="$(bash "$ROOT/install.sh" 2>&1)"
     assert_contains "$out" "Installation complete." "installer: dry run completes (file)"
-    assert_contains "$out" "Storage mode: file" "installer: dry run reports file mode"
     assert_file "$install_base/installer.conf" "installer: installer.conf written"
     assert_file "$install_base/wg0.conf" "installer: wg0.conf written"
     assert_file "$install_base/.dry-run/wg" "installer: CLI installed in dry run"
     assert_contains "$(cat "$install_base/installer.conf")" "BASE=$install_base" "installer: base path recorded"
     rm -rf "$tmp"
-    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE
+    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE
 }
 
 # Regression test for the CI failure 2026-12-09: install.sh died at its
@@ -294,7 +249,7 @@ test_installer_nonroot_skip() {
     # test user (the whole tree is removed at the end of the test).
     chmod 777 "$tmp"
     mkdir -p "$copy"
-    cp -a "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/bin" "$ROOT/lib" \
+    cp -a "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/bin" "$ROOT/lib" \
         "$ROOT/scripts" "$ROOT/tests" "$ROOT/agent" "$ROOT/web" \
         "$ROOT/VERSION" "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$copy/"
     chmod -R a+rX "$copy"
@@ -305,7 +260,7 @@ test_installer_nonroot_skip() {
         WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820 \
         WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1 \
         WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base" \
-        WG_INSTALL_STORAGE=file WG_SKIP_ROOT_CHECK=1 \
+        WG_SKIP_ROOT_CHECK=1 \
         bash "$copy/install.sh" < /dev/null 2>&1)"
     assert_contains "$out" "Installation complete." "installer: non-root dry run completes with skip"
     assert_file "$install_base/installer.conf" "installer: non-root dry run writes installer.conf"
@@ -323,42 +278,36 @@ test_installer_nonroot_skip() {
         WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820 \
         WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1 \
         WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base" \
-        WG_INSTALL_STORAGE=file \
         bash "$copy/install.sh" < /dev/null 2>&1)"
     assert_contains "$out" "Installation complete." "installer: non-root dry run completes without skip"
     rm -rf "$tmp"
 }
 
-test_installer_sqlite_fallback_missing_binary() {
-    local tmp install_base nobin out
+# Regression test for the live node1 bug (2026-12-09): resolve_lib_dir()
+# in bin/wg checked [[ -d "$here/lib" ]] — true on every installed
+# system, because /usr/local/lib always exists — and resolved the lib
+# dir to /usr/local/lib instead of /usr/local/lib/wireguard-installer/lib,
+# so `wg` died with "line 34: /usr/local/lib/common.sh: No such file".
+# It must check for the file ($here/lib/common.sh) instead.
+test_cli_installed_lib_dir() {
+    local tmp prefix out
     tmp="$(mktemp -d)"
-    install_base="$tmp/install"
-    nobin="$tmp/nobin"
-    mkdir -p "$nobin"
-    # A PATH with the mocks and core tools, but deliberately no sqlite3.
-    for tool in bash sh cat cp mkdir chmod rm mv grep sed awk date mktemp install openssl xxd base64 sha256sum head printf tr cut dirname basename; do
-        command -v "$tool" >/dev/null 2>&1 && ln -sf "$(command -v "$tool")" "$nobin/$tool"
-    done
-    ln -sf "$ROOT/tests/mocks/wg" "$nobin/wg"
-    ln -sf "$ROOT/tests/mocks/wg-quick" "$nobin/wg-quick"
-    ln -sf "$ROOT/tests/mocks/ip" "$nobin/ip"
-    ln -sf "$ROOT/tests/mocks/curl" "$nobin/curl"
-    export WG_INSTALL_DRY_RUN=1
-    export WG_INSTALL_IF=wg0 WG_INSTALL_CIDR=10.66.66.0/24
-    export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
-    export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
-    export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
-    export WG_INSTALL_STORAGE=sqlite
-    out="$(PATH="$nobin" bash "$ROOT/install.sh" 2>&1)"
-    assert_contains "$out" "SQLite is unavailable" "installer: sqlite fallback reports unavailability"
-    assert_contains "$out" "Falling back to file storage" "installer: sqlite fallback message"
-    assert_contains "$out" "Installation complete." "installer: install continues after fallback"
-    assert_contains "$(cat "$install_base/installer.conf")" "STORAGE_MODE=file" "installer: config records file mode after fallback"
-    assert_no_file "$install_base/clients.db" "installer: no half database left behind"
+    prefix="$tmp/prefix"
+    mkdir -p "$prefix/bin" "$prefix/lib/wireguard-installer/lib"
+    cp "$ROOT/bin/wg" "$prefix/bin/wg"
+    cp "$ROOT/lib/"*.sh "$prefix/lib/wireguard-installer/lib/"
+    cp "$ROOT/VERSION" "$prefix/lib/wireguard-installer/VERSION"
+    chmod +x "$prefix/bin/wg"
+    # $prefix/lib exists (it holds wireguard-installer/) but has no
+    # common.sh directly in it — exactly like /usr/local/lib on a
+    # real host. The old -d check resolved to $prefix/lib and died;
+    # the fixed -f check falls through to WG_LIB_DIR.
+    out="$(WG_LIB_DIR="$prefix/lib/wireguard-installer/lib" WG_BASE="$tmp/base" \
+        bash "$prefix/bin/wg" --help 2>&1)"
+    assert_contains "$out" "Usage:" "cli: installed layout resolves lib dir past a bare lib/ dir"
     rm -rf "$tmp"
-    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE
-    export PATH="$ORIGINAL_PATH"
 }
+
 
 # --- migration (scripts/migrate.sh) ----------------------------------------
 # Fixture: the REAL v1 layout as verified live on node1 2026-12-09.
@@ -368,7 +317,7 @@ test_installer_sqlite_fallback_missing_binary() {
 # AllowedIPs 10.255.250.1/32 that migration PRESERVES verbatim —
 # migration migrates everything as-is; Alex deletes that dead IP
 # himself as a separate manual step) and laptop (laptop.conf). No
-# installer.conf, no tunnel-ip, no clients.db, exports/ empty.
+# installer.conf, no tunnel-ip, exports/ empty.
 # backups/ holds an old wg0.conf copy with a removed
 # "# Client: eduardo" peer (.4) that must NEVER be imported.
 # server_private.key / server_public.key exist as separate files.
@@ -452,6 +401,211 @@ migrate_cmd() {
     "$ROOT/scripts/migrate.sh" --base "$BASE" --yes "$@"
 }
 
+# test_web_install_backend_deps: regression test for the live
+# node1 bug (2026-12-09): the installer copied the Express
+# backend but never installed its npm dependencies (the tarball
+# ships no node_modules), so `node server.js` died with
+# MODULE_NOT_FOUND and wireguard-gui crash-looped. web_install
+# must run `npm ci` for the backend. Proved twice from a source
+# tree WITHOUT node_modules (the tarball case): once with a mock
+# npm (the installer really invokes it, in the installed server
+# dir), once with real npm (the installed backend then starts and
+# answers /api/health).
+#
+# The second part also covers the two permission bugs found live
+# the same evening (journal 21:54 CET): installed files were 600
+# (repo files are 660, umask 077, plain `cp -r`) so the
+# unprivileged wireguard-gui user could not read its own
+# package.json (ERR_INVALID_PACKAGE_CONFIG), and BASE was 700 so
+# it could not read installer.conf at all. The installed web
+# tree must be world-readable (dirs 755, files 644), BASE must
+# be 710 traverse-only for the GUI group, installer.conf and the
+# three secrets 640 group. The installer step therefore runs as
+# ROOT under umask 077 (like install.sh) and the server is
+# started as an unprivileged user (UID 1000, group `nogroup`
+# standing in for wireguard-gui — the group exists on every
+# Debian host, so the test creates nothing) against a BASE set
+# up exactly like the installer leaves it (mode 700,
+# installer.conf 600 root-owned) — that single run catches all
+# four bugs: package.json, frontend dist, BASE/installer.conf,
+# and agent/lib/identity.js.
+test_web_install_backend_deps() {
+    if [[ "$EUID" -ne 0 ]] || ! command -v setpriv >/dev/null 2>&1; then
+        printf '[SKIP] web backend deps test needs root + setpriv\n'
+        return 0
+    fi
+    if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+        printf '[SKIP] web backend deps test needs node + npm\n'
+        return 0
+    fi
+    if ! getent group nogroup >/dev/null 2>&1; then
+        printf '[SKIP] web backend deps test needs the nogroup group\n'
+        return 0
+    fi
+    local tmp slice base prefix prefix2 systemd_dir mockbin home out gui_pid testgrp
+    tmp="$(mktemp -d)"
+    chmod 777 "$tmp"
+    slice="$tmp/slice"; base="$tmp/base"; prefix="$tmp/prefix"; prefix2="$tmp/prefix2"
+    systemd_dir="$tmp/systemd"; mockbin="$tmp/mockbin"; home="$tmp/home"
+    testgrp="nogroup"
+    mkdir -p "$slice" "$base" "$prefix" "$prefix2" "$systemd_dir" "$mockbin" "$home"
+    chmod 777 "$slice" "$base" "$prefix" "$prefix2" "$systemd_dir" "$mockbin" "$home"
+    # Repo slice WITHOUT node_modules (the tarball case): lib + web
+    # (server code, frontend dist, unit) but no node_modules.
+    cp -r "$ROOT/lib" "$slice/lib"
+    mkdir -p "$slice/web" "$slice/web/frontend"
+    cp -r "$ROOT/web/server" "$slice/web/server"
+    rm -rf "$slice/web/server/node_modules"
+    cp -r "$ROOT/web/frontend/dist" "$slice/web/frontend/dist"
+    cp "$ROOT/web/wireguard-gui.service" "$slice/web/wireguard-gui.service"
+    chmod -R a+rX "$slice"
+    # Driver: source the slice libs like bin/wg does, then run the
+    # installer step. web_install reads WG_WEB_INSTALL_DIR /
+    # WG_WEB_SYSTEMD_DIR (test overrides) and WG_BASE.
+    cat > "$tmp/driver.sh" <<'DRIVER_EOF'
+#!/usr/bin/env bash
+# umask 077 like install.sh/update.sh: the installer installs
+# every file as 600 root-owned unless the code sets modes
+# explicitly — exactly the production case this test reproduces.
+umask 077
+source "$SLICE/lib/common.sh"
+source "$SLICE/lib/config.sh"
+load_config
+derive_paths
+source "$SLICE/lib/web.sh"
+web_install no
+DRIVER_EOF
+    chmod 755 "$tmp/driver.sh"
+    # Mock npm (tests only): record the call + cwd, fake a
+    # successful `npm ci` by creating node_modules/express.
+    cat > "$mockbin/npm" <<'MOCK_EOF'
+#!/usr/bin/env bash
+printf 'npm %s (cwd=%s)\n' "$*" "$PWD" >> "$MOCK_NPM_LOG"
+mkdir -p node_modules/express
+printf '{"name":"express","version":"mock"}\n' > node_modules/express/package.json
+exit 0
+MOCK_EOF
+    chmod 755 "$mockbin/npm"
+    # 1) Mock npm: web_install must invoke `npm ci` in the
+    #    installed server dir.
+    setpriv --reuid=1000 --regid=1000 --clear-groups env \
+        PATH="$mockbin:$ROOT/tests/mocks:/usr/bin:/bin" \
+        HOME="$home" WG_BASE="$base" DRY_RUN=0 SLICE="$slice" \
+        WG_WEB_INSTALL_DIR="$prefix/web" WG_WEB_SYSTEMD_DIR="$systemd_dir" \
+        WG_MOCK_STATE="$tmp/mock-state" \
+        MOCK_NPM_LOG="$tmp/mock-npm.log" \
+        bash "$tmp/driver.sh" >>"$tmp/driver-mock.log" 2>&1
+    assert_contains "$(cat "$tmp/mock-npm.log" 2>/dev/null || true)" "npm ci --omit=dev --no-audit --no-fund (cwd=$prefix/web/server)" "web install: backend npm ci invoked in the installed server dir"
+    assert_file "$prefix/web/server/node_modules/express/package.json" "web install: mock npm ci created express in the installed server dir"
+    assert_file "$prefix/web/server/server.js" "web install: backend copied"
+    assert_file "$systemd_dir/wireguard-gui.service" "web install: unit installed to the override dir"
+    # 2) Real npm: from the same node_modules-free slice, the
+    #    installed backend must start and answer /api/health —
+    #    as an UNPRIVILEGED user (the wireguard-gui user in
+    #    production), against a BASE left exactly as the
+    #    installer leaves it (mode 700, installer.conf 600).
+    #    The installer step itself runs as ROOT under umask 077
+    #    (like install.sh): the installed files are root-owned
+    #    600 unless web_install sets modes explicitly — so the
+    #    unprivileged server below can only read them through
+    #    the deterministic 644/755 modes, never via ownership.
+    PATH="/opt/hatch-image/bin:$ROOT/tests/mocks:/usr/bin:/bin" \
+        HOME="$home" WG_BASE="$base" DRY_RUN=0 SLICE="$slice" \
+        WG_WEB_INSTALL_DIR="$prefix2/web" WG_WEB_SYSTEMD_DIR="$systemd_dir" \
+        WG_MOCK_STATE="$tmp/mock-state" \
+        bash "$tmp/driver.sh" >>"$tmp/driver-real.log" 2>&1
+    assert_file "$prefix2/web/server/node_modules/express/package.json" "web install: real npm ci installed express"
+    # Deterministic modes: dirs 755, files 644 (a+rX in
+    # web_install), asserted exactly for our own files (npm may
+    # keep +x on some files inside node_modules, so those are
+    # asserted world-readable instead of exactly 644).
+    if [[ -z "$(find "$prefix2/web" -path '*/node_modules' -prune -o -type f ! -perm 644 -print 2>/dev/null)" ]]; then pass "web install: installed web tree files are 644"; else fail "web install: installed web tree files are 644"; fi
+    if [[ -z "$(find "$prefix2/web" -path '*/node_modules' -prune -o -type d ! -perm 755 -print 2>/dev/null)" ]]; then pass "web install: installed web tree dirs are 755"; else fail "web install: installed web tree dirs are 755"; fi
+    if [[ -z "$(find "$prefix2/web" -type f ! -perm -004 2>/dev/null)" ]]; then pass "web install: installed web tree files (incl. node_modules) are world-readable"; else fail "web install: installed web tree files (incl. node_modules) are world-readable"; fi
+    if [[ -z "$(find "$prefix2/web" -type d ! -perm -005 2>/dev/null)" ]]; then pass "web install: installed web tree dirs are world-traversable"; else fail "web install: installed web tree dirs are world-traversable"; fi
+    # The backend requires ../../agent/lib/* (relative paths), so
+    # the installed layout needs the agent dir next to web/ — like
+    # a real install, which always installs both (the agent has no
+    # npm dependencies, stdlib only). Copied as root under
+    # umask 077 (repo modes 660 -> 600), then the same a+rX the
+    # installer applies to its agent tree — without it the
+    # unprivileged backend cannot require agent/lib/*.
+    (umask 077; cp -r "$ROOT/agent" "$prefix2/agent")
+    chmod -R a+rX "$prefix2/agent"
+    if [[ -z "$(find "$prefix2/agent" -type f ! -perm 644 2>/dev/null)" ]]; then pass "web install: installed agent tree files are 644"; else fail "web install: installed agent tree files are 644"; fi
+    if [[ -z "$(find "$prefix2/agent" -type d ! -perm 755 2>/dev/null)" ]]; then pass "web install: installed agent tree dirs are 755"; else fail "web install: installed agent tree dirs are 755"; fi
+    # BASE exactly as the installer leaves it: mode 700,
+    # installer.conf 600 root-owned (umask 077).
+    chmod 700 "$base"
+    cat > "$base/installer.conf" <<EOF
+WG_IF=wg0
+BASE=$base
+NETWORK_CIDR=10.66.66.0/24
+SERVER_IP=10.66.66.1
+LISTEN_PORT=51820
+ENDPOINT=203.0.113.10:51820
+CLIENT_DNS=1.1.1.1
+IP_FORWARDING=yes
+GUI_ENABLED=yes
+AGENT_BIND=127.0.0.1
+AGENT_PORT=51822
+GUI_BIND=127.0.0.1
+GUI_PORT=51897
+EOF
+    chmod 600 "$base/installer.conf"
+    # Token + identity secret as root. WG_WEB_USER points the
+    # agent-side grant (lib/agent.sh) at the test group, so the
+    # token is created 640 group nogroup — a grant that ran
+    # before token creation would be stale otherwise.
+    WG_WEB_USER="$testgrp" WG_BASE="$base" wg_cli agent token-create >/dev/null 2>&1
+    # Grant driver: run the REAL _web_grant_secret_access from
+    # the slice libs as root (this is what web_install and
+    # `wg gui on` run). It must grant BASE traverse-only (710),
+    # installer.conf 640, and the three secrets 640, all group
+    # nogroup — and create the session secret (the GUI user
+    # cannot create files under a 700 BASE).
+    cat > "$tmp/grant-driver.sh" <<'GRANT_EOF'
+#!/usr/bin/env bash
+source "$SLICE/lib/common.sh"
+source "$SLICE/lib/config.sh"
+load_config
+derive_paths
+source "$SLICE/lib/web.sh"
+_web_grant_secret_access
+GRANT_EOF
+    chmod 755 "$tmp/grant-driver.sh"
+    WG_BASE="$base" WG_WEB_USER="$testgrp" SLICE="$slice" bash "$tmp/grant-driver.sh" >>"$tmp/grant-driver.log" 2>&1
+    assert_contains "$(stat -c '%a %G' "$base")" "710 $testgrp" "web install: BASE is 710 traverse-only for the GUI group"
+    assert_contains "$(stat -c '%a %G' "$base/installer.conf")" "640 $testgrp" "web install: installer.conf is 640 for the GUI group"
+    assert_contains "$(stat -c '%a %G' "$base/agent-token")" "640 $testgrp" "web install: agent token is 640 for the GUI group"
+    assert_contains "$(stat -c '%a %G' "$base/agent-identity-secret")" "640 $testgrp" "web install: identity secret is 640 for the GUI group"
+    assert_contains "$(stat -c '%a %G' "$base/express-session-secret")" "640 $testgrp" "web install: session secret is 640 for the GUI group"
+    # Start the installed backend as an unprivileged user: UID
+    # 1000, primary group nogroup (65534) — the stand-in for
+    # wireguard-gui. It may read only via the world-readable
+    # trees and the group grants above.
+    gui_pid=""
+    setpriv --reuid=1000 --regid=65534 --clear-groups env \
+        PATH="/usr/bin:/bin" WG_BASE="$base" \
+        node "$prefix2/web/server/server.js" >>"$tmp/gui2.log" 2>&1 &
+    gui_pid=$!
+    out=""
+    local _
+    # NOTE: plain `curl` here would hit tests/mocks/curl (ipify
+    # only, fails everything else) — the suite PATH puts the mocks
+    # first. Use the real curl explicitly.
+    for _ in $(seq 1 50); do
+        out="$(/usr/bin/curl -fsS "http://127.0.0.1:51897/api/health" 2>/dev/null || true)"
+        if [[ "$out" == *'"status":"ok"'* ]]; then break; fi
+        sleep 0.1
+    done
+    assert_contains "$out" '"status":"ok"' "web install: installed backend (no pre-existing node_modules, unprivileged user, BASE 700) answers /api/health"
+    out="$(/usr/bin/curl -fsS "http://127.0.0.1:51897/" 2>/dev/null || true)"
+    assert_contains "$out" 'id="root"' "web install: unprivileged backend serves the React frontend"
+    if [[ -n "$gui_pid" ]]; then kill "$gui_pid" 2>/dev/null || true; wait "$gui_pid" 2>/dev/null || true; fi
+    rm -rf "$tmp"
+}
+
 test_migrate_dry_run() {
     setup_v1_env
     local before out rc
@@ -527,50 +681,7 @@ test_migrate_other_extra_ip_preserved() {
     teardown_env
 }
 
-test_migrate_sqlite() {
-    setup_v1_env
-    if ! command -v sqlite3 >/dev/null 2>&1; then
-        printf '[SKIP] sqlite3 not installed\n'
-        teardown_env
-        return 0
-    fi
-    local out rc
-    out="$(migrate_cmd --storage sqlite 2>&1)"; rc=$?
-    assert_exit "$rc" "0" "migrate: sqlite migration exits 0"
-    assert_file "$BASE/clients.db" "migrate: sqlite database created"
-    assert_contains "$(cat "$BASE/installer.conf")" "STORAGE_MODE=sqlite" "migrate: installer.conf records sqlite mode"
-    out="$(sqlite3 "$BASE/clients.db" "SELECT name || '|' || tunnel_ip FROM clients ORDER BY name;")"
-    assert_contains "$out" "android-s22|10.66.66.2" "migrate: sqlite has android-s22"
-    assert_contains "$out" "laptop|10.66.66.3" "migrate: sqlite has laptop"
-    out="$(sqlite3 "$BASE/clients.db" "SELECT action || ':' || client FROM audit_log ORDER BY client;")"
-    assert_contains "$out" "migrate:android-s22" "migrate: audit log records android-s22"
-    out="$(wg_cli list 2>&1)"
-    assert_contains "$out" "android-s22" "migrate: sqlite list reads from DB"
-    teardown_env
-}
 
-test_migrate_sqlite_fallback() {
-    setup_v1_env
-    local tmp nobin out rc
-    tmp="$(mktemp -d)"
-    nobin="$tmp/nobin"
-    mkdir -p "$nobin"
-    for tool in bash sh cat cp mkdir chmod rm mv grep sed awk date mktemp install printf tr cut dirname basename find sort; do
-        command -v "$tool" >/dev/null 2>&1 && ln -sf "$(command -v "$tool")" "$nobin/$tool"
-    done
-    ln -sf "$ROOT/tests/mocks/wg" "$nobin/wg"
-    ln -sf "$ROOT/tests/mocks/wg-quick" "$nobin/wg-quick"
-    ln -sf "$ROOT/tests/mocks/ip" "$nobin/ip"
-    ln -sf "$ROOT/tests/mocks/curl" "$nobin/curl"
-    out="$(PATH="$nobin" migrate_cmd --storage sqlite 2>&1)"; rc=$?
-    assert_exit "$rc" "0" "migrate: sqlite fallback exits 0"
-    assert_contains "$out" "SQLite is unavailable" "migrate: sqlite fallback reports unavailability"
-    assert_contains "$out" "Falling back to file storage" "migrate: sqlite fallback message"
-    assert_contains "$(cat "$BASE/installer.conf")" "STORAGE_MODE=file" "migrate: config records file mode after fallback"
-    assert_no_file "$BASE/clients.db" "migrate: no half database left behind"
-    rm -rf "$tmp"
-    teardown_env
-}
 
 test_migrate_mismatch() {
     setup_v1_env
@@ -636,30 +747,423 @@ EOF
     teardown_env
 }
 
-test_sqlite_old_schema_nullable() {
-    local tmp db out
-    tmp="$(mktemp -d)"
-    db="$tmp/clients.db"
-    sqlite3 "$db" "CREATE TABLE clients (name TEXT PRIMARY KEY, tunnel_ip TEXT UNIQUE NOT NULL, public_key TEXT NOT NULL, private_key TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active'); CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, client TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL); INSERT INTO clients VALUES ('old', '10.66.66.5', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=', '2026-01-01', '2026-01-01', '', 'active');"
-    out="$(WG_BASE="$tmp" bash -c 'source "$0/lib/common.sh"; source "$0/lib/config.sh"; source "$0/lib/storage_sqlite.sh"; load_config; DB_PATH="$1"; sqlite_init; sqlite_query "SELECT \"notnull\" FROM pragma_table_info('\''clients'\'') WHERE name='\''private_key'\'';"; sqlite_query "SELECT name FROM clients;"' "$ROOT" "$db" 2>&1)"
-    assert_contains "$out" "0" "sqlite: old schema migrated to nullable private_key"
-    assert_contains "$out" "old" "sqlite: old schema migration preserves rows"
-    rm -rf "$tmp"
+# test_migrate_adopts_dir_peers: the real node1 layout — plain
+# comments ("# Samsung Galaxy S22", "# Laptop") above the peer
+# blocks, matching client dirs android-s22 / laptop by public key.
+# Migration adopts them AUTOMATICALLY as managed clients named
+# after the client dir: wg0.conf gains exactly the "# Client:"
+# marker lines and is otherwise byte-identical (peers, keys, IPs
+# and the extra AllowedIPs 10.255.250.1/32 untouched), and `wg
+# list` shows both as managed clients with no unmanaged peer left.
+# A peer WITHOUT a matching client dir stays unmanaged verbatim.
+test_migrate_adopts_dir_peers() {
+    setup_v1_env
+    local before out rc list_out
+    before="$(cat "$BASE/wg0.conf")"
+    out="$(migrate_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" "0" "migrate: auto-adopt exits 0"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: android-s22" "migrate: android-s22 marker added to wg0.conf"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: laptop" "migrate: laptop marker added to wg0.conf"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Samsung Galaxy S22" "migrate: original S22 comment preserved below the marker"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Laptop" "migrate: original Laptop comment preserved below the marker"
+    # Exactly the two marker lines were added: strip them and the
+    # config must be byte-identical to the pre-migration one.
+    if diff <(printf '%s\n' "$before") <(grep -v '^# Client: ' "$BASE/wg0.conf") >/dev/null 2>&1; then
+        pass "migrate: wg0.conf identical except the marker lines"
+    else
+        fail "migrate: wg0.conf identical except the marker lines"
+    fi
+    list_out="$(wg_cli list 2>&1)"
+    assert_contains "$list_out" "android-s22" "migrate: adopted android-s22 listed as managed client"
+    assert_contains "$list_out" "10.66.66.2" "migrate: adopted android-s22 listed with its IP"
+    assert_contains "$list_out" "laptop" "migrate: adopted laptop listed as managed client"
+    assert_contains "$list_out" "10.66.66.3" "migrate: adopted laptop listed with its IP"
+    assert_not_contains "$list_out" "Unmanaged peer" "migrate: no unmanaged peer remains after adoption"
+    assert_contains "$(cat "$BASE/clients/android-s22/client.conf")" "10.255.250.1/32" "migrate: adopted client profile keeps the extra IP"
+    teardown_env
+    # A peer with no matching client dir stays unmanaged verbatim.
+    setup_v1_env
+    local pub
+    pub="$(printf '%s' "$(wg genkey)" | wg pubkey)"
+    cat >> "$BASE/wg0.conf" <<EOF
+
+# Printer
+[Peer]
+PublicKey = $pub
+AllowedIPs = 10.66.66.9/32
+EOF
+    out="$(migrate_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" "0" "migrate: auto-adopt run with unmatched peer exits 0"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Printer" "migrate: unmatched peer comment stays verbatim"
+    assert_not_contains "$(cat "$BASE/wg0.conf")" "# Client: printer" "migrate: unmatched peer gets no marker"
+    assert_no_file "$BASE/clients/printer" "migrate: unmatched peer gets no client dir"
+    list_out="$(wg_cli list 2>&1)"
+    assert_contains "$list_out" "Unmanaged peer" "migrate: unmatched peer still listed as unmanaged"
+    assert_contains "$list_out" "10.66.66.9" "migrate: unmatched peer listed with its IP"
+    assert_contains "$list_out" "android-s22" "migrate: adopted peers still listed alongside the unmatched one"
+    teardown_env
 }
+
+# test_migrate_force_readopts: on an already-migrated install
+# (installer.conf exists) the peers are still unmanaged when the
+# migration ran with the old code. Restoring wg0.conf from the
+# migration backup simulates that state; `migrate.sh --force`
+# must then adopt the still-unmanaged peers — this is how node1
+# gets fixed after the push, without a re-install.
+test_migrate_force_readopts() {
+    setup_v1_env
+    local out rc backup_conf list_out
+    out="$(migrate_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" "0" "migrate: force-readopt first run exits 0"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: android-s22" "migrate: force-readopt first run adopts android-s22"
+    # Simulate the old-code migration: wg0.conf without markers,
+    # installer.conf already present.
+    backup_conf="$(ls "$BASE/backups"/migration-*/wg0.conf | head -n 1)"
+    assert_file "$backup_conf" "migrate: force-readopt migration backup exists"
+    cp -a "$backup_conf" "$BASE/wg0.conf"
+    assert_not_contains "$(cat "$BASE/wg0.conf")" "# Client: " "migrate: force-readopt wg0.conf restored without markers"
+    assert_file "$BASE/installer.conf" "migrate: force-readopt installer.conf still present"
+    out="$(migrate_cmd --force 2>&1)"; rc=$?
+    assert_exit "$rc" "0" "migrate: --force re-run exits 0"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: android-s22" "migrate: --force re-adopts android-s22"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: laptop" "migrate: --force re-adopts laptop"
+    list_out="$(wg_cli list 2>&1)"
+    assert_contains "$list_out" "android-s22" "migrate: --force re-run lists android-s22 as managed"
+    assert_contains "$list_out" "laptop" "migrate: --force re-run lists laptop as managed"
+    assert_not_contains "$list_out" "Unmanaged peer" "migrate: --force re-run leaves no unmanaged peer"
+    teardown_env
+}
+
+# --- update.sh ---------------------------------------------------------------
+
+# setup_update_env: a fake installed tree at $PREFIX (bin/wg,
+# lib/agent/web, VERSION = current tree VERSION, systemd units) plus a base dir with
+# installer.conf, wg0.conf and preserved data (users.db, tokens,
+# secrets). update.sh is driven with env overrides only — it never
+# touches the real /usr/local or /etc/wireguard in tests.
+setup_update_env() {
+    TMP="$(mktemp -d)"
+    BASE="$TMP/wg"
+    PREFIX="$TMP/usr-local"
+    SYSTEMD_DIR="$TMP/systemd"
+    MOCK_STATE="$TMP/mock-state"
+    mkdir -p "$BASE/clients" "$BASE/exports" "$BASE/backups" "$MOCK_STATE"
+    # NOTE: the leaf directories below are NOT pre-created: `cp -r
+    # <src> <dst>` nests the copy (dst/src) when <dst> already
+    # exists, so the destination must not exist yet.
+    mkdir -p "$PREFIX/bin" "$PREFIX/lib/wireguard-installer" \
+        "$PREFIX/lib/wireguard-installer/web" \
+        "$PREFIX/lib/wireguard-installer/web/frontend"
+    mkdir -p "$SYSTEMD_DIR"
+    export WG_BASE="$BASE"
+    export WG_INSTALLER_CONF="$BASE/installer.conf"
+    export WG_SKIP_ROOT_CHECK=1
+    export WG_LOCK_FILE="$TMP/wg.lock"
+    export WG_MOCK_STATE="$MOCK_STATE"
+    export WG_UPDATE_FORCE_SYSTEMCTL=1
+    export WG_UPDATE_SKIP_BACKEND_NPM_CI=1
+    export WG_UPDATE_BASE="$BASE"
+    export WG_UPDATE_PREFIX="$PREFIX"
+    export WG_UPDATE_SYSTEMD_DIR="$SYSTEMD_DIR"
+    export WG_UPDATE_SYSTEMCTL_BIN=systemctl
+    # update.sh uses curl for real (tarball download, agent health
+    # check); the tests/mocks curl only fakes ipify detection and
+    # fails everything else, so real curl must win in these tests.
+    mkdir -p "$TMP/realbin"
+    ln -s /usr/bin/curl "$TMP/realbin/curl"
+    export PATH="$TMP/realbin:$ROOT/tests/mocks:$ORIGINAL_PATH"
+    cat > "$BASE/installer.conf" <<EOF
+WG_IF=wg0
+BASE=$BASE
+NETWORK_CIDR=10.66.66.0/24
+SERVER_IP=10.66.66.1
+LISTEN_PORT=51820
+ENDPOINT=203.0.113.10:51820
+CLIENT_DNS=1.1.1.1
+IP_FORWARDING=yes
+GUI_ENABLED=no
+AGENT_PORT=51822
+EOF
+    chmod 600 "$BASE/installer.conf"
+    local server_private
+    server_private="$(wg genkey)"
+    cat > "$BASE/wg0.conf" <<EOF
+[Interface]
+PrivateKey = $server_private
+Address = 10.66.66.1/24
+ListenPort = 51820
+EOF
+    chmod 600 "$BASE/wg0.conf"
+    cp "$ROOT/bin/wg" "$PREFIX/bin/wg"; chmod 755 "$PREFIX/bin/wg"
+    cp -r "$ROOT/lib" "$PREFIX/lib/wireguard-installer/lib"
+    cp -r "$ROOT/agent" "$PREFIX/lib/wireguard-installer/agent"
+    cp -r "$ROOT/web/server" "$PREFIX/lib/wireguard-installer/web/server"
+    cp -r "$ROOT/web/frontend/dist" "$PREFIX/lib/wireguard-installer/web/frontend/dist"
+    cp "$ROOT/VERSION" "$PREFIX/lib/wireguard-installer/VERSION"
+    cp "$ROOT/update.sh" "$PREFIX/lib/wireguard-installer/update.sh"
+    chmod 755 "$PREFIX/lib/wireguard-installer/update.sh"
+    cp "$ROOT/agent/wireguard-agent.service" "$SYSTEMD_DIR/wireguard-agent.service"
+    cp "$ROOT/web/wireguard-gui.service" "$SYSTEMD_DIR/wireguard-gui.service"
+    printf 'users-db-content\n' > "$BASE/users.db"
+    printf 'token-hash-content\n' > "$BASE/agent-token.hash"
+    printf 'plain-token-content\n' > "$BASE/agent-token"
+    printf 'identity-secret-content\n' > "$BASE/agent-identity-secret"
+    printf 'session-secret-content\n' > "$BASE/express-session-secret"
+    printf 'smtp-password-content\n' > "$BASE/smtp-password"
+    chmod 600 "$BASE/users.db" "$BASE/agent-token.hash" "$BASE/agent-token" \
+        "$BASE/agent-identity-secret" "$BASE/express-session-secret" "$BASE/smtp-password"
+}
+
+teardown_update_env() {
+    rm -rf "${TMP:-}"
+    unset TMP BASE PREFIX SYSTEMD_DIR MOCK_STATE WG_INSTALLER_CONF WG_BASE WG_SKIP_ROOT_CHECK WG_LOCK_FILE WG_MOCK_STATE
+    unset WG_UPDATE_FORCE_SYSTEMCTL WG_UPDATE_BASE WG_UPDATE_PREFIX WG_UPDATE_SYSTEMD_DIR WG_UPDATE_SYSTEMCTL_BIN WG_UPDATE_SOURCE_DIR WG_UPDATE_SKIP_FRONTEND_BUILD WG_UPDATE_SKIP_BACKEND_NPM_CI WG_UPDATE_AGENT_HEALTH_URL WG_INSTALL_PREFIX
+    export PATH="$ORIGINAL_PATH"
+}
+
+# make_update_source <version>: a copy of the repo as the update
+# source (no .git, no node_modules — like the GitHub tarball), with
+# its VERSION set to <version> and a marker in the frontend dist
+# so replacement of the dist can be proven.
+make_update_source() {
+    local version="$1" src
+    src="$TMP/source-$version"
+    mkdir -p "$src"
+    tar --exclude=.git --exclude=node_modules -cf - -C "$ROOT" . | tar -xf - -C "$src" \
+        || { fail "update: could not build test source tree"; return 1; }
+    printf '%s\n' "$version" > "$src/VERSION"
+    printf 'new-dist-marker-%s\n' "$version" > "$src/web/frontend/dist/index.html"
+    printf '%s\n' "$src"
+}
+
+update_cmd() {
+    bash "$ROOT/update.sh" --yes "$@"
+}
+
+test_update_refuses_without_install() {
+    setup_update_env
+    rm -f "$BASE/installer.conf" "$PREFIX/bin/wg"
+    local out rc
+    out="$(update_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" 1 "update: refuses without an installation (exit 1)"
+    assert_contains "$out" "No wireguard-installer installation found" "update: refusal names the missing installation"
+    assert_contains "$out" "install.sh" "update: refusal points at install.sh"
+    teardown_update_env
+}
+
+test_update_noop_when_current() {
+    setup_update_env
+    export WG_UPDATE_SOURCE_DIR="$ROOT"
+    local out rc
+    out="$(update_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "update: no-op when versions are equal (exit 0)"
+    assert_contains "$out" "already up to date" "update: no-op reports already up to date"
+    if [[ -z "$(ls -A "$BASE/backups" 2>/dev/null)" ]]; then pass "update: no-op leaves backups empty"; else fail "update: no-op leaves backups empty"; fi
+    assert_contains "$(cat "$PREFIX/lib/wireguard-installer/VERSION")" "$(cat "$ROOT/VERSION")" "update: no-op keeps the installed version"
+    teardown_update_env
+}
+
+test_update_downgrade_refused_and_allowed() {
+    setup_update_env
+    printf '0.2.0\n' > "$PREFIX/lib/wireguard-installer/VERSION"
+    local src out rc
+    src="$(make_update_source 0.1.0)"
+    export WG_UPDATE_SOURCE_DIR="$src"
+    out="$(update_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" 1 "update: downgrade refused without --allow-downgrade (exit 1)"
+    assert_contains "$out" "Refusing downgrade from 0.2.0 to 0.1.0" "update: downgrade refusal names both versions"
+    assert_contains "$(cat "$PREFIX/lib/wireguard-installer/VERSION")" "0.2.0" "update: refused downgrade keeps the installed version"
+    out="$(update_cmd --allow-downgrade 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "update: downgrade allowed with --allow-downgrade (exit 0)"
+    assert_contains "$out" "Downgrading from 0.2.0 to 0.1.0" "update: allowed downgrade is reported"
+    assert_contains "$(cat "$PREFIX/lib/wireguard-installer/VERSION")" "0.1.0" "update: allowed downgrade installs the older version"
+    teardown_update_env
+}
+
+test_update_upgrades_and_preserves() {
+    setup_update_env
+    # Installed version is the OLD release; the source below is the
+    # current tree version, so this is a real upgrade.
+    printf '0.1.0\n' > "$PREFIX/lib/wireguard-installer/VERSION"
+    local src out rc conf_before users_before wgconf_before
+    src="$(make_update_source 0.2.0)"
+    export WG_UPDATE_SOURCE_DIR="$src"
+    export WG_UPDATE_SKIP_FRONTEND_BUILD=1
+    conf_before="$(sha256sum "$BASE/installer.conf" | cut -d' ' -f1)"
+    users_before="$(sha256sum "$BASE/users.db" | cut -d' ' -f1)"
+    wgconf_before="$(sha256sum "$BASE/wg0.conf" | cut -d' ' -f1)"
+    out="$(update_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "update: upgrade exits 0"
+    assert_contains "$out" "Updating wireguard-installer from 0.1.0 to 0.2.0" "update: upgrade shows old -> new version"
+    assert_contains "$out" "Preserved:" "update: upgrade lists what is preserved"
+    assert_contains "$out" "NEVER restarted" "update: upgrade promises no wg-quick restart"
+    assert_contains "$out" "Verification: wg status OK" "update: upgrade verifies with wg status"
+    assert_contains "$(cat "$PREFIX/lib/wireguard-installer/VERSION")" "0.2.0" "update: upgrade installs the new version"
+    assert_contains "$(cat "$PREFIX/lib/wireguard-installer/web/frontend/dist/index.html")" "new-dist-marker-0.2.0" "update: frontend dist replaced from the source"
+    assert_file "$PREFIX/lib/wireguard-installer/update.sh" "update: update.sh itself installed"
+    [[ "$(sha256sum "$BASE/installer.conf" | cut -d' ' -f1)" == "$conf_before" ]] && pass "update: installer.conf preserved byte-identical" || fail "update: installer.conf preserved byte-identical"
+    [[ "$(sha256sum "$BASE/users.db" | cut -d' ' -f1)" == "$users_before" ]] && pass "update: users.db preserved byte-identical" || fail "update: users.db preserved byte-identical"
+    [[ "$(sha256sum "$BASE/wg0.conf" | cut -d' ' -f1)" == "$wgconf_before" ]] && pass "update: wg0.conf preserved byte-identical" || fail "update: wg0.conf preserved byte-identical"
+    assert_contains "$(cat "$BASE/agent-token")" "plain-token-content" "update: agent token preserved"
+    assert_contains "$(cat "$BASE/agent-identity-secret")" "identity-secret-content" "update: identity secret preserved"
+    assert_contains "$(cat "$BASE/smtp-password")" "smtp-password-content" "update: smtp password preserved"
+    local backup_dir
+    backup_dir="$(ls -d "$BASE"/backups/update-* 2>/dev/null | head -n 1)"
+    assert_file "$backup_dir/installer.conf" "update: backup contains installer.conf"
+    assert_file "$backup_dir/wg0.conf" "update: backup contains wg0.conf"
+    assert_file "$backup_dir/previous-tree/VERSION" "update: backup contains the previous tree"
+    assert_contains "$(cat "$backup_dir/previous-tree/VERSION")" "0.1.0" "update: backup has the previous version"
+    if [[ -d "$backup_dir/clients" ]]; then pass "update: backup contains clients/"; else fail "update: backup contains clients/"; fi
+    assert_not_contains "$(cat "$MOCK_STATE/calls.log" 2>/dev/null || true)" "restart wireguard-agent" "update: GUI off restarts no agent service"
+    assert_not_contains "$(cat "$MOCK_STATE/calls.log" 2>/dev/null || true)" "restart wireguard-gui" "update: GUI off restarts no GUI service"
+    assert_not_contains "$(cat "$MOCK_STATE/calls.log" 2>/dev/null || true)" "wg-quick" "update: wg-quick never touched"
+    teardown_update_env
+}
+
+test_update_frontend_dist_kept_without_source_dist() {
+    setup_update_env
+    printf '0.1.0\n' > "$PREFIX/lib/wireguard-installer/VERSION"
+    local src out rc dist_before
+    src="$(make_update_source 0.2.0)"
+    rm -rf "$src/web/frontend/dist"
+    export WG_UPDATE_SOURCE_DIR="$src"
+    export WG_UPDATE_SKIP_FRONTEND_BUILD=1
+    dist_before="$(sha256sum "$PREFIX/lib/wireguard-installer/web/frontend/dist/index.html" | cut -d' ' -f1)"
+    out="$(update_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "update: no-source-dist upgrade exits 0"
+    [[ "$(sha256sum "$PREFIX/lib/wireguard-installer/web/frontend/dist/index.html" | cut -d' ' -f1)" == "$dist_before" ]] && pass "update: installed dist kept when the source has none" || fail "update: installed dist kept when the source has none"
+    assert_contains "$out" "keeping the installed dist" "update: kept dist is reported"
+    teardown_update_env
+}
+
+# start_health_stub <port>: a tiny HTTP server answering
+# {"status":"ok"} on /health, for the agent health verification.
+# Prints the server PID; the caller must kill it. Stdio goes to
+# /dev/null so a $(...) capture of the PID cannot block on the
+# server holding the pipe open.
+start_health_stub() {
+    local port="$1"
+    node -e "require('http').createServer((q,r)=>{r.setHeader('Content-Type','application/json');r.end(JSON.stringify({status:'ok',version:'0.2.0'}))}).listen($port,'127.0.0.1')" >/dev/null 2>&1 &
+    printf '%s' "$!"
+}
+
+test_update_restarts_services_when_gui_on() {
+    if ! command -v node >/dev/null 2>&1; then
+        printf '[SKIP] update GUI-on test needs node for the health stub\n'
+        return 0
+    fi
+    setup_update_env
+    printf '0.1.0\n' > "$PREFIX/lib/wireguard-installer/VERSION"
+    sed -i 's/^GUI_ENABLED=no/GUI_ENABLED=yes/' "$BASE/installer.conf"
+    printf 'enabled active\n' > "$MOCK_STATE/systemctl-state-wireguard-agent"
+    printf 'enabled active\n' > "$MOCK_STATE/systemctl-state-wireguard-gui"
+    local src out rc stub_pid
+    src="$(make_update_source 0.2.0)"
+    export WG_UPDATE_SOURCE_DIR="$src"
+    export WG_UPDATE_SKIP_FRONTEND_BUILD=1
+    export WG_UPDATE_AGENT_HEALTH_URL="http://127.0.0.1:51991/health"
+    stub_pid="$(start_health_stub 51991)"
+    sleep 1
+    out="$(update_cmd 2>&1)"; rc=$?
+    kill "$stub_pid" 2>/dev/null || true
+    wait "$stub_pid" 2>/dev/null || true
+    assert_exit "$rc" 0 "update: GUI-on upgrade exits 0"
+    assert_contains "$(cat "$MOCK_STATE/calls.log")" "restart wireguard-agent" "update: GUI on restarts the agent service"
+    assert_contains "$(cat "$MOCK_STATE/calls.log")" "restart wireguard-gui" "update: GUI on restarts the GUI service"
+    assert_contains "$out" "Verification: agent health OK" "update: GUI-on upgrade verifies the agent health endpoint"
+    teardown_update_env
+}
+
+test_update_health_failure_reported() {
+    setup_update_env
+    printf '0.1.0\n' > "$PREFIX/lib/wireguard-installer/VERSION"
+    sed -i 's/^GUI_ENABLED=no/GUI_ENABLED=yes/' "$BASE/installer.conf"
+    printf 'enabled active\n' > "$MOCK_STATE/systemctl-state-wireguard-agent"
+    printf 'enabled active\n' > "$MOCK_STATE/systemctl-state-wireguard-gui"
+    local src out rc
+    src="$(make_update_source 0.2.0)"
+    export WG_UPDATE_SOURCE_DIR="$src"
+    export WG_UPDATE_SKIP_FRONTEND_BUILD=1
+    # No health stub listens on this port: the agent is (simulated)
+    # down after the restart, so verification must fail clearly.
+    export WG_UPDATE_AGENT_HEALTH_URL="http://127.0.0.1:51992/health"
+    out="$(update_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" 1 "update: failed health verification exits 1"
+    assert_contains "$out" "did not answer ok" "update: health failure is reported"
+    assert_contains "$out" "backups/update-" "update: health failure points at the backup"
+    assert_contains "$(cat "$PREFIX/lib/wireguard-installer/VERSION")" "0.2.0" "update: files stay replaced after a failed verification (no silent rollback)"
+    teardown_update_env
+}
+
+# test_update_backend_npm_ci: after replacing the web backend,
+# update.sh must re-run `npm ci` for it in the INSTALLED server
+# dir, so an update never leaves a backend without deps (live
+# finding 2026-12-09: the GUI crash-looped with MODULE_NOT_FOUND
+# for express). Proved with a mock npm (records the call + cwd)
+# so the test needs no registry.
+test_update_backend_npm_ci() {
+    setup_update_env
+    printf '0.1.0\n' > "$PREFIX/lib/wireguard-installer/VERSION"
+    local src out rc mockbin
+    src="$(make_update_source 0.2.0)"
+    export WG_UPDATE_SOURCE_DIR="$src"
+    export WG_UPDATE_SKIP_FRONTEND_BUILD=1
+    export WG_UPDATE_SKIP_BACKEND_NPM_CI=0
+    # Mock npm (tests only): record the call + cwd, fake a
+    # successful `npm ci` by creating node_modules/express.
+    mockbin="$TMP/mockbin-npm"
+    mkdir -p "$mockbin"
+    cat > "$mockbin/npm" <<'MOCK_EOF'
+#!/usr/bin/env bash
+printf 'npm %s (cwd=%s)\n' "$*" "$PWD" >> "$MOCK_NPM_LOG"
+mkdir -p node_modules/express
+printf '{"name":"express","version":"mock"}\n' > node_modules/express/package.json
+exit 0
+MOCK_EOF
+    chmod 755 "$mockbin/npm"
+    export MOCK_NPM_LOG="$TMP/mock-npm.log"
+    export PATH="$mockbin:$TMP/realbin:$ROOT/tests/mocks:$ORIGINAL_PATH"
+    out="$(update_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "update: backend npm ci run exits 0"
+    assert_contains "$(cat "$TMP/mock-npm.log" 2>/dev/null || true)" "npm ci --omit=dev --no-audit --no-fund (cwd=$PREFIX/lib/wireguard-installer/web/server)" "update: backend npm ci invoked in the installed server dir"
+    assert_contains "$out" "Backend dependencies installed" "update: backend npm ci reported"
+    assert_file "$PREFIX/lib/wireguard-installer/web/server/node_modules/express/package.json" "update: mock npm ci created express in the installed server dir"
+    teardown_update_env
+}
+
+test_installer_refuses_reinstall() {
+    setup_update_env
+    local out rc
+    export WG_INSTALL_PREFIX="$PREFIX"
+    export WG_INSTALL_DRY_RUN=1
+    export WG_INSTALL_IF=wg0 WG_INSTALL_CIDR=10.66.66.0/24
+    export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
+    export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
+    export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$BASE"
+    out="$(bash "$ROOT/install.sh" < /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 1 "installer reinstall: refuses an existing installation (exit 1)"
+    assert_contains "$out" "already installed" "installer reinstall: refusal names the existing installation"
+    assert_contains "$out" "update.sh" "installer reinstall: refusal points at update.sh"
+    assert_contains "$out" "curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/update.sh | sudo bash" "installer reinstall: refusal shows the update one-liner"
+    assert_not_contains "$out" "Installation complete." "installer reinstall: no install after refusal"
+    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE
+    teardown_update_env
+}
+
+
 
 # --- CLI surface --------------------------------------------------------------
 
 test_cli_surface() {
-    setup_env file
+    setup_env
     local out
     out="$(wg_cli --help 2>&1)"
     assert_contains "$out" "wg server start" "cli: help lists server commands"
     assert_contains "$out" "wg doctor" "cli: help lists doctor"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.1.0" "cli: version is 0.1.0"
+    assert_contains "$out" "wireguard-installer 0.2.0" "cli: version is 0.2.0"
     out="$(wg_cli server show 2>&1)"
     assert_contains "$out" "Server IP:" "cli: server show prints server IP"
-    assert_contains "$out" "Storage mode: file" "cli: server show prints storage mode"
     assert_not_contains "$out" "PrivateKey" "cli: server show never prints private keys"
     out="$(wg_cli status 2>&1)"
     assert_contains "$out" "interface: wg0" "cli: status shows interface (mock)"
@@ -686,7 +1190,7 @@ test_node_check() {
 }
 
 # test_agent_api: start the real agent (mocked wg/systemctl/journalctl,
-# temp BASE, sqlite mode) and exercise the HTTP API end to end,
+# temp BASE) and exercise the HTTP API end to end,
 # including the Dual-Check identity model: forged booleans, missing
 # and expired signatures, wrong role, role claimed in the token vs
 # the database, must-change-password gate, and password-change
@@ -696,7 +1200,7 @@ test_node_check() {
 test_agent_api() {
     if ! command -v node >/dev/null 2>&1; then fail "agent api: node is not installed"; return 0; fi
     if ! command -v sqlite3 >/dev/null 2>&1; then fail "agent api: sqlite3 is not installed"; return 0; fi
-    setup_env sqlite
+    setup_env
     printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
     local port=51899
     local token new_token out status body
@@ -1004,7 +1508,7 @@ test_agent_api() {
 test_permissions_model() {
     if ! command -v node >/dev/null 2>&1; then fail "permissions model: node is not installed"; return 0; fi
     if ! command -v sqlite3 >/dev/null 2>&1; then fail "permissions model: sqlite3 is not installed"; return 0; fi
-    setup_env sqlite
+    setup_env
     printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
     local port=51899
     local token out status body op_id op_idt super_id super_idt
@@ -1038,7 +1542,12 @@ test_permissions_model() {
     # Wildcard: pure-function check on the shared matrix. `*`
     # grants a permission that did not exist when the role was
     # created; a concrete permission grants nothing else.
-    out="$(node -e "const {hasPermission}=require('$ROOT/agent/lib/permissions'); console.log(hasPermission(['*'],'future:thing')?'yes':'no'); console.log(hasPermission(['server:restart'],'server:stop')?'yes':'no'); console.log(hasPermission(['server:restart'],'server:restart')?'yes':'no');")"
+    # (cd $ROOT: `node -e` resolves the nearest parent
+    # package.json from the CWD; from an unreadable home dir
+    # Node 24 dies with ERR_INVALID_PACKAGE_CONFIG before
+    # running anything. The require target is absolute, so the
+    # cd only moves the lookup to the repo root.)
+    out="$(cd "$ROOT" && node -e "const {hasPermission}=require('$ROOT/agent/lib/permissions'); console.log(hasPermission(['*'],'future:thing')?'yes':'no'); console.log(hasPermission(['server:restart'],'server:stop')?'yes':'no'); console.log(hasPermission(['server:restart'],'server:restart')?'yes':'no');")"
     assert_contains "$out" "yes" "permissions: wildcard grants an invented permission"
     assert_contains "$(printf '%s' "$out" | sed -n '2p')" "no" "permissions: server:restart does not grant server:stop"
     assert_contains "$(printf '%s' "$out" | sed -n '3p')" "yes" "permissions: server:restart grants server:restart"
@@ -1126,7 +1635,7 @@ test_permissions_model() {
 # refused while the GUI is off, and token-create also creates the
 # identity secret.
 test_gui_toggle() {
-    setup_env file
+    setup_env
     printf 'GUI_ENABLED=no\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
     local out
     out="$(wg_cli gui status 2>&1)"
@@ -1168,7 +1677,6 @@ test_installer_dry_run_gui() {
     export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
     export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
-    export WG_INSTALL_STORAGE=file
     export PATH="$ROOT/tests/mocks:$ORIGINAL_PATH"
     out="$(bash "$ROOT/install.sh" 2>&1)"
     assert_contains "$out" "Installation complete." "installer gui on: dry run completes"
@@ -1177,6 +1685,8 @@ test_installer_dry_run_gui() {
     assert_file "$install_base/.dry-run/agent/lib/identity.js" "installer gui on: identity module installed"
     assert_file "$install_base/.dry-run/wireguard-agent.service" "installer gui on: unit installed"
     assert_file "$install_base/.dry-run/web/server/server.js" "installer gui on: web GUI backend installed"
+    assert_file "$install_base/.dry-run/web/backend-deps" "installer gui on: backend deps recorded"
+    assert_contains "$(cat "$install_base/.dry-run/web/backend-deps")" "npm-ci" "installer gui on: backend deps use npm ci"
     assert_file "$install_base/.dry-run/wireguard-gui.service" "installer gui on: web GUI unit installed"
     assert_contains "$(cat "$install_base/.dry-run/web-service")" "enabled" "installer gui on: web GUI service enabled"
     assert_contains "$(cat "$install_base/installer.conf")" "GUI_ENABLED=yes" "installer gui on: GUI_ENABLED=yes recorded"
@@ -1189,17 +1699,21 @@ test_installer_dry_run_gui() {
     assert_contains "$(cat "$install_base/.dry-run/agent-service")" "disabled" "installer gui off: agent service disabled"
     assert_file "$install_base/.dry-run/agent/server.js" "installer gui off: agent files still installed"
     assert_file "$install_base/.dry-run/web/server/server.js" "installer gui off: web GUI backend still installed"
+    assert_file "$install_base/.dry-run/web/backend-deps" "installer gui off: backend deps recorded"
+    assert_contains "$(cat "$install_base/.dry-run/web/backend-deps")" "npm-ci" "installer gui off: backend deps use npm ci"
     assert_contains "$(cat "$install_base/.dry-run/web-service")" "disabled" "installer gui off: web GUI service disabled"
     assert_contains "$(cat "$install_base/installer.conf")" "GUI_ENABLED=no" "installer gui off: GUI_ENABLED=no recorded"
     rm -rf "$tmp"
-    unset WG_INSTALL_DRY_RUN WG_INSTALL_GUI WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE
+    unset WG_INSTALL_DRY_RUN WG_INSTALL_GUI WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE
     export PATH="$ORIGINAL_PATH"
 }
 
 # test_installer_existing_peers_abort: install.sh must NEVER
 # overwrite a wg0.conf that already has peers — rewriting it would
-# delete every peer and kill all running tunnels. It aborts before
-# any prompt, write or package install, and points at migrate.sh.
+# delete every peer and kill all running tunnels. It aborts with a
+# hard error before any prompt, write or package install, and
+# points at the migrate one-liner. There is no question and no
+# automatic migration from install.sh anymore (Task 5).
 test_installer_existing_peers_abort() {
     local tmp install_base out rc before after
     tmp="$(mktemp -d)"
@@ -1227,12 +1741,14 @@ EOF
     export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
     export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
-    export WG_INSTALL_STORAGE=file
     export PATH="$ROOT/tests/mocks:$ORIGINAL_PATH"
     out="$(bash "$ROOT/install.sh" < /dev/null 2>&1)"; rc=$?
     assert_exit "$rc" 1 "installer guard: aborts on existing peers (exit 1)"
     assert_contains "$out" "Existing WireGuard configuration with peers detected" "installer guard: abort message names the existing config"
     assert_contains "$out" "scripts/migrate.sh --dry-run" "installer guard: abort message points at migrate.sh"
+    assert_contains "$out" "Then run install.sh again." "installer guard: abort message says to re-run install.sh after migrating"
+    assert_not_contains "$out" "How do you want to proceed?" "installer guard: no A/B question is asked"
+    assert_not_contains "$out" "Choice [A/B/N]" "installer guard: no A/B choice is offered"
     assert_not_contains "$out" "kept at" "installer guard: local mode has no kept-path message"
     assert_not_contains "$out" "Installation complete." "installer guard: no install after abort"
     after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
@@ -1240,7 +1756,7 @@ EOF
     assert_no_file "$install_base/installer.conf" "installer guard: no installer.conf written"
     assert_no_file "$install_base/.dry-run" "installer guard: no dry-run output written"
     rm -rf "$tmp"
-    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE
+    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE
     export PATH="$ORIGINAL_PATH"
 }
 
@@ -1259,7 +1775,6 @@ test_installer_empty_and_interface_only_proceed() {
     export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
     export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
-    export WG_INSTALL_STORAGE=file
     export PATH="$ROOT/tests/mocks:$ORIGINAL_PATH"
     out="$(bash "$ROOT/install.sh" < /dev/null 2>&1)"; rc=$?
     assert_exit "$rc" 0 "installer guard: empty wg0.conf proceeds (exit 0)"
@@ -1283,7 +1798,7 @@ EOF
     assert_contains "$(cat "$install_base/wg0.conf")" "PrivateKey = KEEPMYKEYXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX=" "installer: interface-only config keeps its PrivateKey"
     assert_contains "$(cat "$install_base/wg0.conf")" "Address = 10.66.66.1/24" "installer: interface-only config keeps /24 address"
     rm -rf "$tmp"
-    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE
+    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE
     export PATH="$ORIGINAL_PATH"
 }
 
@@ -1291,12 +1806,15 @@ EOF
 # next to it (the piped one-liner case) downloads the repo tarball
 # and runs the real installer from it — and the existing-config
 # guard still fires before anything is written. The download uses
-# a local file:// tarball, no GitHub access in tests.
+# a local file:// tarball, no GitHub access in tests. The extracted
+# tree lands in ./wireguard-installer below the directory the
+# one-liner runs in (here a fresh temp dir), never under /tmp.
 test_installer_remote_bootstrap_guard() {
-    local tmp install_base out rc before after tarball lone
+    local tmp install_base out rc before after tarball lone cwd
     tmp="$(mktemp -d)"
     install_base="$tmp/install"
-    mkdir -p "$install_base"
+    cwd="$tmp/cwd"
+    mkdir -p "$install_base" "$cwd"
     cat > "$install_base/wg0.conf" <<'EOF'
 [Interface]
 PrivateKey = MOCKSERVERPRIVATEKEYXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX=
@@ -1330,49 +1848,148 @@ EOF
     export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
     export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
-    export WG_INSTALL_STORAGE=file
     export WG_INSTALL_ARCHIVE_URL="file://$tarball"
     export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
-    out="$(bash "$lone/install.sh" < /dev/null 2>&1)"; rc=$?
+    out="$(cd "$cwd" && bash "$lone/install.sh" < /dev/null 2>&1)"; rc=$?
     assert_exit "$rc" 1 "installer remote: guard aborts after tarball download (exit 1)"
     assert_contains "$out" "Downloading wireguard-installer from GitHub" "installer remote: bootstrap downloads the tarball"
     assert_contains "$out" "Existing WireGuard configuration with peers detected" "installer remote: guard fires in remote mode"
+    assert_contains "$out" "curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/scripts/migrate.sh | sudo bash" "installer remote: guard points at the migrate one-liner"
+    assert_not_contains "$out" "How do you want to proceed?" "installer remote: no A/B question is asked"
     # Non-TTY: no interactive question, abort with the kept path —
     # and the downloaded tree must actually still be there, with a
     # migrate.sh the user can run from it.
     assert_contains "$out" "The downloaded repository is kept at:" "installer remote: abort prints the kept repo path"
     kept="$(printf '%s' "$out" | tr -d '\r' | sed -n 's/^The downloaded repository is kept at: //p' | head -n 1)"
     assert_file "$kept/scripts/migrate.sh" "installer remote: kept tree has migrate.sh"
+    assert_file "$kept/.wireguard-installer-downloaded" "installer remote: kept tree carries the download marker"
+    [[ "$kept" == "$cwd/wireguard-installer" ]] && pass "installer remote: kept tree is \$CWD/wireguard-installer" || fail "installer remote: kept tree is \$CWD/wireguard-installer (got: $kept)"
     export PATH="$ROOT/tests/mocks:$ORIGINAL_PATH"
     if WG_SKIP_ROOT_CHECK=1 bash "$kept/scripts/migrate.sh" --base "$install_base" --dry-run >/dev/null 2>&1; then
         pass "installer remote: migrate.sh --dry-run runs from the kept tree"
     else
         fail "installer remote: migrate.sh --dry-run runs from the kept tree"
     fi
-    [[ -n "$kept" ]] && rm -rf "$(dirname "$kept")"
     after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
     [[ "$before" == "$after" ]] && pass "installer remote: wg0.conf byte-identical after abort" || fail "installer remote: wg0.conf changed after abort"
     assert_no_file "$install_base/installer.conf" "installer remote: no installer.conf written"
     rm -rf "$tmp"
-    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE WG_INSTALL_ARCHIVE_URL
+    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_ARCHIVE_URL
     export PATH="$ORIGINAL_PATH"
 }
 
-# test_installer_remote_migrate_path_a: remote bootstrap + existing
-# peers + terminal (pty via `script`): choosing A runs migrate.sh
-# --dry-run, then the real migrate, then the rest of the
-# installation automatically — no second question, no second
-# install.sh run. wg0.conf keeps its peers byte-identical, and the
-# downloaded tree is cleaned up after the complete run.
-test_installer_remote_migrate_path_a() {
-    if ! command -v script >/dev/null 2>&1; then
-        printf '[SKIP] `script` not installed (not counted as pass/fail)\n'
-        return 0
-    fi
-    local tmp install_base out rc before after tarball lone
+# test_installer_remote_rerun_existing_dir: re-running the one-liner
+# in a directory that already has a ./wireguard-installer from a
+# previous download (recognised by the marker) replaces it with a
+# fresh copy and proceeds; a directory of that name WITHOUT the
+# marker aborts with a clear error and is left untouched.
+test_installer_remote_rerun_existing_dir() {
+    local tmp install_base out rc before after tarball lone cwd
     tmp="$(mktemp -d)"
     install_base="$tmp/install"
-    mkdir -p "$install_base" "$tmp/bootstrap-tmp"
+    cwd="$tmp/cwd"
+    mkdir -p "$install_base" "$cwd"
+    cat > "$install_base/wg0.conf" <<'EOF'
+[Interface]
+PrivateKey = MOCKSERVERPRIVATEKEYXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX=
+Address = 10.66.66.1/24
+ListenPort = 51820
+
+[Peer]
+# Laptop
+PublicKey = MOCKPEERPUBLICKEYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY=
+AllowedIPs = 10.66.66.3/32
+EOF
+    before="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
+    tarball="$tmp/repo.tar.gz"
+    tar -czf "$tarball" --exclude=.git --exclude=node_modules -C "$ROOT" . \
+        || { fail "installer remote rerun: could not build test tarball"; rm -rf "$tmp"; return 0; }
+    lone="$tmp/lone"
+    mkdir -p "$lone"
+    cp "$ROOT/install.sh" "$lone/install.sh"
+    mkdir -p "$tmp/bin"
+    cat > "$tmp/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *"api.ipify.org"* ]]; then printf '203.0.113.10'; exit 0; fi
+exec /usr/bin/curl "$@"
+EOF
+    chmod +x "$tmp/bin/curl"
+    export WG_INSTALL_DRY_RUN=1
+    export WG_INSTALL_IF=wg0 WG_INSTALL_CIDR=10.66.66.0/24
+    export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
+    export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
+    export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
+    export WG_INSTALL_ARCHIVE_URL="file://$tarball"
+    export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
+    # First run: guard aborts (non-TTY), tree lands in $cwd.
+    out="$(cd "$cwd" && bash "$lone/install.sh" < /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 1 "installer remote rerun: first run aborts on the guard (exit 1)"
+    assert_file "$cwd/wireguard-installer/.wireguard-installer-downloaded" "installer remote rerun: first run writes the download marker"
+    # Second run: our own previous download is replaced, the guard fires again.
+    out="$(cd "$cwd" && bash "$lone/install.sh" < /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 1 "installer remote rerun: second run aborts on the guard (exit 1)"
+    assert_contains "$out" "Downloading wireguard-installer from GitHub" "installer remote rerun: second run re-downloads the tree"
+    assert_contains "$out" "Existing WireGuard configuration with peers detected" "installer remote rerun: guard fires again after re-extract"
+    assert_file "$cwd/wireguard-installer/.wireguard-installer-downloaded" "installer remote rerun: marker still there after re-extract"
+    # A directory of the same name WITHOUT the marker is never touched.
+    rm -f "$cwd/wireguard-installer/.wireguard-installer-downloaded"
+    touch "$cwd/wireguard-installer/DO_NOT_DELETE"
+    out="$(cd "$cwd" && bash "$lone/install.sh" < /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 1 "installer remote rerun: foreign directory aborts (exit 1)"
+    assert_contains "$out" "already exists" "installer remote rerun: foreign directory error names the directory"
+    assert_contains "$out" "$cwd/wireguard-installer" "installer remote rerun: foreign directory error shows the path"
+    assert_not_contains "$out" "Downloading wireguard-installer" "installer remote rerun: foreign directory aborts before downloading"
+    assert_file "$cwd/wireguard-installer/DO_NOT_DELETE" "installer remote rerun: foreign directory left untouched"
+    assert_no_file "$cwd/wireguard-installer/.wireguard-installer-downloaded" "installer remote rerun: no marker written into the foreign directory"
+    after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
+    [[ "$before" == "$after" ]] && pass "installer remote rerun: wg0.conf byte-identical" || fail "installer remote rerun: wg0.conf changed"
+    rm -rf "$tmp"
+    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_ARCHIVE_URL
+    export PATH="$ORIGINAL_PATH"
+}
+
+# test_installer_remote_cwd_not_writable: when the directory the
+# one-liner runs in is not writable, install.sh aborts with a clear
+# error before downloading anything. Root can write anywhere, so
+# this only runs as a non-root user (the CI shape).
+test_installer_remote_cwd_not_writable() {
+    if [[ "$EUID" -eq 0 ]]; then
+        printf '[SKIP] installer remote CWD-writable test needs a non-root user\n'
+        return 0
+    fi
+    local tmp out rc tarball lone readonly_dir
+    tmp="$(mktemp -d)"
+    readonly_dir="$tmp/readonly"
+    mkdir -p "$readonly_dir"
+    chmod 555 "$readonly_dir"
+    tarball="$tmp/repo.tar.gz"
+    tar -czf "$tarball" --exclude=.git --exclude=node_modules -C "$ROOT" . \
+        || { fail "installer remote readonly: could not build test tarball"; chmod 755 "$readonly_dir"; rm -rf "$tmp"; return 0; }
+    lone="$tmp/lone"
+    mkdir -p "$lone"
+    cp "$ROOT/install.sh" "$lone/install.sh"
+    export WG_INSTALL_DRY_RUN=1
+    export WG_INSTALL_ARCHIVE_URL="file://$tarball"
+    export PATH="$ROOT/tests/mocks:$ORIGINAL_PATH"
+    out="$(cd "$readonly_dir" && bash "$lone/install.sh" < /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 1 "installer remote readonly: aborts when CWD is not writable (exit 1)"
+    assert_contains "$out" "not writable" "installer remote readonly: error says the directory is not writable"
+    assert_contains "$out" "$readonly_dir" "installer remote readonly: error names the directory"
+    assert_not_contains "$out" "Downloading wireguard-installer" "installer remote readonly: aborts before downloading"
+    assert_no_file "$readonly_dir/wireguard-installer" "installer remote readonly: no tree created"
+    chmod 755 "$readonly_dir"
+    rm -rf "$tmp"
+    unset WG_INSTALL_DRY_RUN WG_INSTALL_ARCHIVE_URL
+    export PATH="$ORIGINAL_PATH"
+}
+
+# --- migrate.sh remote bootstrap + preview flow (Task 5) ---------------------
+
+# migrate_remote_fixture <install_base>: a wg0.conf with two
+# hand-made peers (mock keys, no client dirs — both stay
+# unmanaged unless adopted interactively).
+migrate_remote_fixture() {
+    local install_base="$1"
     cat > "$install_base/wg0.conf" <<'EOF'
 [Interface]
 PrivateKey = MOCKSERVERPRIVATEKEYXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX=
@@ -1389,13 +2006,19 @@ AllowedIPs = 10.66.66.2/32
 PublicKey = MOCKPEERPUBLICKEYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY=
 AllowedIPs = 10.66.66.3/32
 EOF
-    before="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
+}
+
+# migrate_remote_tarball <tmp>: a tarball of the current tree (no
+# .git, no node_modules) plus the lone migrate.sh beside it.
+# Prints "<tarball> <lone>".
+migrate_remote_tarball() {
+    local tmp="$1" tarball lone
     tarball="$tmp/repo.tar.gz"
     tar -czf "$tarball" --exclude=.git --exclude=node_modules -C "$ROOT" . \
-        || { fail "installer remote A: could not build test tarball"; rm -rf "$tmp"; return 0; }
+        || { fail "migrate remote: could not build test tarball"; return 1; }
     lone="$tmp/lone"
     mkdir -p "$lone"
-    cp "$ROOT/install.sh" "$lone/install.sh"
+    cp "$ROOT/scripts/migrate.sh" "$lone/migrate.sh"
     mkdir -p "$tmp/bin"
     cat > "$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -1403,189 +2026,185 @@ if [[ "$*" == *"api.ipify.org"* ]]; then printf '203.0.113.10'; exit 0; fi
 exec /usr/bin/curl "$@"
 EOF
     chmod +x "$tmp/bin/curl"
-    export WG_INSTALL_DRY_RUN=1
-    export WG_INSTALL_IF=wg0 WG_INSTALL_CIDR=10.66.66.0/24
-    export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
-    export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
-    export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
-    export WG_INSTALL_STORAGE=file
-    export WG_SKIP_ROOT_CHECK=1 # mocked run: migrate.sh also needs the skip
-    export WG_INSTALL_ARCHIVE_URL="file://$tarball"
-    export TMPDIR="$tmp/bootstrap-tmp"
-    export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
-    out="$(printf 'A\n\n\n\n\n' | timeout 60 script -qec "bash $lone/install.sh" /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 0 "installer remote A: completes after migrate (exit 0)"
-    assert_contains "$out" "Dry run OK" "installer remote A: dry run succeeded"
-    assert_contains "$out" "Unmanaged peers kept verbatim (2)" "installer remote A: dry run lists the peers"
-    assert_contains "$out" "Migration complete" "installer remote A: real migrate ran"
-    assert_contains "$out" "Installation complete." "installer remote A: installation continued automatically"
-    assert_not_contains "$out" "kept at" "installer remote A: successful run does not keep the tree"
-    after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    [[ "$before" == "$after" ]] && pass "installer remote A: wg0.conf byte-identical after migrate" || fail "installer remote A: wg0.conf changed after migrate"
-    assert_file "$install_base/installer.conf" "installer remote A: migrate wrote installer.conf"
-    assert_file "$install_base/.dry-run/wg" "installer remote A: CLI installed (dry run)"
-    if [[ -z "$(ls -A "$tmp/bootstrap-tmp" 2>/dev/null)" ]]; then
-        pass "installer remote A: downloaded tree cleaned up after success"
-    else
-        fail "installer remote A: downloaded tree cleaned up after success"
-    fi
-    rm -rf "$tmp"
-    unset WG_SKIP_ROOT_CHECK WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE WG_INSTALL_ARCHIVE_URL TMPDIR
-    export PATH="$ORIGINAL_PATH"
+    printf '%s %s\n' "$tarball" "$lone"
 }
 
-# test_installer_remote_migrate_path_a_dry_run_fails: if the dry
-# run in path A fails, everything stops — no real migrate, no
-# installation steps — and the downloaded tree stays kept with
-# its path printed. The tarball carries a stub migrate.sh that
-# fails on --dry-run only.
-test_installer_remote_migrate_path_a_dry_run_fails() {
+# test_migrate_remote_preview_then_migrate: the migrate one-liner
+# (lone migrate.sh, file:// tarball, fresh CWD) downloads the repo
+# to ./wireguard-installer, shows the dry-run preview first, then
+# migrates for real on one confirmation (y). The downloaded tree
+# stays in $CWD/wireguard-installer.
+test_migrate_remote_preview_then_migrate() {
     if ! command -v script >/dev/null 2>&1; then
         printf '[SKIP] `script` not installed (not counted as pass/fail)\n'
         return 0
     fi
-    local tmp install_base out rc before after tarball lone kept
+    local tmp install_base out rc before after tarball lone cwd
     tmp="$(mktemp -d)"
     install_base="$tmp/install"
-    mkdir -p "$install_base"
-    cat > "$install_base/wg0.conf" <<'EOF'
-[Interface]
-PrivateKey = MOCKSERVERPRIVATEKEYXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX=
-Address = 10.66.66.1/24
-ListenPort = 51820
-
-[Peer]
-# Laptop
-PublicKey = MOCKPEERPUBLICKEYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY=
-AllowedIPs = 10.66.66.3/32
-EOF
+    cwd="$tmp/cwd"
+    mkdir -p "$install_base" "$tmp/bootstrap-tmp" "$cwd"
+    migrate_remote_fixture "$install_base"
     before="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    mkdir -p "$tmp/tree"
-    tar --exclude=.git --exclude=node_modules -cf - -C "$ROOT" . | tar -xf - -C "$tmp/tree" \
-        || { fail "installer remote A-fail: could not copy test tree"; rm -rf "$tmp"; return 0; }
-    cat > "$tmp/tree/scripts/migrate.sh" <<'EOF'
-#!/usr/bin/env bash
-if [[ "$*" == *"--dry-run"* ]]; then echo "mock migrate: dry run fails"; exit 1; fi
-echo "mock migrate: should not run"; exit 0
-EOF
-    chmod +x "$tmp/tree/scripts/migrate.sh"
-    tarball="$tmp/repo.tar.gz"
-    tar -czf "$tarball" -C "$tmp/tree" . \
-        || { fail "installer remote A-fail: could not build test tarball"; rm -rf "$tmp"; return 0; }
-    lone="$tmp/lone"
-    mkdir -p "$lone"
-    cp "$ROOT/install.sh" "$lone/install.sh"
-    mkdir -p "$tmp/bin"
-    cat > "$tmp/bin/curl" <<'EOF'
-#!/usr/bin/env bash
-if [[ "$*" == *"api.ipify.org"* ]]; then printf '203.0.113.10'; exit 0; fi
-exec /usr/bin/curl "$@"
-EOF
-    chmod +x "$tmp/bin/curl"
-    export WG_INSTALL_DRY_RUN=1
-    export WG_INSTALL_IF=wg0 WG_INSTALL_CIDR=10.66.66.0/24
-    export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
-    export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
-    export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
-    export WG_INSTALL_STORAGE=file
-    export WG_SKIP_ROOT_CHECK=1 # mocked run: migrate.sh also needs the skip
+    read -r tarball lone < <(migrate_remote_tarball "$tmp") || { rm -rf "$tmp"; return 0; }
+    export WG_SKIP_ROOT_CHECK=1 # mocked run: migrate.sh needs the skip
     export WG_INSTALL_ARCHIVE_URL="file://$tarball"
+    export TMPDIR="$tmp/bootstrap-tmp"
     export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
-    out="$(printf 'A\n' | timeout 60 script -qec "bash $lone/install.sh" /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 1 "installer remote A-fail: stops when the dry run fails (exit 1)"
-    assert_contains "$out" "migrate.sh --dry-run failed" "installer remote A-fail: dry-run failure is shown"
-    assert_not_contains "$out" "Installation complete." "installer remote A-fail: no installation after failed dry run"
-    assert_contains "$out" "The downloaded repository is kept at:" "installer remote A-fail: kept path is printed"
-    kept="$(printf '%s' "$out" | tr -d '\r' | sed -n 's/^The downloaded repository is kept at: //p' | head -n 1)"
-    assert_file "$kept/scripts/migrate.sh" "installer remote A-fail: kept tree still exists"
+    # Two unmanaged peers (no client dirs) -> two adoption prompts
+    # (empty = keep unmanaged), then the one confirmation (y).
+    out="$(printf '\n\ny\n' | timeout 60 script -qec "cd $cwd && bash $lone/migrate.sh --base $install_base" /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "migrate remote: preview + y completes (exit 0)"
+    assert_contains "$out" "Downloading wireguard-installer from GitHub" "migrate remote: bootstrap downloads the tarball"
+    assert_contains "$out" "Migration preview (nothing has been changed yet)" "migrate remote: preview runs first"
+    assert_contains "$out" "Unmanaged peers kept verbatim (2)" "migrate remote: preview lists the peers"
+    assert_contains "$out" "Migration complete" "migrate remote: real migrate ran after confirmation"
+    assert_contains "$out" "curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/install.sh | sudo bash" "migrate remote: next step is the install one-liner"
     after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    [[ "$before" == "$after" ]] && pass "installer remote A-fail: wg0.conf byte-identical" || fail "installer remote A-fail: wg0.conf changed"
-    assert_no_file "$install_base/installer.conf" "installer remote A-fail: no installer.conf written"
-    [[ -n "$kept" ]] && rm -rf "$(dirname "$kept")"
+    [[ "$before" == "$after" ]] && pass "migrate remote: wg0.conf byte-identical after migrate" || fail "migrate remote: wg0.conf changed after migrate"
+    assert_file "$install_base/installer.conf" "migrate remote: migrate wrote installer.conf"
+    assert_file "$cwd/wireguard-installer/scripts/migrate.sh" "migrate remote: downloaded tree kept at \$CWD/wireguard-installer"
+    assert_file "$cwd/wireguard-installer/.wireguard-installer-downloaded" "migrate remote: kept tree carries the download marker"
+    if [[ -z "$(ls -A "$tmp/bootstrap-tmp" 2>/dev/null)" ]]; then
+        pass "migrate remote: tarball temp dir removed after success"
+    else
+        fail "migrate remote: tarball temp dir removed after success"
+    fi
     rm -rf "$tmp"
-    unset WG_SKIP_ROOT_CHECK WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE WG_INSTALL_ARCHIVE_URL
+    unset WG_SKIP_ROOT_CHECK WG_INSTALL_ARCHIVE_URL TMPDIR
     export PATH="$ORIGINAL_PATH"
 }
 
-# test_installer_remote_migrate_path_b: remote bootstrap + existing
-# peers + terminal: choosing B shows the warning and migrates only
-# after a literal YES confirmation, then the installation continues
-# automatically. Without YES, nothing migrates and the tree stays kept.
-test_installer_remote_migrate_path_b() {
+# test_migrate_remote_dry_run_only: --dry-run alone prints the
+# preview and exits 0 — nothing is written, no installer.conf,
+# no backup.
+test_migrate_remote_dry_run_only() {
+    local tmp install_base out rc before after tarball lone cwd
+    tmp="$(mktemp -d)"
+    install_base="$tmp/install"
+    cwd="$tmp/cwd"
+    mkdir -p "$install_base" "$cwd"
+    migrate_remote_fixture "$install_base"
+    before="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
+    read -r tarball lone < <(migrate_remote_tarball "$tmp") || { rm -rf "$tmp"; return 0; }
+    export WG_SKIP_ROOT_CHECK=1
+    export WG_INSTALL_ARCHIVE_URL="file://$tarball"
+    export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
+    out="$(cd "$cwd" && bash "$lone/migrate.sh" --base "$install_base" --dry-run < /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "migrate remote dry-run: exits 0"
+    assert_contains "$out" "Migration dry run (nothing will be written)" "migrate remote dry-run: preview header shown"
+    assert_contains "$out" "Nothing was changed." "migrate remote dry-run: reports nothing changed"
+    assert_contains "$out" "Unmanaged peers kept verbatim (2)" "migrate remote dry-run: preview lists the peers"
+    assert_no_file "$install_base/installer.conf" "migrate remote dry-run: no installer.conf written"
+    after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
+    [[ "$before" == "$after" ]] && pass "migrate remote dry-run: wg0.conf byte-identical" || fail "migrate remote dry-run: wg0.conf changed"
+    if [[ -z "$(ls -A "$install_base/backups" 2>/dev/null)" ]]; then pass "migrate remote dry-run: no backup created"; else fail "migrate remote dry-run: no backup created"; fi
+    assert_file "$cwd/wireguard-installer/scripts/migrate.sh" "migrate remote dry-run: downloaded tree kept"
+    rm -rf "$tmp"
+    unset WG_SKIP_ROOT_CHECK WG_INSTALL_ARCHIVE_URL
+    export PATH="$ORIGINAL_PATH"
+}
+
+# test_migrate_remote_yes_migrates: --yes migrates for real
+# without asking, even without a terminal.
+test_migrate_remote_yes_migrates() {
+    local tmp install_base out rc tarball lone cwd
+    tmp="$(mktemp -d)"
+    install_base="$tmp/install"
+    cwd="$tmp/cwd"
+    mkdir -p "$install_base" "$cwd"
+    migrate_remote_fixture "$install_base"
+    read -r tarball lone < <(migrate_remote_tarball "$tmp") || { rm -rf "$tmp"; return 0; }
+    export WG_SKIP_ROOT_CHECK=1
+    export WG_INSTALL_ARCHIVE_URL="file://$tarball"
+    export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
+    out="$(cd "$cwd" && bash "$lone/migrate.sh" --base "$install_base" --yes < /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "migrate remote --yes: exits 0"
+    assert_contains "$out" "Migration complete" "migrate remote --yes: migrates for real"
+    assert_not_contains "$out" "Migrate for real?" "migrate remote --yes: no confirmation question"
+    assert_file "$install_base/installer.conf" "migrate remote --yes: installer.conf written"
+    rm -rf "$tmp"
+    unset WG_SKIP_ROOT_CHECK WG_INSTALL_ARCHIVE_URL
+    export PATH="$ORIGINAL_PATH"
+}
+
+# test_migrate_remote_no_tty_no_yes_aborts: no terminal and no
+# --yes aborts safely — exit 1, nothing changed.
+test_migrate_remote_no_tty_no_yes_aborts() {
+    local tmp install_base out rc before after tarball lone cwd
+    tmp="$(mktemp -d)"
+    install_base="$tmp/install"
+    cwd="$tmp/cwd"
+    mkdir -p "$install_base" "$cwd"
+    migrate_remote_fixture "$install_base"
+    before="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
+    read -r tarball lone < <(migrate_remote_tarball "$tmp") || { rm -rf "$tmp"; return 0; }
+    export WG_SKIP_ROOT_CHECK=1
+    export WG_INSTALL_ARCHIVE_URL="file://$tarball"
+    export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
+    out="$(cd "$cwd" && bash "$lone/migrate.sh" --base "$install_base" < /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 1 "migrate remote no-tty: aborts without --yes (exit 1)"
+    assert_contains "$out" "needs confirmation" "migrate remote no-tty: abort names the missing confirmation"
+    assert_contains "$out" "--yes" "migrate remote no-tty: abort points at --yes"
+    assert_no_file "$install_base/installer.conf" "migrate remote no-tty: no installer.conf written"
+    after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
+    [[ "$before" == "$after" ]] && pass "migrate remote no-tty: wg0.conf byte-identical" || fail "migrate remote no-tty: wg0.conf changed"
+    rm -rf "$tmp"
+    unset WG_SKIP_ROOT_CHECK WG_INSTALL_ARCHIVE_URL
+    export PATH="$ORIGINAL_PATH"
+}
+
+# test_migrate_interactive_preview_default_no: local run under a
+# pty on the real v1 fixture (both peers auto-adopted, so no
+# adoption prompts): Enter at the one confirmation (default NO)
+# cancels and changes nothing; answering y migrates for real.
+test_migrate_interactive_preview_default_no() {
     if ! command -v script >/dev/null 2>&1; then
         printf '[SKIP] `script` not installed (not counted as pass/fail)\n'
         return 0
     fi
-    local tmp install_base out rc before after tarball lone kept
-    tmp="$(mktemp -d)"
-    install_base="$tmp/install"
-    mkdir -p "$install_base" "$tmp/bootstrap-tmp"
-    cat > "$install_base/wg0.conf" <<'EOF'
-[Interface]
-PrivateKey = MOCKSERVERPRIVATEKEYXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX=
-Address = 10.66.66.1/24
-ListenPort = 51820
-
-[Peer]
-# Laptop
-PublicKey = MOCKPEERPUBLICKEYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY=
-AllowedIPs = 10.66.66.3/32
-EOF
-    before="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    tarball="$tmp/repo.tar.gz"
-    tar -czf "$tarball" --exclude=.git --exclude=node_modules -C "$ROOT" . \
-        || { fail "installer remote B: could not build test tarball"; rm -rf "$tmp"; return 0; }
-    lone="$tmp/lone"
-    mkdir -p "$lone"
-    cp "$ROOT/install.sh" "$lone/install.sh"
-    mkdir -p "$tmp/bin"
-    cat > "$tmp/bin/curl" <<'EOF'
-#!/usr/bin/env bash
-if [[ "$*" == *"api.ipify.org"* ]]; then printf '203.0.113.10'; exit 0; fi
-exec /usr/bin/curl "$@"
-EOF
-    chmod +x "$tmp/bin/curl"
-    export WG_INSTALL_DRY_RUN=1
-    export WG_INSTALL_IF=wg0 WG_INSTALL_CIDR=10.66.66.0/24
-    export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
-    export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
-    export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
-    export WG_INSTALL_STORAGE=file
-    export WG_SKIP_ROOT_CHECK=1 # mocked run: migrate.sh also needs the skip
-    export WG_INSTALL_ARCHIVE_URL="file://$tarball"
-    export TMPDIR="$tmp/bootstrap-tmp"
-    export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
-    # B without confirmation: nothing migrates, tree stays kept.
-    out="$(printf 'B\nfoo\n' | timeout 60 script -qec "bash $lone/install.sh" /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 1 "installer remote B: no confirmation means abort (exit 1)"
-    assert_contains "$out" "WARNING: Direct migration" "installer remote B: warning is shown"
-    assert_contains "$out" "Aborting (no confirmation given)" "installer remote B: abort without YES"
-    assert_not_contains "$out" "Installation complete." "installer remote B: no installation without confirmation"
-    assert_contains "$out" "The downloaded repository is kept at:" "installer remote B: kept path is printed"
-    kept="$(printf '%s' "$out" | tr -d '\r' | sed -n 's/^The downloaded repository is kept at: //p' | head -n 1)"
-    assert_file "$kept/scripts/migrate.sh" "installer remote B: kept tree still exists"
-    after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    [[ "$before" == "$after" ]] && pass "installer remote B: wg0.conf byte-identical without confirmation" || fail "installer remote B: wg0.conf changed without confirmation"
-    assert_no_file "$install_base/installer.conf" "installer remote B: no installer.conf without confirmation"
-    [[ -n "$kept" ]] && rm -rf "$(dirname "$kept")"
-    # B with YES: migrate runs, then the installation continues.
-    out="$(printf 'B\nYES\n\n\n' | timeout 60 script -qec "bash $lone/install.sh" /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 0 "installer remote B: YES confirms and completes (exit 0)"
-    assert_contains "$out" "Migration complete" "installer remote B: real migrate ran"
-    assert_contains "$out" "Installation complete." "installer remote B: installation continued automatically"
-    after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    [[ "$before" == "$after" ]] && pass "installer remote B: wg0.conf byte-identical after migrate" || fail "installer remote B: wg0.conf changed after migrate"
-    assert_file "$install_base/installer.conf" "installer remote B: migrate wrote installer.conf"
-    assert_file "$install_base/.dry-run/wg" "installer remote B: CLI installed (dry run)"
-    if [[ -z "$(ls -A "$tmp/bootstrap-tmp" 2>/dev/null)" ]]; then
-        pass "installer remote B: downloaded tree cleaned up after success"
-    else
-        fail "installer remote B: downloaded tree cleaned up after success"
-    fi
-    rm -rf "$tmp"
-    unset WG_SKIP_ROOT_CHECK WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE WG_INSTALL_ARCHIVE_URL TMPDIR
-    export PATH="$ORIGINAL_PATH"
+    setup_v1_env
+    local before out rc
+    before="$(cat "$BASE/wg0.conf")"
+    out="$(printf '\n' | timeout 60 script -qec "bash $ROOT/scripts/migrate.sh --base $BASE" /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "migrate interactive: empty answer exits 0 (cancel, not error)"
+    assert_contains "$out" "Migration preview (nothing has been changed yet)" "migrate interactive: preview runs first"
+    assert_contains "$out" "Migration cancelled; nothing was changed." "migrate interactive: default NO cancels"
+    assert_no_file "$BASE/installer.conf" "migrate interactive: cancelled run writes no installer.conf"
+    if [[ "$(cat "$BASE/wg0.conf")" == "$before" ]]; then pass "migrate interactive: cancelled run leaves wg0.conf unchanged"; else fail "migrate interactive: cancelled run leaves wg0.conf unchanged"; fi
+    out="$(printf 'y\n' | timeout 60 script -qec "bash $ROOT/scripts/migrate.sh --base $BASE" /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "migrate interactive: y migrates (exit 0)"
+    assert_contains "$out" "Migration complete" "migrate interactive: y runs the real migrate"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: android-s22" "migrate interactive: y adopts android-s22"
+    teardown_env
 }
+
+# test_installer_adopted_install: the adopted-install path end to
+# end — migrate first (standalone), then install.sh on the adopted
+# base: no peer guard, no fresh wg0.conf rewrite, the CLI installs
+# on top and the markers survive.
+test_installer_adopted_install() {
+    setup_v1_env
+    local out rc
+    out="$(migrate_cmd 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "adopted install: migrate exits 0"
+    assert_file "$BASE/installer.conf" "adopted install: migrate wrote installer.conf"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: android-s22" "adopted install: migrate adopted android-s22"
+    export WG_INSTALL_DRY_RUN=1
+    export WG_INSTALL_BASE="$BASE"
+    out="$(bash "$ROOT/install.sh" < /dev/null 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "adopted install: install.sh completes on the adopted base (exit 0)"
+    assert_contains "$out" "Installation complete." "adopted install: installation completes"
+    assert_not_contains "$out" "Existing WireGuard configuration with peers detected" "adopted install: peer guard does not fire"
+    assert_not_contains "$out" "already installed" "adopted install: no reinstall refusal (no CLI installed yet)"
+    assert_file "$BASE/.dry-run/wg" "adopted install: CLI installed (dry run)"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: android-s22" "adopted install: wg0.conf markers survive the install"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: laptop" "adopted install: laptop marker survives the install"
+    assert_contains "$(cat "$BASE/installer.conf")" "GUI_ENABLED=no" "adopted install: GUI choice recorded"
+    unset WG_INSTALL_DRY_RUN WG_INSTALL_BASE
+    teardown_env
+}
+
 
 # test_installer_local_no_download: run from a local clone, the
 # installer must not attempt any download — a curl stub that fails
@@ -1610,14 +2229,13 @@ EOF
     export WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820
     export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
-    export WG_INSTALL_STORAGE=file
     export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
     out="$(bash "$ROOT/install.sh" < /dev/null 2>&1)"; rc=$?
     assert_exit "$rc" 0 "installer local: completes without download (exit 0)"
     assert_contains "$out" "Installation complete." "installer local: dry run completes"
     assert_no_file "$tmp/curl-called" "installer local: no download attempted"
     rm -rf "$tmp"
-    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE CURL_MARKER
+    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE CURL_MARKER
     export PATH="$ORIGINAL_PATH"
 }
 
@@ -1654,7 +2272,7 @@ test_i18n() {
 test_cli_user_set_role() {
     if ! command -v node >/dev/null 2>&1; then fail "cli user set-role: node is not installed"; return 0; fi
     if ! command -v sqlite3 >/dev/null 2>&1; then fail "cli user set-role: sqlite3 is not installed"; return 0; fi
-    setup_env sqlite
+    setup_env
     printf 'GUI_ENABLED=yes\n' >> "$BASE/installer.conf"
     local out
     node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
@@ -1699,7 +2317,7 @@ test_cli_user_set_role() {
 }
 
 # test_gui_api: start the real agent AND the real Express backend
-# (mocked wg/systemctl/journalctl, temp BASE, sqlite mode) and
+# (mocked wg/systemctl/journalctl, temp BASE) and
 # exercise the GUI API end to end: login, session cookie,
 # must-change-password gate, permission matrix per route (new
 # roles: user/manager/developer/superadmin), reset token single
@@ -1712,7 +2330,7 @@ test_gui_api() {
         (cd "$ROOT/web/server" && npm ci --no-audit --no-fund >/dev/null 2>&1) \
             || { fail "gui api: npm ci for the backend failed"; return 0; }
     fi
-    setup_env sqlite
+    setup_env
     printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\nGUI_BIND=127.0.0.1\nGUI_PORT=51898\n' >> "$BASE/installer.conf"
     export WG_AGENT_PORT=51899 WG_GUI_PORT=51898 WG_GUI_BIND=127.0.0.1
     export WG_SYSCTL_D_FILE="$TMP/sysctl-d.conf"
@@ -2008,8 +2626,6 @@ test_gui_api() {
     assert_exit "$status" 400 "gui: AGENT_BIND is not editable (400)"
     out="$(gui POST /api/settings "$super_cookie" '{"settings":{"BASE":"/tmp/evil"}}')"; gui_split "$out"
     assert_exit "$status" 400 "gui: BASE is not editable (400)"
-    out="$(gui POST /api/settings "$super_cookie" '{"settings":{"STORAGE_MODE":"sqlite"}}')"; gui_split "$out"
-    assert_exit "$status" 400 "gui: STORAGE_MODE is not editable (400)"
     out="$(gui POST /api/settings "$super_cookie" '{"settings":{"NOPE":"x"}}')"; gui_split "$out"
     assert_exit "$status" 400 "gui: unknown setting rejected (400)"
     out="$(gui POST /api/settings "$super_cookie" '{"settings":{"APP_TITLE":"../../etc/passwd"}}')"; gui_split "$out"
@@ -2109,7 +2725,7 @@ test_gui_api() {
 test_first_login_skip() {
     if ! command -v node >/dev/null 2>&1; then fail "first-login skip: node is not installed"; return 0; fi
     if ! command -v sqlite3 >/dev/null 2>&1; then fail "first-login skip: sqlite3 is not installed"; return 0; fi
-    setup_env sqlite
+    setup_env
     printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
     local port=51899
     local token out status body super_id super_idt
@@ -2197,7 +2813,7 @@ test_first_login_skip() {
 test_email_required() {
     if ! command -v node >/dev/null 2>&1; then fail "email required: node is not installed"; return 0; fi
     if ! command -v sqlite3 >/dev/null 2>&1; then fail "email required: sqlite3 is not installed"; return 0; fi
-    setup_env sqlite
+    setup_env
     printf 'GUI_ENABLED=yes\n' >> "$BASE/installer.conf"
     local out rc
     node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
@@ -2237,7 +2853,7 @@ test_email_required() {
 test_smtp() {
     if ! command -v node >/dev/null 2>&1; then fail "smtp: node is not installed"; return 0; fi
     if ! command -v sqlite3 >/dev/null 2>&1; then fail "smtp: sqlite3 is not installed"; return 0; fi
-    setup_env sqlite
+    setup_env
     printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
     local port=51899
     local token out status body super_id super_idt smtp_pid="" smtp_port="" agent_pid=""
@@ -2392,18 +3008,22 @@ main() {
     test_file_revoke
     test_file_sync_and_doctor
     test_file_backup
-    test_sqlite_add_list_revoke
-    test_sqlite_migration
     test_installer_dry_run_file
     test_installer_nonroot_skip
-    test_installer_sqlite_fallback_missing_binary
+    test_cli_installed_lib_dir
+    test_web_install_backend_deps
     test_installer_dry_run_gui
     test_installer_existing_peers_abort
     test_installer_empty_and_interface_only_proceed
     test_installer_remote_bootstrap_guard
-    test_installer_remote_migrate_path_a
-    test_installer_remote_migrate_path_a_dry_run_fails
-    test_installer_remote_migrate_path_b
+    test_installer_remote_rerun_existing_dir
+    test_installer_remote_cwd_not_writable
+    test_migrate_remote_preview_then_migrate
+    test_migrate_remote_dry_run_only
+    test_migrate_remote_yes_migrates
+    test_migrate_remote_no_tty_no_yes_aborts
+    test_migrate_interactive_preview_default_no
+    test_installer_adopted_install
     test_installer_local_no_download
     test_gui_toggle
     test_agent_api
@@ -2418,12 +3038,20 @@ main() {
     test_migrate_dry_run
     test_migrate_file
     test_migrate_other_extra_ip_preserved
-    test_migrate_sqlite
-    test_migrate_sqlite_fallback
     test_migrate_mismatch
     test_migrate_broken_config
     test_migrate_adopt
-    test_sqlite_old_schema_nullable
+    test_migrate_adopts_dir_peers
+    test_migrate_force_readopts
+    test_update_refuses_without_install
+    test_update_noop_when_current
+    test_update_downgrade_refused_and_allowed
+    test_update_upgrades_and_preserves
+    test_update_frontend_dist_kept_without_source_dist
+    test_update_restarts_services_when_gui_on
+    test_update_health_failure_reported
+    test_update_backend_npm_ci
+    test_installer_refuses_reinstall
     test_cli_surface
     printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
     if [[ "$FAIL" -gt 0 ]]; then

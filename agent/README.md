@@ -22,7 +22,7 @@ node server.js   # binds 127.0.0.1:51822 by default, reads installer.conf
 | `lib/auth.js` | Agent token (SHA-256 hash, timing-safe compare) |
 | `lib/identity.js` | HMAC-signed user identity (sign/verify, secret loading) |
 | `lib/validate.js` | Input validation at the trust boundary |
-| `lib/audit.js` | Audit to stderr + SQLite audit_log |
+| `lib/audit.js` | Audit to stderr + `audit_log` table in `audit.db` |
 | `lib/exec.js` | Process spawning without a shell (CLI, wg dump, journalctl) |
 | `lib/permissions.js` | Role/permission matrix (seed) |
 | `lib/users.js` | Users, password resets (users.db), no session store |

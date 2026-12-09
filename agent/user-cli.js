@@ -153,7 +153,8 @@ async function main() {
         console.log(`Initial superadmin account created (username: superadmin, e-mail: ${result.email}).`);
         console.log('Initial superadmin login: superadmin / superadmin (e-mail: superadmin@local) — change on first login.');
         console.log('WARNING: The default password is "superadmin". It MUST be changed on first login;');
-        console.log('the agent refuses every action except a password change until it has been changed.');
+        console.log('it can be skipped once, only with explicit confirmation (audit-logged),');
+        console.log('and then the default password stays active at your own risk.');
       } else {
         console.log('Users already exist; no superadmin created.');
       }

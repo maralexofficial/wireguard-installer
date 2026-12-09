@@ -136,7 +136,6 @@ export function ServerPage() {
                 <DetailRow label={t("endpoint")}>{show.endpoint || "—"}</DetailRow>
                 <DetailRow label={t("clientDns")}>{show.client_dns}</DetailRow>
                 <DetailRow label={t("ipForwarding")}>{show.ip_forwarding}</DetailRow>
-                <DetailRow label={t("storageMode")}>{show.storage_mode}</DetailRow>
                 <DetailRow label={t("managedClients")}>{show.managed_clients}</DetailRow>
                 <DetailRow label={t("basePath")}>{show.base_path}</DetailRow>
               </dl>

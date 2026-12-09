@@ -8,7 +8,7 @@ const path = require('path');
 
 const KNOWN_KEYS = new Set([
   'WG_IF', 'BASE', 'NETWORK_CIDR', 'SERVER_IP', 'LISTEN_PORT',
-  'ENDPOINT', 'CLIENT_DNS', 'IP_FORWARDING', 'STORAGE_MODE',
+  'ENDPOINT', 'CLIENT_DNS', 'IP_FORWARDING',
   'GUI_ENABLED', 'AGENT_BIND', 'AGENT_PORT',
   'APP_TITLE', 'APP_URL', 'TRUST_PROXY',
   'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_FROM', 'SMTP_SECURE',
@@ -23,7 +23,6 @@ const DEFAULTS = {
   ENDPOINT: '',
   CLIENT_DNS: '1.1.1.1',
   IP_FORWARDING: 'yes',
-  STORAGE_MODE: 'file',
   GUI_ENABLED: 'no',
   AGENT_BIND: '127.0.0.1',
   AGENT_PORT: '51822',
@@ -94,7 +93,10 @@ function loadConfig() {
     CLIENTS_DIR: path.join(cfg.BASE, 'clients'),
     EXPORTS_DIR: path.join(cfg.BASE, 'exports'),
     BACKUPS_DIR: path.join(cfg.BASE, 'backups'),
-    DB_PATH: path.join(cfg.BASE, 'clients.db'),
+    // The audit log lives in its own database, independent of
+    // client storage (files): <base>/audit.db. It is NOT users.db
+    // (GUI logins) and never held client data.
+    AUDIT_DB_PATH: path.join(cfg.BASE, 'audit.db'),
     TOKEN_FILE: process.env.WG_AGENT_TOKEN_FILE || path.join(cfg.BASE, 'agent-token.hash'),
     IDENTITY_SECRET_FILE: process.env.WG_AGENT_IDENTITY_SECRET_FILE || path.join(cfg.BASE, 'agent-identity-secret'),
     SMTP_PASSWORD_FILE: process.env.WG_SMTP_PASSWORD_FILE || path.join(cfg.BASE, 'smtp-password'),
@@ -113,7 +115,7 @@ function readVersion() {
       if (v) return v;
     } catch (e) { /* try the next candidate */ }
   }
-  return '0.1.0';
+  return '0.2.0';
 }
 
 module.exports = { loadConfig, DEFAULTS };

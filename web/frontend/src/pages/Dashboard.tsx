@@ -69,7 +69,7 @@ export function DashboardPage() {
           <AlertDescription>{doctor.issues.join(" ") || t("doctorIssues")}</AlertDescription>
         </Alert>
       )}
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
         <StatCard title={t("clients")} value={clients_total} description={t("clientsConnected", { count: clients_connected })} />
         <StatCard
           title={t("serverState")}
@@ -77,7 +77,6 @@ export function DashboardPage() {
           description={server.state === "up" ? t("serverUp") : t("serverDown")}
         />
         <StatCard title={t("network")} value={server.network} description={t("serverIp", { ip: server.server_ip })} />
-        <StatCard title={t("storage")} value={server.storage_mode} description={t("listenPort", { port: server.listen_port })} />
       </div>
 
       <Card className="mt-4 sm:mt-6">

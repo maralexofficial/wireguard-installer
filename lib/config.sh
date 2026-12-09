@@ -13,7 +13,6 @@
 # ENDPOINT       public endpoint for clients, e.g. example.com:51820
 # CLIENT_DNS     DNS server handed to clients, e.g. 1.1.1.1
 # IP_FORWARDING  yes/no
-# STORAGE_MODE   file or sqlite
 # GUI_ENABLED    yes/no - whether the web GUI (Phase 3) is used.
 #                The privileged agent is ALWAYS installed by
 #                install.sh; it only RUNS when GUI_ENABLED=yes.
@@ -36,7 +35,7 @@
 
 # load_config: set defaults, then override from $WG_INSTALLER_CONF
 # (or $BASE/installer.conf), then from explicit environment overrides
-# used by tests (WG_BASE, WG_IF_OVERRIDE, WG_STORAGE_MODE).
+# used by tests (WG_BASE, WG_IF_OVERRIDE).
 load_config() {
     WG_IF="${WG_IF_OVERRIDE:-wg0}"
     BASE="${WG_BASE:-/etc/wireguard}"
@@ -46,7 +45,6 @@ load_config() {
     ENDPOINT=""
     CLIENT_DNS="1.1.1.1"
     IP_FORWARDING="yes"
-    STORAGE_MODE="${WG_STORAGE_MODE:-file}"
     GUI_ENABLED="no"
     AGENT_BIND="127.0.0.1"
     AGENT_PORT="51822"
@@ -103,7 +101,6 @@ _parse_config_file() {
             ENDPOINT) ENDPOINT="$value" ;;
             CLIENT_DNS) CLIENT_DNS="$value" ;;
             IP_FORWARDING) IP_FORWARDING="$value" ;;
-            STORAGE_MODE) STORAGE_MODE="$value" ;;
             GUI_ENABLED) GUI_ENABLED="$value" ;;
             AGENT_BIND) AGENT_BIND="$value" ;;
             AGENT_PORT) AGENT_PORT="$value" ;;
@@ -131,7 +128,6 @@ derive_paths() {
     CLIENTS_DIR="$BASE/clients"
     EXPORTS_DIR="$BASE/exports"
     BACKUPS_DIR="$BASE/backups"
-    DB_PATH="$BASE/clients.db"
     AGENT_TOKEN_FILE="$BASE/agent-token.hash"
     AGENT_IDENTITY_SECRET_FILE="$BASE/agent-identity-secret"
     AGENT_INSTALL_DIR="${WG_AGENT_INSTALL_DIR:-/usr/local/lib/wireguard-installer/agent}"
@@ -158,7 +154,6 @@ save_config() {
         printf 'ENDPOINT=%s\n' "${ENDPOINT:-}"
         printf 'CLIENT_DNS=%s\n' "${CLIENT_DNS:-1.1.1.1}"
         printf 'IP_FORWARDING=%s\n' "${IP_FORWARDING:-yes}"
-        printf 'STORAGE_MODE=%s\n' "${STORAGE_MODE:-file}"
         printf 'GUI_ENABLED=%s\n' "${GUI_ENABLED:-no}"
         printf 'AGENT_BIND=%s\n' "${AGENT_BIND:-127.0.0.1}"
         printf 'AGENT_PORT=%s\n' "${AGENT_PORT:-51822}"

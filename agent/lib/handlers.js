@@ -164,7 +164,6 @@ async function dashboardSummary(ctx) {
       endpoint: server.endpoint,
       network: server.network,
       server_ip: server.server_ip,
-      storage_mode: server.storage_mode,
       listen_port: server.listen_port,
     },
     clients_total: clients.length,

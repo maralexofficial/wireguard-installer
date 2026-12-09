@@ -78,6 +78,24 @@ _new_token() {
     openssl rand -hex 32
 }
 
+# _grant_gui_read <file>: grant the backend user (group
+# wireguard-gui, ${WEB_USER}) read access to a file the Express
+# backend needs (agent token, identity secret). Runs at creation
+# time so the grant can never go stale: the installer creates the
+# token AFTER the install-time grant ran (web_install), and a
+# manual token-create/rotate would otherwise leave the backend
+# locked out until the next `wg gui on`. Skipped silently when
+# the group does not exist (CLI-only install, no GUI user yet).
+# The token hash stays 600 root-only — only the agent reads it.
+_grant_gui_read() {
+    local f="$1" gui_group="${WEB_USER:-wireguard-gui}"
+    if ! getent group "$gui_group" >/dev/null 2>&1; then
+        return 0
+    fi
+    chgrp "$gui_group" "$f" 2>/dev/null || true
+    chmod 640 "$f" 2>/dev/null || true
+}
+
 # _ensure_identity_secret: create the shared HMAC secret used to
 # sign user identity tokens (Dual-Check), <base>/agent-identity-secret,
 # mode 600, if it does not exist yet. The secret is never printed
@@ -87,10 +105,12 @@ _new_token() {
 _ensure_identity_secret() {
     if [[ -f "$AGENT_IDENTITY_SECRET_FILE" ]]; then
         chmod 600 "$AGENT_IDENTITY_SECRET_FILE" 2>/dev/null || true
+        _grant_gui_read "$AGENT_IDENTITY_SECRET_FILE"
         return 0
     fi
     openssl rand -hex 32 > "$AGENT_IDENTITY_SECRET_FILE"
     chmod 600 "$AGENT_IDENTITY_SECRET_FILE"
+    _grant_gui_read "$AGENT_IDENTITY_SECRET_FILE"
 }
 
 # agent_identity_secret_rotate: replace the shared HMAC secret.
@@ -100,6 +120,7 @@ _ensure_identity_secret() {
 agent_identity_secret_rotate() {
     openssl rand -hex 32 > "$AGENT_IDENTITY_SECRET_FILE"
     chmod 600 "$AGENT_IDENTITY_SECRET_FILE"
+    _grant_gui_read "$AGENT_IDENTITY_SECRET_FILE"
     _audit_token_action "identity-secret-rotate"
     log_info "Identity secret rotated. Express must re-read it; all outstanding identity tokens are invalid."
 }
@@ -120,6 +141,22 @@ _store_token() {
     plain="${AGENT_TOKEN_FILE%.hash}"
     printf '%s\n' "$token" > "$plain"
     chmod 600 "$plain"
+    _grant_gui_read "$plain"
+}
+
+# cli_audit <action> <client> <detail>: append one row to the audit log
+# (<base>/audit.db, audit_log table) via the sqlite3 CLI. Best effort:
+# a missing sqlite3 binary or a failed insert never blocks the action.
+# The token itself is never written; only the action and the hash
+# fingerprint. The audit log is independent of client storage (files).
+cli_audit() {
+    local action="$1" client="${2:-}" detail="${3:-}" now
+    command -v sqlite3 >/dev/null 2>&1 || return 0
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    sqlite3 "$BASE/audit.db" \
+        "CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, client TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+         INSERT INTO audit_log (action, client, detail, created_at) VALUES ('$(sql_escape "$action")', '$(sql_escape "$client")', '$(sql_escape "$detail")', '$now');" >/dev/null 2>&1 || true
+    chmod 600 "$BASE/audit.db" 2>/dev/null || true
 }
 
 # _audit_token_action <action>: audit a token change. The token
@@ -129,10 +166,7 @@ _audit_token_action() {
     if [[ -f "$AGENT_TOKEN_FILE" ]]; then
         fingerprint="$(head -c 8 "$AGENT_TOKEN_FILE" 2>/dev/null || true)"
     fi
-    if [[ "$STORAGE_MODE" == "sqlite" ]] && sqlite_available \
-        && [[ -f "$DB_PATH" ]]; then
-        sqlite_audit "$action" "" "actor=$fingerprint" 2>/dev/null || true
-    fi
+    cli_audit "$action" "" "actor=$fingerprint" 2>/dev/null || true
     printf 'agent: %s (actor=%s)\n' "$action" "$fingerprint" >&2
 }
 

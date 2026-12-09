@@ -111,18 +111,16 @@ list_clients_json() {
         printf '{"name":"%s","tunnel_ip":"%s","public_key":"%s","type":"managed"}' \
             "$(json_escape "$name")" "$(json_escape "$ip")" "$(json_escape "$public")"
     done < <(storage_peer_list)
-    # Unmanaged peers (file mode only) are listed as manual, so the
+    # Unmanaged peers are listed as manual, so the
     # agent sees the full peer set, not just the managed clients.
-    if [[ "$STORAGE_MODE" != "sqlite" ]]; then
-        while IFS='|' read -r ip_pub; do
-            [[ -z "$ip_pub" ]] && continue
-            ip="${ip_pub%%|*}"
-            public="${ip_pub#*|}"
-            [[ "$first" -eq 1 ]] && first=0 || printf ','
-            printf '{"name":"Unmanaged peer","tunnel_ip":"%s","public_key":"%s","type":"manual"}' \
-                "$(json_escape "$ip")" "$(json_escape "$public")"
-        done < <(file_unmanaged_peer_list)
-    fi
+    while IFS='|' read -r ip_pub; do
+        [[ -z "$ip_pub" ]] && continue
+        ip="${ip_pub%%|*}"
+        public="${ip_pub#*|}"
+        [[ "$first" -eq 1 ]] && first=0 || printf ','
+        printf '{"name":"Unmanaged peer","tunnel_ip":"%s","public_key":"%s","type":"manual"}' \
+            "$(json_escape "$ip")" "$(json_escape "$public")"
+    done < <(file_unmanaged_peer_list)
     printf ']\n'
 }
 

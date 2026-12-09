@@ -4,7 +4,150 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-09
+
+### Removed — SQLite client storage
+
+- File storage is now the ONLY WireGuard client storage:
+  `wg0.conf` + `<base>/clients/` are the truth. SQLite is NEVER
+  used for WireGuard clients anymore: `clients.db`,
+  `wg migrate-to-sqlite`, `wg migrate-to-file`,
+  `lib/storage_sqlite.sh` and `STORAGE_MODE=sqlite` are gone, and
+  `docs/STORAGE.md` is deleted. SQLite remains ONLY where the GUI
+  needs it: `users.db` (GUI logins/roles/permissions) and
+  `audit.db` (audit log, `audit_log` table), both mode 600, both
+  via the `sqlite3` CLI, always separate. The GUI works with file
+  storage. Old `installer.conf` files may still contain a
+  `STORAGE_MODE=file` line; the parser ignores unknown keys.
+
+### Added — automatic peer adoption in scripts/migrate.sh
+
+- A peer whose public key matches an existing client directory is
+  now adopted AUTOMATICALLY as a managed client named after the
+  client directory (e.g. `android-s22`, `laptop`), in interactive
+  AND non-interactive runs. Adoption rewrites ONLY the comment
+  line above the peer block in `wg0.conf` from `# <whatever>` to
+  `# Client: <name>` (comment-only, tunnels unaffected, full
+  backup exists before any write); the original comment is
+  preserved as an extra line directly below the marker (a later
+  `wg sync` rebuilds peer blocks and drops that preserved line).
+  The client directory is kept as-is (keys, `.conf`, extra
+  `AllowedIPs` preserved); an export profile is generated only if
+  missing. Peers WITHOUT a matching client directory stay
+  unmanaged and verbatim unless adopted via `--adopt` or
+  interactively. `scripts/migrate.sh --force` on an
+  already-migrated install re-adopts peers that are still
+  unmanaged — no re-install needed. After adoption `wg list`
+  shows them as managed clients.
+
+### Added — update.sh: the only way to update an installed host
+
+- New `update.sh` (repo root) with the one-liner
+  `curl -fsSL
+  https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/update.sh
+  | sudo bash`. It refuses when no installation exists (needs
+  `<base>/installer.conf` AND `/usr/local/bin/wg`) and points at
+  `install.sh`. Version check installed `VERSION` vs new `VERSION`
+  (`sort -V`): equal means "already up to date", exit 0, nothing
+  changed, no backup; a downgrade is refused unless
+  `--allow-downgrade`. Flags: `--ref`, `--allow-downgrade`,
+  `--yes`, `--help`; ref override via `WG_UPDATE_REF` (default
+  `main`). It shows the plan first (old → new version, what is
+  replaced, what is preserved, which services restart) and asks
+  once (Enter = proceed, `--yes` skips). Backup first to
+  `<base>/backups/update-<timestamp>/` (`installer.conf`,
+  `wg0.conf`, `clients/`, previous installed tree). Preserved:
+  `installer.conf`, `users.db`, agent token (+ hash),
+  agent-identity-secret, express-session-secret, smtp-password,
+  all client data. Only code is replaced (`/usr/local/bin/wg`,
+  `lib/`, `agent/`, `web/`, `VERSION`, `update.sh` itself,
+  systemd units when changed). `wireguard-agent` and
+  `wireguard-gui` restart ONLY if enabled/running (GUI on);
+  `wg-quick@<interface>` and `wg0.conf` are never touched —
+  tunnels stay up. Verification afterwards with a real check
+  (`wg status` must succeed; with the GUI on, the agent health
+  endpoint `localhost:51822/health` must answer ok). On failure
+  the backup path is reported; NO automatic rollback — the user
+  decides. Full procedure: `docs/UPDATE.md`.
+
+### Changed — install.sh and migrate.sh are separate one-liners, one job each
+
+- `install.sh` is first-time install ONLY: it never migrates and
+  never overwrites a `wg0.conf` with peers. The peer guard is a
+  hard abort (exit 1) in both guard positions, printing the error
+  and pointing at the migrate one-liner (remote mode) or
+  `scripts/migrate.sh` (local clone). The old A/B flow (dry run
+  first, then automatic real migration + installation) is gone:
+  no question, no automatic migration inside `install.sh`.
+- `scripts/migrate.sh` has its own one-liner
+  (`curl -fsSL
+  https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/scripts/migrate.sh
+  | sudo bash`, same remote bootstrap as `install.sh`). When run
+  interactively with no `--dry-run`/`--yes` flags, the dry-run
+  preview runs FIRST, then ONE question asks whether to migrate
+  for real (default NO). `--dry-run` alone previews only, exit 0;
+  `--yes` migrates without asking; without a terminal and without
+  `--yes` it aborts safely. On success it prints the next step:
+  install CLI/agent/GUI with the install one-liner.
+- After a standalone migrate, `installer.conf` exists, and a
+  subsequent `install.sh` run detects the adopted install
+  (installer.conf present, no installed CLI yet) and skips the
+  peer guard + fresh `wg0.conf` rewrite, installing CLI/agent/GUI
+  on top. An installation that already has the CLI installed is
+  refused — updates go through `update.sh`.
+- Three one-liners, one job each: install / migrate / update.
+  See the README (Installation, Updating, Migration sections),
+  `docs/UPDATE.md` and the rewritten `docs/LIVE-TEST.md`
+  (migrate one-liner → install one-liner).
+
+### Changed — remote bootstrap extracts to ./wireguard-installer
+
+- The remote one-liner no longer extracts the repo tarball to a
+  temp directory under `/tmp`: the extracted tree now lands in
+  `./wireguard-installer` in the directory where the one-liner
+  runs, and it is always kept there — on success and on every
+  abort path — so the user always has a copy of the repo,
+  including `scripts/migrate.sh`. Only the tarball itself still
+  goes to a temp directory (removed by the EXIT trap). The
+  `KEEP_TEMP_DIR` mechanism and the "cleaned up after success"
+  behaviour are gone. A re-run replaces a previous download,
+  recognised by the `.wireguard-installer-downloaded` marker file
+  written at extract time; a directory of that name without the
+  marker is never touched (clear error, abort before
+  downloading), and a non-writable working directory aborts with
+  a clear error before downloading.
+- The guard message no longer prints manual `migrate.sh` paths
+  before the interactive A/B question: `abort_on_existing_peers`
+  prints only the error itself, and the manual hint moved into
+  the abort paths that do not ask (local mode, remote non-TTY, N
+  choice, read failure).
+- The A/B question now says unmistakably what happens: A is a
+  preview only (dry run, changes nothing), and if the preview
+  succeeds the REAL migration and the REAL installation run
+  automatically afterwards; B is the real migration plus the
+  real installation directly.
+
+### Fixed — docs: SQLite is not the basis for the web GUI
+
+- README.md and docs/ARCHITECTURE.md still claimed SQLite storage
+  was "the basis for a future web interface". The GUI as built
+  docks on the privileged agent API (which delegates to the CLI
+  storage layer) and works with file storage and SQLite alike.
+  SQLite is optional storage, nothing more.
+
+### Fixed — `wg` failed after installation (`/usr/local/lib/common.sh` not found)
+
+- `resolve_lib_dir()` in `bin/wg` checked `[[ -d "$here/lib" ]]` to
+  detect a checkout layout. Installed, `wg` lives in
+  `/usr/local/bin`, so `$here` is `/usr/local` — and
+  `/usr/local/lib` exists on every system. The check resolved the
+  lib dir to `/usr/local/lib` instead of
+  `/usr/local/lib/wireguard-installer/lib`, so every `wg` command
+  died at `source "$LIB_DIR/common.sh"` (found live on node1
+  2026-12-09, right after a successful install). The check now
+  looks for the file (`[[ -f "$here/lib/common.sh" ]]`), with a
+  regression test that reproduces the installed layout including
+  a bare `lib/` directory.
 
 ### Added — CI manual trigger
 

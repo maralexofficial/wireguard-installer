@@ -46,11 +46,10 @@
 //                  is NOT a setting here — see agent/lib/mail.js.
 //
 // Deliberately NOT editable here: AGENT_BIND (localhost only, the
-// agent must never become publicly reachable), BASE and
-// STORAGE_MODE (they move data — changing them is a server-side
-// operation with a migration, never a silent GUI edit),
-// WG_IF / NETWORK_CIDR / SERVER_IP / LISTEN_PORT (they change the
-// tunnel itself; a wrong value strands every client).
+// agent must never become publicly reachable), BASE (it moves data
+// — changing it is a server-side operation, never a silent GUI
+// edit), WG_IF / NETWORK_CIDR / SERVER_IP / LISTEN_PORT (they change
+// the tunnel itself; a wrong value strands every client).
 // GUI_ENABLED is toggled with `wg gui on/off`, not here.
 //
 // IP forwarding failure is NOT hidden: when sysctl or the wg0.conf
@@ -203,7 +202,6 @@ const EDITABLE = {
 const NOT_EDITABLE = {
   AGENT_BIND: 'the agent bind address stays localhost and cannot be changed in the GUI',
   BASE: 'the base path moves data; change it on the server, never from the GUI',
-  STORAGE_MODE: 'the storage mode moves data; migrate with wg migrate-to-sqlite / migrate-to-file first',
   WG_IF: 'the interface name is set at install time',
   NETWORK_CIDR: 'the private network is set at install time; changing it strands existing clients',
   SERVER_IP: 'the server IP is set at install time; changing it strands existing clients',

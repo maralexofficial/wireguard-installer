@@ -17,7 +17,7 @@ const crypto = require('crypto');
 
 const KNOWN_KEYS = new Set([
   'WG_IF', 'BASE', 'NETWORK_CIDR', 'SERVER_IP', 'LISTEN_PORT',
-  'ENDPOINT', 'CLIENT_DNS', 'IP_FORWARDING', 'STORAGE_MODE',
+  'ENDPOINT', 'CLIENT_DNS', 'IP_FORWARDING',
   'GUI_ENABLED', 'AGENT_BIND', 'AGENT_PORT',
   'GUI_BIND', 'GUI_PORT',
   'APP_TITLE', 'APP_URL', 'TRUST_PROXY',
@@ -33,7 +33,6 @@ const DEFAULTS = {
   ENDPOINT: '',
   CLIENT_DNS: '1.1.1.1',
   IP_FORWARDING: 'yes',
-  STORAGE_MODE: 'file',
   GUI_ENABLED: 'no',
   AGENT_BIND: '127.0.0.1',
   AGENT_PORT: '51822',

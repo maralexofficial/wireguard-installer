@@ -32,12 +32,24 @@
 - Revoking a client and deleting the base directory on uninstall both
   require typing `YES` explicitly.
 
-## SQLite mode
+## SQLite (users.db and audit.db only)
 
-- The database file is mode 600. In SQLite mode it contains private
-  keys — treat it like a key file. Back it up only to trusted storage.
+SQLite is used only where the GUI needs it — never for WireGuard
+clients. File storage (`wg0.conf` + `<base>/clients/`) is the
+only client storage.
+
+- `users.db` holds GUI users, roles and permissions; `audit.db`
+  holds the audit log (`audit_log` table). The two databases stay
+  separate; the audit log is NOT a plain file log.
+- Both files are mode 600. `users.db` holds scrypt password
+  hashes (never plaintext) — treat it like a credential store.
+  Back up both only to trusted storage.
+- Both are accessed only via the `sqlite3` CLI (the agent and
+  the CLI never link a SQLite library). The `sqlite3` binary is
+  required when the GUI is used; the installer installs it
+  together with the GUI.
 - SQLite input is escaped (`sql_escape`) and built from validated
-  values only; client names cannot break out of a query.
+  values only; user names cannot break out of a query.
 
 ## The privileged agent (Phase 2)
 
@@ -256,7 +268,8 @@ reachable on localhost or inside the WireGuard network, never on
 a public port without authentication. Live status comes from
 `wg show <if> dump`; logs come from
 `journalctl -u wg-quick@<if>`. Neither is stored in SQLite, except
-an audit log of who changed what.
+the audit log, which lives in the separate `audit.db`
+(`audit_log` table).
 
 ## Web GUI (Phase 3)
 
@@ -273,6 +286,37 @@ See `docs/GUI.md` for the full reference. In short:
   (mode 600, group `wireguard-gui` 640 after install) so the
   backend can authenticate to the agent — same trust level as
   the identity secret. The hash file is unchanged.
+- **Permission model (files the backend reads).** The backend
+  runs as `wireguard-gui` and must read its own code, the
+  config, and the secrets — while private keys stay root-only:
+  - `<base>` itself: mode **710**, group `wireguard-gui` —
+    traverse-only for the group (group `x`, no directory
+    listing). Without it every grant below is a no-op: a fresh
+    install creates BASE mode 700, and the backend could not
+    even reach `installer.conf` (live bug 2026-12-09).
+  - `<base>/installer.conf`: mode **640**, group
+    `wireguard-gui` (read by the backend at startup).
+  - Secrets (`agent-token`, `agent-identity-secret`,
+    `express-session-secret`): mode **640**, group
+    `wireguard-gui`. Granted by `_web_grant_secret_access`
+    (installer + every `wg gui on`) AND at creation time by the
+    agent itself, so a token created after the install-time
+    grant (install order, manual `token-create`/`token-rotate`)
+    never leaves the backend locked out.
+  - Code trees (`/usr/local/lib/wireguard-installer/web`,
+    `.../agent`): directories **755**, files **644** — the
+    backend requires `agent/lib/*` from `web/server/*` and must
+    read `web/server/package.json` just to start (Node 24 reads
+    it before loading anything). Repo files are 660 and the
+    installer runs under umask 077, so a plain `cp -r` would
+    install them as 600 and the service would die with
+    `ERR_INVALID_PACKAGE_CONFIG` (live bug 2026-12-09). The
+    installer and `update.sh` therefore set deterministic modes
+    (`chmod -R a+rX`) after every copy and after `npm ci`.
+  - Private keys (`wg0.conf`, client keys): mode **600**,
+    root-only — never granted to the GUI user, by design. The
+    backend never reads them directly; exports go through the
+    privileged agent.
 - **Login session:** HMAC-signed httpOnly cookie, 8 h TTL, no
   server-side session store — but a revocation list
   (`<base>/express-session-revocations.json`, mode 600): logout
@@ -346,7 +390,7 @@ gate, plus the GUI user API end to end (role change 200/403/400,
 GUI-issued reset token single use, `last_login_at` stamped on
 login, no password/reset-token hashes in any user response),
 the settings API end to end (superadmin-only writes, invalid
-values / `AGENT_BIND` / `BASE` / `STORAGE_MODE` / unknown key →
+values / `AGENT_BIND` / `BASE` / unknown key →
 400, path-looking values stored as data, atomic save + backup,
 fresh re-read, IP forwarding applied via a mocked `sysctl` +
 NAT rules in `wg0.conf`, the failure path reported as

@@ -17,9 +17,9 @@ import { Spinner } from "../components/ui/spinner";
 
 // Settings that the GUI may change (superadmin only). Everything
 // else on this page is read-only: AGENT_BIND stays localhost, and
-// BASE / STORAGE_MODE move data, so they are server-side
-// operations, never silent GUI edits. See agent/lib/settings.js
-// for the same list and the validation rules.
+// BASE moves data, so it is a server-side operation, never a
+// silent GUI edit. See agent/lib/settings.js for the same list
+// and the validation rules.
 const EDITABLE_KEYS = [
   "APP_TITLE",
   "APP_URL",
@@ -436,7 +436,6 @@ export function SettingsPage() {
                   {readRow(t("listenPort"), settings.settings.LISTEN_PORT)}
                   {readRow(t("endpoint"), settings.settings.ENDPOINT)}
                   {readRow(t("agentBind"), settings.settings.AGENT_BIND, t("agentBindLocked"))}
-                  {readRow(t("storageMode"), settings.settings.STORAGE_MODE, t("storageModeNote"))}
                   {readRow(t("basePath"), settings.settings.BASE, t("basePathNote"))}
                   {readRow(t("guiEnabled"), settings.settings.GUI_ENABLED)}
                   <div className="flex flex-wrap gap-x-4 gap-y-1 py-2.5 sm:flex-nowrap">

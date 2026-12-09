@@ -1,7 +1,7 @@
 'use strict';
 // agent/lib/users.js - user accounts and password resets.
 // Users live in <base>/users.db, a SEPARATE database from the
-// client registry (clients.db / files). Peers and users are strictly
+// client registry (files). Peers and users are strictly
 // separate: creating a WireGuard peer never creates a login, and
 // deleting a user never touches a peer.
 //
@@ -481,9 +481,12 @@ async function skipFirstLogin(config, username) {
 //   username: superadmin / password: superadmin
 //   e-mail: superadmin@local (placeholder, NOT a real address)
 // They are documented in README.md, docs/GUI.md and
-// docs/SECURITY.md, and MUST be changed on first login — the
-// agent refuses every action except a password change and an
-// e-mail change until then (see the first-login gate in
+// docs/SECURITY.md, and MUST be changed on first login — unless the
+// user explicitly confirms the skip (once, audit-logged as
+// first-login-skipped); after a skip the default password stays
+// active and the gate never applies again. Until the change or the
+// confirmed skip, the agent refuses every action except a password
+// change and an e-mail change (see the first-login gate in
 // agent/lib/router.js), and the forced change-password page
 // asks for both. `superadmin@local` is the ONE documented
 // exception to the e-mail rule: it is inserted directly, never

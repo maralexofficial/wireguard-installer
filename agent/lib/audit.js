@@ -4,15 +4,21 @@
 //    as a service), with time, action, client and the actor's token
 //    fingerprint (first 8 hash chars). The token itself, and any
 //    private key, is NEVER written here.
-// 2. To the SQLite audit_log table when SQLite mode is active and
-//    the database exists (best effort: a failed audit insert is
+// 2. To the audit_log table in the dedicated audit database
+//    (<base>/audit.db) via the sqlite3 CLI. The audit log is
+//    independent of client storage (files): it is NOT users.db
+//    (GUI logins) and it never held client data. The table is
+//    created on first use (best effort: a failed audit insert is
 //    reported on stderr but never blocks the action itself — the
 //    WireGuard change already happened, and hiding that would be
 //    worse than a missing audit row).
-// The CLI already audits add/revoke in SQLite mode; the agent adds
-// its own row marked "(agent)" so the two writers stay visible.
+// The CLI already audits token actions the same way (see
+// cli_audit in lib/agent.sh); the agent adds its own row marked
+// "(agent)" so the two writers stay visible.
 const { execFile } = require('child_process');
 const fs = require('fs');
+
+const AUDIT_SCHEMA = `CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, client TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`;
 
 function sqlEscape(value) {
   return String(value).replace(/'/g, "''");
@@ -26,22 +32,25 @@ function stderrAudit(action, client, detail, fingerprint) {
 
 function sqliteAudit(config, action, client, detail) {
   return new Promise((resolve) => {
-    if (config.STORAGE_MODE !== 'sqlite') return resolve(false);
-    if (!fs.existsSync(config.DB_PATH)) return resolve(false);
+    const dbPath = config.AUDIT_DB_PATH;
+    if (!dbPath) return resolve(false);
     const now = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    const sql = `INSERT INTO audit_log (action, client, detail, created_at) VALUES ('${sqlEscape(action)}', '${sqlEscape(client || '')}', '${sqlEscape(detail || '')}', '${now}');`;
-    execFile('sqlite3', [config.DB_PATH, sql], { timeout: 5000 }, (err) => {
+    const sql = `${AUDIT_SCHEMA} INSERT INTO audit_log (action, client, detail, created_at) VALUES ('${sqlEscape(action)}', '${sqlEscape(client || '')}', '${sqlEscape(detail || '')}', '${now}');`;
+    execFile('sqlite3', [dbPath, sql], { timeout: 5000 }, (err) => {
       if (err) {
         process.stderr.write(`${new Date().toISOString()} agent audit-log failed: ${err.message}\n`);
         return resolve(false);
       }
+      try {
+        fs.chmodSync(dbPath, 0o600);
+      } catch (e) { /* best effort */ }
       return resolve(true);
     });
   });
 }
 
 // audit(config, action, client, detail, fingerprint): log to stderr
-// and, when applicable, to SQLite. Always resolves, never throws.
+// and to the audit database. Always resolves, never throws.
 async function audit(config, action, client, detail, fingerprint) {
   stderrAudit(action, client, detail, fingerprint);
   await sqliteAudit(config, `${action} (agent)`, client, detail);

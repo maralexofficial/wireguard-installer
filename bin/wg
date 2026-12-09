@@ -10,7 +10,7 @@ if [[ -f "$VERSION_FILE" ]]; then
 elif [[ -f /usr/local/lib/wireguard-installer/VERSION ]]; then
     VERSION="$(cat /usr/local/lib/wireguard-installer/VERSION)"
 else
-    VERSION="0.1.0"
+    VERSION="0.2.0"
 fi
 
 # Resolve the lib directory: next to this script in a checkout, or in
@@ -18,7 +18,7 @@ fi
 resolve_lib_dir() {
     local here
     here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    if [[ -d "$here/lib" ]]; then
+    if [[ -f "$here/lib/common.sh" ]]; then
         printf '%s' "$here/lib"
     elif [[ -n "${WG_LIB_DIR:-}" && -d "$WG_LIB_DIR" ]]; then
         printf '%s' "$WG_LIB_DIR"
@@ -38,8 +38,6 @@ source "$LIB_DIR/config.sh"
 source "$LIB_DIR/network.sh"
 # shellcheck source=/dev/null
 source "$LIB_DIR/storage_file.sh"
-# shellcheck source=/dev/null
-source "$LIB_DIR/storage_sqlite.sh"
 # shellcheck source=/dev/null
 source "$LIB_DIR/storage.sh"
 # shellcheck source=/dev/null
@@ -70,8 +68,6 @@ Usage:
                               Control and inspect the WireGuard server
   wg doctor                   Check storage, config and exports
   wg sync                     Regenerate wg0.conf from storage
-  wg migrate-to-sqlite        Import file clients into SQLite (backup first)
-  wg migrate-to-file          Export SQLite clients to files (backup first)
   wg gui on|off|status        Enable/disable the web GUI (starts/stops
                               the privileged agent; the agent files are
                               always installed, see README)
@@ -174,8 +170,6 @@ main() {
             ;;
         doctor) doctor ;;
         sync) sync_config ;;
-        migrate-to-sqlite) storage_migrate_to_sqlite ;;
-        migrate-to-file) storage_migrate_to_file ;;
         --help|-h|help) usage ;;
         --version|-v|version) printf 'wireguard-installer %s\n' "$VERSION" ;;
         *)

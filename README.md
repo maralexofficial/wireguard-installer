@@ -2,14 +2,16 @@
 
 Interactive WireGuard installer and client manager for Linux servers.
 Installs WireGuard, generates the server configuration, and manages
-clients from a small Bash CLI — with file storage by default and
-optional SQLite storage as the basis for a future web interface.
+clients from a small Bash CLI — with file storage. The web GUI docks
+on the privileged agent and works with file storage.
 
 ## Contents
 
 - [Features](#features)
 - [Requirements](#requirements)
 - [Installation](#installation)
+- [Updating](#updating)
+- [Reverse proxy](#reverse-proxy)
 - [The privileged agent and the web GUI](#the-privileged-agent-and-the-web-gui)
 - [Migration from a v1 installation](#migration-from-a-v1-installation)
 - [Canonical paths](#canonical-paths)
@@ -24,17 +26,19 @@ optional SQLite storage as the basis for a future web interface.
 ## Features
 
 - Interactive `install.sh`: interface name, private network CIDR, server
-  IP, listen port, public endpoint, client DNS, IP forwarding, base
-  install path and storage mode — Enter accepts the default.
+  IP, listen port, public endpoint, client DNS, IP forwarding and base
+  install path — Enter accepts the default.
 - Client management: add (automatic name and free IP), list, revoke
   (with `YES` confirmation), export profiles.
 - Server management: start, stop, restart, status and details.
 - Backup of `wg0.conf` before every change, file locking, and config
   validation with `wg-quick strip` before anything is applied.
-- Two storage backends: files (default) and SQLite (opt-in). In SQLite
-  mode the database is the source of truth and `wg0.conf` is generated
-  from it; `wg doctor` / `wg sync` regenerate it. Migration helpers
-  move clients between backends with a backup taken first.
+- File storage: `wg0.conf` plus one directory per client under
+  `<base>/clients/` are the source of truth. `wg doctor` / `wg sync`
+  regenerate `wg0.conf` from the client directories. SQLite is used
+  only where the GUI needs it: GUI logins/roles/permissions in
+  `users.db` and the audit log in `audit.db` (both mode 600, via the
+  `sqlite3` CLI) — never for WireGuard clients.
 - Privileged agent (Phase 2): a small Node.js service (stdlib only)
   that is the only component performing privileged WireGuard
   operations for the web GUI. Token + signed-identity
@@ -70,9 +74,10 @@ optional SQLite storage as the basis for a future web interface.
 - Linux with Bash 4+, `wireguard` and `wireguard-tools`
   (installed by `install.sh` when `apt-get` is available).
 - Root access.
-- `sqlite3` only when SQLite storage is chosen; the installer checks
-  it first and falls back to file storage with a clear message if the
-  check fails.
+- `sqlite3` only when the GUI is used: GUI logins/roles/permissions
+  live in `users.db` and the audit log in `audit.db`, both via the
+  `sqlite3` CLI. The installer installs `sqlite3` together with the
+  GUI; WireGuard clients never need it.
 - `node` (Node.js) is required for the privileged agent and for GUI
   user management. The agent runs only when the GUI is enabled, but
   its files are always installed. Without Node.js the installer
@@ -149,13 +154,20 @@ curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer
 > (`main` branch). Until then, use the clone below — the repository
 > is still empty on GitHub.
 >
-> Already running WireGuard? `install.sh` never overwrites a config
-> with peers: with a terminal it asks how to proceed — **A)** dry
-> run first (recommended), then automatic migrate + continue the
-> installation; **B)** migrate directly after a warning and a
-> literal `YES`, then continue automatically; **N)** abort. Without
-> a terminal it aborts and prints the path of the downloaded repo,
-> so `migrate.sh` can be run from there by hand. See
+> The one-liner downloads the repo tarball and extracts it to
+> `./wireguard-installer` in the directory where you run it (never
+> under `/tmp`), and the extracted tree stays there — on success
+> and on abort — so you always have a copy of the repo, including
+> `scripts/migrate.sh`. Re-running the one-liner replaces a
+> previous download; a directory of that name that is not from a
+> previous download is never touched.
+>
+> Already running WireGuard? `install.sh` is a first-time installer
+> only: it never overwrites a config with peers and never migrates.
+> If `<base>/wg0.conf` already contains a `[Peer]` section, the
+> installer aborts with exit 1 and points at the migrate one-liner
+> instead (remote mode) or `scripts/migrate.sh` (local clone). Migrate
+> first, then install — see
 > [Migration](#migration-from-a-v1-installation) and
 > [docs/LIVE-TEST.md](docs/LIVE-TEST.md).
 
@@ -179,7 +191,6 @@ sudo ./install.sh
 | DNS for clients | `1.1.1.1` |
 | IP forwarding | `yes` |
 | Base install path | `/etc/wireguard` |
-| Storage mode | `file` |
 
 Then manage clients with:
 
@@ -190,6 +201,64 @@ sudo wg list
 sudo wg export alice
 sudo wg revoke alice
 ```
+
+## Updating
+
+`update.sh` is the only way to move an installed host to a new
+version — re-running `install.sh` on an existing installation is
+refused. One-liner:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/update.sh | sudo bash
+```
+
+It refuses when no installation exists (it needs
+`<base>/installer.conf` and `/usr/local/bin/wg`) and points at
+`install.sh` instead. It shows the installed version → the new
+version first: already up to date exits 0 and changes nothing (no
+backup); a downgrade is refused unless `--allow-downgrade` is
+given. Then it shows the plan (old → new version, what is
+replaced, what is preserved, which services restart) and asks
+once — Enter proceeds, `--yes` skips the question.
+
+What is replaced is only code: `/usr/local/bin/wg`, `lib/`,
+`agent/`, `web/` (backend + frontend dist), `VERSION`,
+`update.sh` itself and the systemd units when they changed.
+The backend's npm dependencies (express) are installed by the
+installer with `npm ci` — no manual step is needed — and an
+update re-installs them, so the GUI can never be left without
+its dependencies. The installed web and agent trees are set to
+deterministic modes (dirs 755, files 644) because the backend
+runs as the unprivileged `wireguard-gui` user and must read its
+own code; `<base>` is 710 traverse-only for that group and
+`installer.conf` + the secrets are 640 group (see
+`docs/SECURITY.md`).
+Preserved, never overwritten or deleted: `installer.conf`,
+`users.db`, the agent token (+ hash), the agent identity secret,
+the Express session secret, the SMTP password, and all client
+data (`clients/`, `exports/`, `wg0.conf`). A backup is taken
+first under `<base>/backups/update-<timestamp>/`. The
+`wireguard-agent` and `wireguard-gui` services restart only if
+they are enabled/running (GUI on); with the GUI off they stay
+stopped/disabled. `wg-quick@<interface>` and the WireGuard
+interface are never restarted or touched — tunnels stay up.
+Afterwards `update.sh` verifies with a real check (`wg status`
+must succeed; with the GUI on, the agent health endpoint
+`localhost:51822/health` must answer ok). If verification fails,
+the failure and the backup path are reported clearly — there is
+no automatic rollback, the user decides. Full procedure, flags
+(`--ref`, `--allow-downgrade`, `--yes`, `--help`, ref override via
+`WG_UPDATE_REF`, default `main`) and manual rollback from the
+backup: [docs/UPDATE.md](docs/UPDATE.md).
+
+## Reverse proxy
+
+The GUI backend binds `127.0.0.1:51823` with no TLS — reach it
+on localhost, inside the WireGuard tunnel, or through a reverse
+proxy that adds TLS (never expose port 51823 publicly). A
+complete, copy-pasteable nginx example (generic domain
+`wg.example.com`, certbot TLS, `TRUST_PROXY=yes` +
+`APP_URL`): [docs/REVERSE-PROXY.md](docs/REVERSE-PROXY.md).
 
 ## Canonical paths
 
@@ -203,7 +272,7 @@ Default base: `/etc/wireguard`.
 | `<base>/clients/<name>/` | Per-client keys and profile |
 | `<base>/exports/<name>.conf` | Client profiles to hand out |
 | `<base>/backups/` | Timestamped `wg0.conf` backups |
-| `<base>/clients.db` | SQLite database, only in SQLite mode (600) |
+| `<base>/audit.db` | Audit log (`audit_log` table, via the `sqlite3` CLI, mode 600) — separate from `users.db` |
 | `<base>/users.db` | GUI users, roles and permissions (600) |
 | `<base>/agent-token.hash` | SHA-256 hash of the agent token (600) |
 | `<base>/agent-token` | Plain agent token for the Express backend (600) |
@@ -243,7 +312,6 @@ See [docs/CLI.md](docs/CLI.md). The short version:
 wg clients | list | add [name] | revoke <name> | export <name> | status
 wg server start|stop|restart|status|show
 wg doctor | wg sync
-wg migrate-to-sqlite | wg migrate-to-file
 wg gui on|off|status
 wg agent status|start|stop|restart|token-create|token-rotate|identity-secret-rotate
 wg web status|start|stop|restart
@@ -254,49 +322,78 @@ wg --help | wg --version
 ## Migration from a v1 installation
 
 **`install.sh` never overwrites a WireGuard config that already has
-peers.** If `<base>/wg0.conf` exists and contains a `[Peer]` section,
-the installer stops before any prompt, package install or write.
-With a terminal it asks how to proceed: **A)** dry run first
-(recommended) — if it succeeds, migration runs for real and the
-installation (agent + GUI) continues automatically, no second
-question; **B)** migrate directly, after a warning and one literal
-`YES` confirmation, then continue automatically; **N)** abort
-(default). Without a terminal it aborts with exit 1 and prints the
-path of the downloaded repo (remote one-liner), so `migrate.sh`
-can be run from there by hand. If the dry run in path A fails,
-everything stops and nothing is changed. See
-[docs/LIVE-TEST.md](docs/LIVE-TEST.md) for the live-test procedure
-on a running host. A missing, empty or interface-only `wg0.conf`
-is fine — an interface-only config keeps its `PrivateKey`.
+peers and never migrates.** If `<base>/wg0.conf` exists and contains
+a `[Peer]` section, the installer aborts with exit 1 — in both guard
+positions (before the prompts and after the base path was entered) —
+and points at the migrate one-liner (remote mode) or
+`scripts/migrate.sh` (local clone). There is no combined
+migrate-and-install flow anymore: migration and installation are two
+separate steps with one job each.
 
-If WireGuard is already running with the original monolithic script
-(a `wg0.conf` with hand-made peers, client directories under
-`<base>/clients/`, no `installer.conf`), migrate it instead of
-reinstalling:
+**Step 1 — migrate** (adopts the running installation):
 
 ```bash
-sudo ./scripts/migrate.sh --dry-run   # print what would change, write nothing
-sudo ./scripts/migrate.sh --yes       # migrate (file storage, the default)
-sudo ./scripts/migrate.sh --yes --storage sqlite
+curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/scripts/migrate.sh | sudo bash
 ```
 
-`migrate.sh` runs as root, takes a full backup of the base directory
-first (`<base>/backups/migration-<timestamp>/`), preserves the server
-private key, detects server IP / network / port from the existing
-`wg0.conf`, creates `installer.conf` and per-client `tunnel-ip`
-files, and generates missing export profiles. It does not rewrite
-`wg0.conf` and does not restart WireGuard by default. Hand-made
-peers (plain `# Name` comments, no `# Client:` marker) are migrated
-under their client-directory name when the directory's `public.key`
-matches; a peer with no matching directory stays unmanaged unless
-adopted with `--adopt <ip>=<name>`. Migration preserves
-everything verbatim — including the extra `10.255.250.1/32` in the
-Samsung S22 client profile; nothing is ever removed or dropped.
-Alex deletes that dead entry (no route on node1) himself as a
-separate manual step, on the server-side copy and by re-importing
-the profile on the S22. See
-[docs/STORAGE.md](docs/STORAGE.md) for the full migration flow,
-including what is preserved and how to roll back from the backup.
+Or from a local clone: `sudo ./scripts/migrate.sh`. The script needs
+root. When run interactively with no `--dry-run`/`--yes` flags, the
+dry-run preview runs first (prints only, changes nothing), then ONE
+question asks whether to migrate for real (default NO).
+`--dry-run` alone prints the preview and exits 0, changing nothing;
+`--yes` migrates for real without asking. Without a terminal and
+without `--yes` it aborts safely. Other flags: `--force`, `--adopt`,
+`--check`, `--restart`. On success it prints the next step
+(install with the install one-liner).
+
+**Automatic peer adoption.** A peer whose public key matches an
+existing client directory is adopted automatically as a managed
+client named after the client directory (e.g. `android-s22`,
+`laptop`) — in interactive AND non-interactive runs. Adoption
+rewrites ONLY the comment line above the peer block in `wg0.conf`
+from `# <whatever>` to `# Client: <name>`; the original comment is
+preserved as an extra line directly below the marker (a later
+`wg sync` rebuilds peer blocks and drops that preserved line).
+That is a comment-only change — WireGuard ignores comments, so
+tunnels are unaffected — and a full backup exists before any write.
+The client directory is kept as-is (keys, `.conf`, extra
+`AllowedIPs` like `10.255.250.1/32` preserved); an export profile
+is generated only if missing. Peers WITHOUT a matching client
+directory stay unmanaged and verbatim unless adopted via `--adopt
+<ip>=<name>` or interactively. After adoption `wg list` shows them
+as managed clients. `scripts/migrate.sh --force` on an
+already-migrated install re-adopts peers that are still unmanaged
+— no re-install needed.
+
+`migrate.sh` runs as root, takes a full backup of the base
+directory first (`<base>/backups/migration-<timestamp>/`),
+preserves the server private key, detects server IP / network /
+port from the existing `wg0.conf`, creates `installer.conf` and
+per-client `tunnel-ip` files, and generates missing export
+profiles. It does not restart WireGuard by default. Migration
+preserves everything verbatim — including the extra
+`10.255.250.1/32` in the Samsung S22 client profile; nothing is
+ever removed or dropped. Alex deletes that dead entry (no route on
+node1) himself as a separate manual step, on the server-side copy
+and by re-importing the profile on the S22. A missing, empty or
+interface-only `wg0.conf` is fine — an interface-only config keeps
+its `PrivateKey`.
+
+**Step 2 — install** (CLI, agent and GUI on top of the adopted
+install):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/install.sh | sudo bash
+```
+
+After a standalone migrate, `installer.conf` exists, and
+`install.sh` detects the adopted install (installer.conf present,
+no installed CLI yet) and skips the peer guard and the fresh
+`wg0.conf` rewrite, installing CLI/agent/GUI on top of it. An
+installation that already has the CLI installed is refused —
+updates go through `update.sh` (see [Updating](#updating)).
+See [docs/LIVE-TEST.md](docs/LIVE-TEST.md) for the live-test
+procedure on a running host.
 
 ## Uninstallation
 
@@ -325,8 +422,9 @@ never move a tag. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — all settings
 - [docs/SECURITY.md](docs/SECURITY.md) — security model
 - [docs/CLI.md](docs/CLI.md) — CLI reference
-- [docs/STORAGE.md](docs/STORAGE.md) — file vs SQLite, sync flow, web UI docking
-- [docs/LIVE-TEST.md](docs/LIVE-TEST.md) — live-test procedure on a running host (install.sh guard, migration)
+- [docs/UPDATE.md](docs/UPDATE.md) — updating an installed host
+- [docs/REVERSE-PROXY.md](docs/REVERSE-PROXY.md) — nginx reverse proxy with TLS (example config, `TRUST_PROXY`, `APP_URL`)
+- [docs/LIVE-TEST.md](docs/LIVE-TEST.md) — live-test procedure on a running host (migrate, then install)
 
 ## License
 

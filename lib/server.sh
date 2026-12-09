@@ -56,11 +56,11 @@ server_show() {
         state="down"
     fi
     if [[ "${1:-}" == "--json" ]]; then
-        printf '{"interface":"%s","server_ip":"%s","network":"%s","listen_port":%s,"endpoint":"%s","client_dns":"%s","ip_forwarding":"%s","storage_mode":"%s","gui_enabled":"%s","base_path":"%s","config":"%s","managed_clients":%s,"state":"%s"}\n' \
+        printf '{"interface":"%s","server_ip":"%s","network":"%s","listen_port":%s,"endpoint":"%s","client_dns":"%s","ip_forwarding":"%s","gui_enabled":"%s","base_path":"%s","config":"%s","managed_clients":%s,"state":"%s"}\n' \
             "$(json_escape "$WG_IF")" "$(json_escape "$SERVER_IP")" \
             "$(json_escape "$NETWORK_CIDR")" "$LISTEN_PORT" \
             "$(json_escape "${ENDPOINT:-}")" "$(json_escape "$CLIENT_DNS")" \
-            "$(json_escape "$IP_FORWARDING")" "$(json_escape "$STORAGE_MODE")" \
+            "$(json_escape "$IP_FORWARDING")" \
             "$(json_escape "$GUI_ENABLED")" "$(json_escape "$BASE")" \
             "$(json_escape "$WG_CONF")" "$peer_count" "$state"
         return 0
@@ -72,7 +72,6 @@ server_show() {
     printf 'Endpoint:     %s\n' "${ENDPOINT:-<not set>}"
     printf 'Client DNS:   %s\n' "$CLIENT_DNS"
     printf 'IP forwarding: %s\n' "$IP_FORWARDING"
-    printf 'Storage mode: %s\n' "$STORAGE_MODE"
     printf 'GUI:          %s\n' "$GUI_ENABLED"
     printf 'Base path:    %s\n' "$BASE"
     printf 'Config:       %s\n' "$WG_CONF"

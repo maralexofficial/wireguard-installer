@@ -5,9 +5,9 @@
 - **Project name:** wireguard-installer
 - **Purpose:** Interactive WireGuard installer and client manager for a
   Linux server. Installs WireGuard, generates the server config, and
-  manages clients from a Bash CLI, with file storage by default and
-  optional SQLite storage as the basis for a future web interface.
-- **Current version:** 0.1.0
+  manages clients from a Bash CLI, with file storage. The web GUI docks on the privileged
+  agent and works with file storage.
+- **Current version:** 0.2.0
 - **Status:** Phase 3 — web GUI (Express + React), verified locally
   with mocked WireGuard tools and a real browser at phone width.
   No deployment to a production server yet.
@@ -24,7 +24,7 @@
 | Language(s) | Bash + Node.js (agent, GUI backend) + TypeScript (GUI frontend) | Bash 4+, `set -Eeuo pipefail`, `umask 077`; agent: Node stdlib only, zero dependencies; backend: Express; frontend: React 19 |
 | Framework(s) | Express 4 (backend), React 19 + React Router 8 + Vite + Tailwind v4 (frontend) | Frontend built on a trimmed TailAdmin React template (see docs/GUI.md) |
 | Runtime | Linux, root | `wg`, `wg-quick`, `systemctl`; agent needs `node`; GUI backend runs unprivileged as `wireguard-gui` |
-| Database / storage | Files (default), SQLite (opt-in) | `sqlite3` CLI, schema in `lib/storage_sqlite.sh`; users in `users.db` (`agent/lib/users.js`) |
+| Database / storage | Files (only) for WireGuard clients; SQLite only for GUI users + audit log | `sqlite3` CLI for `users.db` and `audit.db` (`agent/lib/users.js`, `agent/lib/audit.js`) |
 | Frontend / UI | React app served by the Express backend | Mobile-first; tables stay tables on phones (scrollable container) |
 | Build tooling | Vite + TypeScript for the frontend | `npm run build` in `web/frontend`; backend has no build step |
 | Testing | `tests/run.sh` | `bash -n`, shellcheck when installed, `node --check`, mocked `wg`/`wg-quick`/`systemctl`/`journalctl`, live agent + GUI API tests, frontend build check, phone-width browser check |
@@ -34,15 +34,15 @@
 
 | Path | Responsibility |
 |---|---|
-| `install.sh` | Interactive installer |
+| `install.sh` | Interactive first-time installer |
+| `update.sh` | Update an installed host to a new version (the only supported update path) |
 | `uninstall.sh` | Stops the service, removes the CLI, optionally deletes the base dir |
 | `bin/wg` | CLI entry point: dispatch and menu only |
 | `lib/common.sh` | Logging, root/lock, validation, backup, config validation |
 | `lib/config.sh` | Config parsing (data, never sourced) and derived paths |
 | `lib/network.sh` | Next free client name and tunnel IP |
-| `lib/storage_file.sh` | File storage backend |
-| `lib/storage_sqlite.sh` | SQLite storage backend, incl. the activation check |
-| `lib/storage.sh` | Backend switch and migration helpers |
+| `lib/storage_file.sh` | File storage backend (the only client storage) |
+| `lib/storage.sh` | Storage layer: `storage_client_*` functions over the client directories |
 | `lib/clients.sh` | add / list / revoke / export |
 | `lib/server.sh` | Server start/stop/restart/status/show |
 | `lib/sync.sh` | Regenerate `wg0.conf` from storage, validate, apply live |
@@ -62,22 +62,51 @@
 ### Component map
 
 - **Installer (`install.sh`):**
-  - Responsibility: ask for all settings, check SQLite before activating
-    it, generate server keys, write `installer.conf` and `wg0.conf`,
-    enable IP forwarding and the service, install the CLI.
+  - Responsibility: first-time install only — ask for all settings,
+    generate server keys, write `installer.conf` and `wg0.conf`,
+    enable IP forwarding and the service, install the CLI. It never
+    migrates and never overwrites a `wg0.conf` with peers: the peer
+    guard aborts with exit 1 and points at `scripts/migrate.sh`.
+    After a standalone migrate it detects the adopted install
+    (`installer.conf` present, no installed CLI yet) and installs
+    CLI/agent/GUI on top of it. An installation that already has
+    the CLI installed is refused — updates go through `update.sh`.
   - Inputs / outputs: answers on stdin (or `WG_INSTALL_*` env vars in
     tests); writes `<base>/installer.conf`, `<base>/wg0.conf`.
-  - Dependencies: `wg`, `apt-get` (optional), `sqlite3` (only for SQLite mode).
+  - Dependencies: `wg`, `apt-get` (optional), `sqlite3` (only when
+    the GUI is on: `users.db` + `audit.db`).
 - **CLI (`bin/wg`):**
   - Responsibility: parse the command, load config, take the lock,
     dispatch to a lib function.
   - Inputs / outputs: argv; stdout/stderr.
   - Dependencies: all `lib/` modules.
-- **Storage backends (`lib/storage_*.sh`, switch in `lib/storage.sh`):**
-  - Responsibility: one interface (`storage_client_*`) with two
-    implementations. File mode: `wg0.conf` + per-client directories are
-    the truth. SQLite mode: the DB is the truth for the CLI.
-  - Dependencies: `sqlite3` (SQLite mode only).
+- **Storage (`lib/storage_file.sh`, interface in `lib/storage.sh`):**
+  - Responsibility: one interface (`storage_client_*`) over the file
+    backend. `wg0.conf` + per-client directories are the truth.
+  - Dependencies: none beyond the filesystem.
+- **Migration (`scripts/migrate.sh`):**
+  - Responsibility: standalone migration of a v1 installation
+    (original monolithic script) to the Phase 1 layout, with its own
+    one-liner. Full backup first, server key preserved, `installer.conf`
+    + `tunnel-ip` files written, missing export profiles generated.
+    Peers whose public key matches a client directory are adopted
+    automatically under the directory name (comment-only rewrite of
+    the `# Client:` marker in `wg0.conf`); peers without a matching
+    directory stay unmanaged unless adopted via `--adopt` or
+    interactively. `--force` re-adopts still-unmanaged peers on an
+    already-migrated install. WireGuard is not restarted by default.
+  - Dependencies: `wg0.conf`, the client directories.
+- **Updater (`update.sh`):**
+  - Responsibility: the only way to move an installed host to a new
+    version. Refuses when no installation exists, compares installed
+    vs new `VERSION` (`sort -V`), refuses downgrades unless
+    `--allow-downgrade`, shows the plan and asks once, backs up
+    first (`<base>/backups/update-<timestamp>/`), replaces only
+    code, restarts agent/GUI only when enabled/running, never
+    touches `wg-quick` or `wg0.conf`, verifies with `wg status`
+    (+ agent health when the GUI is on). No automatic rollback.
+  - Dependencies: `curl`/`tar` for the remote tarball, `systemctl`,
+    `wg`, the agent health endpoint.
 - **Sync (`lib/sync.sh`):**
   - Responsibility: the only path from storage to WireGuard. Rebuilds
     `wg0.conf` from storage, validates it with `wg-quick strip`,
@@ -119,9 +148,10 @@
     `sysctl.d` file + NAT rules in `wg0.conf`, the install.sh
     path), and reports `restart_required` (`gui`/`agent`/
     `interface`) plus `applied`/`apply_failed`. Express never
-    writes the file. `AGENT_BIND`, `BASE`, `STORAGE_MODE`,
+    writes the file. `AGENT_BIND`, `BASE`,
     `WG_IF`, `NETWORK_CIDR`, `SERVER_IP`, `LISTEN_PORT` and
     `GUI_ENABLED` are not editable here (400 `not_editable`).
+    `STORAGE_MODE` is no longer a setting at all (ignored unknown key).
   - Dependencies: `sysctl`, `ip route` (for the NAT outbound
     interface), the config file itself.
 - **Express backend (`web/server/`):**
@@ -152,7 +182,7 @@
 
 ## 5. Data flow
 
-Add a client (file mode):
+Add a client (file storage — the only storage):
 
 ```text
 wg add alice -> lock -> next free IP -> wg genkey/pubkey
@@ -163,9 +193,8 @@ wg add alice -> lock -> next free IP -> wg genkey/pubkey
   -> print name, IP, export profile path
 ```
 
-Add a client (SQLite mode): identical, except the client row goes into
-SQLite first and `wg0.conf` plus the export profile are generated
-from the DB. WireGuard never reads the DB.
+WireGuard never reads anything but files: `wg0.conf` and the kernel
+state.
 
 Revoke: `YES` confirmation -> remove from storage -> `sync_config`
 -> remove the export profile.
@@ -201,7 +230,7 @@ Browser --session cookie--> Express: verify session (+ revocation
 | `wg syncconf` / `wg set` | Apply config live | Called only by `lib/sync.sh` |
 | `systemctl wg-quick@<if>` | Server lifecycle | systemd unit, no direct socket access |
 | `journalctl -u wg-quick@<if>` | Logs for the web UI | Read-only, via the privileged agent |
-| SQLite DB `<base>/clients.db` | Client registry in SQLite mode | File mode 600, root only |
+| SQLite DB `<base>/audit.db` | Audit log (`audit_log` table, via the `sqlite3` CLI) | File mode 600, root + agent only |
 | SQLite DB `<base>/users.db` | GUI users, roles, permissions | File mode 600, root + agent only |
 | Agent API `127.0.0.1:51822` | GUI backend interface | Agent token + signed identity, Dual-Check; JSON only |
 | GUI backend `127.0.0.1:51823` | Browser interface | Session cookie (HMAC, 8 h, revocation list); JSON only for `/api` |
@@ -213,13 +242,15 @@ Browser --session cookie--> Express: verify session (+ revocation
 
 ## 7. Data model and persistence
 
-- **Database / storage:** Files by default; SQLite when opted in.
+- **Database / storage:** Files for WireGuard clients. SQLite only
+  where the GUI needs it: `users.db` (GUI users) and `audit.db`
+  (audit log), both via the `sqlite3` CLI, both mode 600.
 - **Important entities / tables:**
-  - File mode: `<base>/clients/<name>/{private.key, public.key, tunnel-ip}`,
+  - Clients (files): `<base>/clients/<name>/{private.key, public.key, tunnel-ip}`,
     `<base>/exports/<name>.conf`, peers in `wg0.conf` marked `# Client: <name>`.
-  - SQLite mode: `clients(name PRIMARY KEY, tunnel_ip UNIQUE,
-    public_key, private_key, created_at, updated_at, notes, status)`,
-    `audit_log(id, action, client, detail, created_at)`.
+  - Audit log (separate DB `<base>/audit.db`):
+    `audit_log(id, action, client, detail, created_at)`. It is NOT
+    a plain file log and it is NOT `users.db`.
   - Users (separate DB `<base>/users.db`): `users(id, username UNIQUE,
     password_hash, role, must_change_password, password_changed_at,
     reset_token_hash, reset_expires_at, created_at, updated_at,
@@ -234,16 +265,22 @@ Browser --session cookie--> Express: verify session (+ revocation
     `wg user create-role` and take effect immediately.
 - **Relationships:** One client has one tunnel IP, one key pair, one
   export profile. One user has one role; a role has many permissions.
-  A peer is never a user: the two tables live in different databases
-  and are never joined. Unmanaged peers (peers in `wg0.conf` without a
-  `# Client:` marker) are preserved verbatim on regeneration in file mode.
-- **Migrations / schema management:** `CREATE TABLE IF NOT EXISTS` in
-  `lib/storage_sqlite.sh`; `wg migrate-to-sqlite` / `wg migrate-to-file`
-  move clients between backends, backup first.
+  A peer is never a user: clients live in files, users in `users.db`,
+  the audit log in `audit.db` — three separate stores, never joined.
+  Unmanaged peers (peers in `wg0.conf` without a `# Client:` marker)
+  are preserved verbatim on regeneration. Peers adopted by
+  `scripts/migrate.sh` get the `# Client: <name>` marker (comment-only
+  rewrite); the original comment is preserved as an extra line below
+  the marker until a later `wg sync` rebuilds the peer blocks.
+- **Migrations / schema management:** `CREATE TABLE IF NOT EXISTS`
+  for `users.db` (`agent/lib/users.js`) and for the `audit_log` table
+  in `audit.db` (`agent/lib/audit.js`, `lib/agent.sh`), both via the
+  `sqlite3` CLI. There is no client database and no storage
+  migration command anymore — clients live in files only.
 - **Backup and retention considerations:** Timestamped `wg0.conf`
-  backups in `<base>/backups/` before every change. The SQLite DB
-  should be backed up together with `wg0.conf`; it holds private keys
-  in SQLite mode.
+  backups in `<base>/backups/` before every change. `users.db` and
+  `audit.db` should be backed up together with `wg0.conf`;
+  `users.db` holds password hashes (scrypt), never plaintext.
 
 ## 8. Configuration and environment
 
@@ -259,7 +296,6 @@ See `docs/CONFIGURATION.md`. Summary:
 | `ENDPOINT` | No | Public endpoint for clients | `203.0.113.10:51820` |
 | `CLIENT_DNS` | No | DNS handed to clients | `1.1.1.1` |
 | `IP_FORWARDING` | No | Enable IP forwarding (`yes`/`no`) | `yes` |
-| `STORAGE_MODE` | No | `file` or `sqlite` | `file` |
 | `GUI_ENABLED` | No | Run the agent / web GUI (`yes`/`no`) | `no` |
 | `AGENT_BIND` | No | Agent listen address | `127.0.0.1` |
 | `AGENT_PORT` | No | Agent listen port | `51822` |
@@ -270,11 +306,14 @@ See `docs/CONFIGURATION.md`. Summary:
 | `TRUST_PROXY` | No | Trust `X-Forwarded-*` from a reverse proxy (`yes`/`no`) | `no` |
 
 Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
-`<base>/exports`, `<base>/backups`, `<base>/clients.db`,
+`<base>/exports`, `<base>/backups`, `<base>/audit.db`,
 `<base>/installer.conf`, `<base>/users.db`,
 `<base>/agent-token.hash`, `<base>/agent-token`,
 `<base>/agent-identity-secret`, `<base>/express-session-secret`,
 `<base>/express-session-revocations.json`. No real secrets are in this document.
+`STORAGE_MODE` is no longer a setting: file storage is the only
+client storage, and an old `STORAGE_MODE=file` line in
+`installer.conf` is ignored (unknown key).
 
 ## 9. Security model
 
@@ -307,9 +346,11 @@ Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
   fresh identity per agent call, and revokes sessions on logout
   and password change (see `docs/GUI.md`). The browser never sees
   the agent token and never talks to the agent.
-- SQLite mode: the DB file is mode 600 and holds private keys; treat
-  it like a key file, back it up encrypted or not at all off-host.
-  `users.db` is mode 600 too and holds password hashes (scrypt) —
+- SQLite is used only where the GUI needs it: `users.db` (GUI users,
+  roles, permissions) and `audit.db` (audit log, `audit_log` table),
+  both mode 600, both via the `sqlite3` CLI, always separate. WireGuard
+  clients live in files only — no client database exists.
+  `users.db` holds password hashes (scrypt) —
   never plaintext.
 
 ## 10. Development workflow
@@ -330,8 +371,10 @@ Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
   (output `web/frontend/dist/`, served by the backend). The
   backend and the agent have no build step; files are copied by
   `install.sh`.
-- **Database setup / migrations:** `sqlite3` schema is created by
-  `sqlite_init`; migrations are the `wg migrate-to-*` commands.
+- **Database setup / migrations:** `users.db` and `audit.db` schemas
+  are created with `CREATE TABLE IF NOT EXISTS` by the agent
+  (`agent/lib/users.js`, `agent/lib/audit.js`) via the `sqlite3`
+  CLI. Client data needs no migration — it lives in files.
 
 ## 11. Deployment and operations
 
@@ -351,21 +394,32 @@ Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
   `journalctl -u wireguard-agent`; backups in `<base>/backups/`.
 - **Monitoring / alerting:** none in Phase 1.
 - **Backup / restore:** copy `<base>/` (config, clients, exports,
-  backups, DB in SQLite mode). Restore by copying it back and running
+  backups, `users.db`, `audit.db`). Restore by copying it back and running
   `wg sync`.
-- **Upgrade / rollback procedure:** re-run `install.sh` on a fresh
-  host — it keeps an existing server key and backs up `wg0.conf`.
-  On a host that already runs WireGuard with peers, `install.sh`
-  refuses to run at all (existing-config guard, see section 13);
-  adopt it with `scripts/migrate.sh` instead. Roll back by
-  restoring a backup from `<base>/backups/` and running `wg sync`.
+- **Upgrade / rollback procedure:** `update.sh` is the only supported
+  way to move an installed host to a new version — see
+  [docs/UPDATE.md](UPDATE.md). It backs up first to
+  `<base>/backups/update-<timestamp>/`, replaces only code, never
+  restarts `wg-quick` or touches `wg0.conf`, and verifies with a real
+  check (`wg status`, plus the agent health endpoint when the GUI is
+  on). There is no automatic rollback: on a failed verification the
+  backup path is reported and the user restores it by hand (copy the
+  backup's `installer.conf` / `wg0.conf` / `clients/` back and the
+  `previous-tree/` over the installed tree, then restart the agent/GUI
+  services). Re-running `install.sh` on an existing installation is
+  refused. On a host that already runs WireGuard with peers,
+  `install.sh` refuses as well (existing-config guard, see section 13);
+  adopt it with `scripts/migrate.sh` first, then install on top.
 - **Remote install:** `install.sh` is its own bootstrap (like
   docker-watchdog): `curl -fsSL
   https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/install.sh
   | sudo bash` downloads the repo tarball (`WG_INSTALL_REF`,
-  default `main`), extracts it to a temp directory and runs the
-  installer from there. One tarball = one consistent snapshot.
-  Order: download → existing-config guard → prompts/apt/writes.
+  default `main`), extracts it to `./wireguard-installer` in the
+  directory where the one-liner runs (never under `/tmp`) and runs
+  the installer from there. The extracted tree is always kept —
+  on success and on every abort path. One tarball = one consistent
+  snapshot. Order: download → existing-config guard →
+  prompts/apt/writes.
 
 ## 12. Testing strategy
 
@@ -377,9 +431,8 @@ Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
   the mocks. No real interface is created.
 - Covered: add/list/revoke in file mode, auto name/IP allocation,
   duplicate and invalid name rejection, revoke confirmation,
-  doctor/sync drift repair, backup creation, SQLite add/list/revoke,
-  file-to-SQLite migration, installer dry run, SQLite fallback when
-  the `sqlite3` binary is missing, CLI surface (`--help`, `--version`,
+  doctor/sync drift repair, backup creation, installer dry run,
+  CLI surface (`--help`, `--version`,
   `server show` without leaking keys), installer dry run with GUI
   on/off (agent files always installed, service state recorded),
   `wg gui on/off` toggling the mocked service state, and the agent
@@ -388,7 +441,9 @@ Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
   read-only, claimed superadmin role ignored, must-change-password
   gate, password-change revocation, reset-token single use, token
   rotation, missing identity secret failing closed, private keys
-  never in responses or logs).
+  never in responses or logs). `sqlite3` is required by the
+  agent/GUI tests because `users.db` and `audit.db` are SQLite
+  databases accessed via the CLI.
 - Covered in Phase 3: the Express backend end to end with the real
   agent (login wrong password 401, no session 401, must-change
   gate 403, session cleared after password change, logout clears
@@ -407,7 +462,11 @@ Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
   write the server address with the CIDR prefix, not `/32`), and
   the remote bootstrap (tarball download from a local `file://`
   tarball, guard still fires; local clones never attempt a
-  download).
+  download; the tree lands in `$CWD/wireguard-installer` and is
+  always kept; a re-run replaces a previous download recognised
+  by its marker, a foreign directory of that name aborts
+  untouched; a non-writable working directory aborts before
+  downloading).
 - Not covered in Phase 3: a real WireGuard interface on a live host,
   systemd integration on a live host, the installer with real `apt`,
   the agent running as a real systemd service, the GUI backend as a
@@ -417,13 +476,12 @@ Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
 
 | Date | Decision | Rationale | Consequences |
 |---|---|---|---|
-| 2026-12-09 | Files are the default storage | Simplest, debuggable with `cat`, matches the original script | SQLite is opt-in only |
-| 2026-12-09 | In SQLite mode the DB is the truth, `wg0.conf` is generated | A web UI needs structured queries; WireGuard only reads files, so a single sync path is the bridge | Hand edits to `wg0.conf` are overwritten in SQLite mode; generated files carry a "do not edit" header |
+| 2026-12-09 | Files are the only storage for WireGuard clients | Simplest, debuggable with `cat`, matches the original script; SQLite client storage was removed entirely | SQLite survives only where the GUI needs it: `users.db` (GUI users) and `audit.db` (audit log), both via the `sqlite3` CLI |
 | 2026-12-09 | Only the base path is asked in the installer | Fewer questions, no inconsistent paths | All sub-paths are derived from `BASE` |
 | 2026-12-09 | `wg syncconf` first, `wg set` as fallback | `syncconf` replaces the peer set without tearing the tunnel down | On old `wg` versions the fallback sets peers one by one |
 | 2026-12-09 | Config parsed as data, never sourced | A crafted config cannot execute code | Only known keys are accepted |
 | 2026-12-09 | Small Bash modules, one responsibility each | Follows the maralex development standard | More files, but each is independently testable |
-| 2026-12-09 | No web UI in Phase 1 | CLI + storage first; the UI docks on the SQLite/sync layer later | UI work is a separate phase |
+| 2026-12-09 | No web UI in Phase 1 | CLI + storage first; the UI (Phase 3) docks on the privileged agent and works with file storage | UI work is a separate phase |
 | 2026-12-09 | Agent is a Node.js stdlib-only service on 127.0.0.1:51822 | No dependencies to audit; 51820 is WG UDP, 51821 is the TailAdmin demo port | Express (Phase 3) talks to it over localhost with a token |
 | 2026-12-09 | Dual-Check: Express pre-checks, agent re-checks authoritatively with a signed identity (HMAC) | A boolean from the caller is forgeable; the broker must re-check live state, same principle as docker-watchdog | The agent loads user + permissions from users.db on every request; the role in the token is never trusted |
 | 2026-12-09 | install.sh ALWAYS installs the agent, service runs only with GUI on | The agent is part of the installation; the GUI choice is only about running it | GUI off leaves the service installed but disabled/stopped |
@@ -432,7 +490,10 @@ Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
 | 2026-12-09 | TailAdmin React template, trimmed | The full template is 21 MB with ~40 dependencies (charts, maps, calendar) this GUI never uses | Only the 11 UI components actually used were vendored; demo pages/charts/maps/i18n were left out |
 | 2026-12-09 | Stateless identity tokens (15 min) + password-change revocation, no server-side sessions | No session store to maintain or leak; revocation via expiry and `password_changed_at` | No logout endpoint — Express discards the token client-side |
 | 2026-12-09 | install.sh aborts on an existing wg0.conf with peers, never overwrites it | A fresh install rewrites wg0.conf ([Interface] only); on a running host that would delete every peer and kill all tunnels | Existing installs are adopted with scripts/migrate.sh; the guard runs twice (before prompts, and after the base path was entered) |
-| 2026-12-09 | install.sh is its own remote bootstrap (tarball download, like docker-watchdog) | One-liner installs must work without a clone; one tarball = one consistent snapshot, no per-file fetches | Remote mode needs curl + tar; order is download → guard → prompts/apt/writes; `WG_INSTALL_REF` selects the ref |
+| 2026-12-09 | Peers are adopted automatically by scripts/migrate.sh | Hand-made peers on a v1 host already have a client directory with their keys; matching by public key needs no question per peer | Adoption rewrites only the comment line above the peer block to `# Client: <name>` (original comment preserved below the marker); peers without a matching directory stay unmanaged unless adopted via `--adopt` or interactively; `--force` re-adopts still-unmanaged peers on an already-migrated install |
+| 2026-12-09 | install.sh is first-time install only; migrate and install are separate one-liners, one job each | One script doing migrate + install hid what was happening (the old A/B flow) and asked the installer to decide about a live WireGuard config | `scripts/migrate.sh` (own one-liner) adopts the install; `install.sh` then detects the adopted install and installs CLI/agent/GUI on top; an install with the CLI already present is refused and points at `update.sh` |
+| 2026-12-09 | update.sh is the only way to move an installed host to a new version | Re-running install.sh cannot tell a fresh install from an update: it would re-ask every question and leave the running agent/GUI on the old code (`systemctl enable --now` does not restart an already-active service) | Version check (`sort -V`), downgrade refusal unless `--allow-downgrade`, plan + one confirmation, backup first, only code replaced, agent/GUI restart only when enabled/running, `wg-quick` never restarted, verification with `wg status` + agent health, no automatic rollback |
+| 2026-12-09 | install.sh is its own remote bootstrap (tarball download, like docker-watchdog) | One-liner installs must work without a clone; one tarball = one consistent snapshot, no per-file fetches | Remote mode needs curl + tar; order is download → guard → prompts/apt/writes; `WG_INSTALL_REF` selects the ref; the tree is extracted to `$PWD/wireguard-installer` and always kept (never under /tmp, never cleaned up) |
 | 2026-12-09 | Fresh installs write the server address with the CIDR prefix (/24), not /32 | /32 on the server's own interface address was wrong | No effect on existing configs (the guard prevents rewrites) |
 
 ## 14. Known constraints and technical debt
@@ -446,7 +507,8 @@ Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
 - **Constraint:** In file mode the peer list for `wg list` is parsed
   from `wg0.conf` with awk.
   **Impact:** Fragile if the config is hand-edited in an unexpected shape.
-  **Possible future action:** SQLite mode avoids this entirely.
+  **Possible future action:** Derive the list from the client directories
+  instead of parsing `wg0.conf`.
 - **Constraint:** The installer writes NAT `PostUp`/`PostDown` rules
   only when a default route is found.
   **Impact:** On hosts without a default route, forwarding rules must
@@ -478,7 +540,7 @@ Derived from `BASE`: `<base>/<if>.conf`, `<base>/clients`,
 
 | Date | Change | Notes |
 |---|---|---|
-| 2026-12-09 | Phase 1 created | Installer, modular CLI, file + SQLite storage, docs, mocked tests |
+| 2026-12-09 | Phase 1 created | Installer, modular CLI, file + SQLite storage (SQLite client storage was later removed — see §13; only `users.db` + `audit.db` remain), docs, mocked tests |
 | 2026-12-09 | Phase 2 created | Privileged agent (Node stdlib), Dual-Check identity, permission system foundation, GUI toggle, agent API tests |
 | 2026-12-09 | Phase 3 created | Web GUI: Express backend (unprivileged, session + revocation, Dual-Check part 1) + React 19 app on a trimmed TailAdmin React template, mobile-first tables, GUI API tests, frontend build test, phone-width browser check |
 | 2026-12-09 | Phase 3 extension: GUI users, i18n, editable settings | `/users` page (superadmin, Dual-Check, audit-logged, last login), `wg user set-role`, editable `/settings` via the agent (atomic write, backup, IP-forwarding application, restart reporting, confirmed restart-services), i18n de/en/ru with react-i18next (German default, English fallback), 381 tests green, phone-width check incl. `/users` + `/settings` |

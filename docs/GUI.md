@@ -18,7 +18,14 @@ Browser --HTTPS/HTTP--> Express (127.0.0.1:51823, wireguard-gui user)
 - **Express is unprivileged.** It runs as the `wireguard-gui`
   system user (systemd unit `web/wireguard-gui.service`), never
   as root. It never calls `wg`, `systemctl` or `journalctl` and
-  never writes `wg0.conf`.
+  never writes `wg0.conf`. Its code trees
+  (`/usr/local/lib/wireguard-installer/web` and `.../agent`)
+  are therefore world-readable (dirs 755, files 644 — set
+  deterministically by the installer and `update.sh`, never
+  left to source modes or umask), while `<base>` is 710
+  traverse-only for the `wireguard-gui` group and
+  `installer.conf` + the three secrets are 640 group — see
+  `docs/SECURITY.md` (permission model).
 - **The agent is the only privileged component** (see
   `docs/AGENT.md`). It calls the existing `wg` CLI.
 
@@ -67,13 +74,19 @@ The backend listens on `127.0.0.1:51823` by default
 localhost, or inside the WireGuard network when `GUI_BIND` is
 set to the tunnel IP. There is no TLS on the backend socket:
 reach it over localhost or through the tunnel, never on a public
-port without a reverse proxy that adds TLS.
+port without a reverse proxy that adds TLS — see
+[docs/REVERSE-PROXY.md](docs/REVERSE-PROXY.md) for a complete
+nginx example (`TRUST_PROXY=yes`, `APP_URL`,
+`proxy_pass http://127.0.0.1:51823`).
 
 ### Secrets the backend needs
 
 Three files under `<base>` (created by the installer / `wg gui
 on`, mode 600, group `wireguard-gui` + 640 so the unprivileged
-backend user can read them):
+backend user can read them — granted at creation time by the
+agent itself and re-granted on every `wg gui on`, so a token
+created after the install-time grant never locks the backend
+out):
 
 | File | Purpose |
 |---|---|
@@ -304,12 +317,15 @@ unreachable. Nothing restarts automatically after a save.
 
 **Not editable in the GUI, on purpose:** `AGENT_BIND` (the
 agent stays localhost — the field is shown locked, and the API
-rejects any change with 400 `not_editable`), `BASE` and
-`STORAGE_MODE` (they move data — server-side operations with a
-migration, never a silent GUI edit), `WG_IF` / `NETWORK_CIDR` /
+rejects any change with 400 `not_editable`), `BASE` (it moves
+data — a server-side operation, never a silent GUI edit),
+`WG_IF` / `NETWORK_CIDR` /
 `SERVER_IP` / `LISTEN_PORT` (they change the tunnel itself; a
 wrong value strands every client), `GUI_ENABLED` (use
-`wg gui on/off`). Unknown keys answer 400 `unknown_setting`.
+`wg gui on/off`). `STORAGE_MODE` is not a setting anymore: file
+storage is the only client storage, and an old `STORAGE_MODE`
+line in `installer.conf` is ignored (unknown key). Unknown keys
+answer 400 `unknown_setting`.
 
 **Reverse proxy:** `TRUST_PROXY=yes` only makes Express trust
 the `X-Forwarded-*` headers so the GUI sees the real client IP
@@ -524,7 +540,7 @@ and proxies `/api` to the backend.
   (single use, no hash leaked), `last_login_at` stamped on
   login, no password/reset-token hashes in the user list;
   settings write (superadmin 200, admin/viewer 403, invalid
-  values / `AGENT_BIND` / `BASE` / `STORAGE_MODE` / unknown key
+  values / `AGENT_BIND` / `BASE` / unknown key
   → 400, atomic save + backup, fresh re-read, IP forwarding
   applied via the `sysctl` mock + NAT rules in `wg0.conf`,
   failure path reported as `apply_failed`, restart-services
@@ -554,7 +570,7 @@ and proxies `/api` to the backend.
   `51823` publicly without authentication in front of it.
 - Settings are read-only in the GUI for every role except
   superadmin; only superadmin writes them. Changing `WG_IF`, `NETWORK_CIDR`,
-  `SERVER_IP`, `LISTEN_PORT`, `BASE` or `STORAGE_MODE` is a
+  `SERVER_IP`, `LISTEN_PORT` or `BASE` is a
   server-side operation, never a GUI edit.
 - No live-host verification yet (real systemd, real interface,
   real install on node1) — same as Phase 1/2.
