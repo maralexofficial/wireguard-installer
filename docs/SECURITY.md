@@ -1,0 +1,369 @@
+# Security
+
+## Model
+
+- The CLI runs as root and only as root. `umask 077` is set in every
+  entry point.
+- Keys and server configuration are mode 600; client, export and
+  backup directories are mode 700.
+- Configuration is data (`key=value`), parsed and never sourced or
+  executed. Only known keys are accepted.
+- No host, IP, endpoint, password or key is hardcoded in the code.
+  Documentation and tests use example values only.
+
+## Input validation
+
+- Client names: 1–32 characters, letters, digits, hyphen, underscore.
+- IPs, CIDR, ports and endpoints are validated before use.
+- Public keys are validated with a regex (44 base64 characters) before
+  being passed to `wg set`.
+- Private keys are generated with `wg genkey`, never printed, never
+  logged, and never passed on a command line in a way that shows up
+  in process listings beyond the generating process itself.
+
+## Change safety
+
+- A lock file (`/run/lock/wg-client-manager.lock`) serialises all CLI
+  invocations, so two concurrent runs cannot corrupt the config.
+- `wg0.conf` is backed up with a timestamp before every change.
+- A regenerated config is validated with `wg-quick strip` in a temp
+  directory before it is installed or applied. A failed validation
+  leaves the old config untouched and rolls the storage change back.
+- Revoking a client and deleting the base directory on uninstall both
+  require typing `YES` explicitly.
+
+## SQLite mode
+
+- The database file is mode 600. In SQLite mode it contains private
+  keys — treat it like a key file. Back it up only to trusted storage.
+- SQLite input is escaped (`sql_escape`) and built from validated
+  values only; client names cannot break out of a query.
+
+## The privileged agent (Phase 2)
+
+The agent (`agent/`, Node.js stdlib only) is the ONLY component
+that performs privileged WireGuard operations, and it does so only
+through the existing `wg` CLI — it never re-implements client
+add/revoke/config generation, and never touches `wg0.conf`
+directly. It is the broker of this project, same model as
+docker-watchdog: a tiny privileged component with a narrow
+allowlist, while the GUI backend (Express, Phase 3) runs
+unprivileged. See `docs/AGENT.md` for the full reference.
+
+- **Always installed, runs only with the GUI.** `install.sh`
+  always installs the agent files and the systemd unit. With the
+  GUI off the service is disabled and stopped; with the GUI on it
+  is enabled and started. `wg gui on|off` toggles it afterwards.
+- **Local only.** Binds to `127.0.0.1:51822` by default (never
+  `51820`, the WireGuard UDP port, and never `51821`). No public
+  exposure.
+- **Runs as root only because it must.** It calls `wg`,
+  `wg-quick` and `systemctl`. The unit hardens what it can
+  (`NoNewPrivileges`, `PrivateTmp`, `ProtectHome`). The CLI works
+  without the agent; the agent is only the bridge for the GUI.
+- **Agent token.** Every `/api/v1/*` route needs
+  `Authorization: Bearer <token>`. The token is stored ONLY as a
+  SHA-256 hash in `<base>/agent-token.hash` (mode 600) and shown in
+  full only once at creation/rotation (`wg agent token-create` /
+  `token-rotate`). Missing/wrong token → 401, no action taken.
+  Token creation/rotation is a local root CLI command, never an
+  API call.
+- **Allowlist only.** The agent accepts only the routes in
+  `docs/AGENT.md`. No arbitrary shell, no arbitrary file
+  read/write, no arbitrary `wg`/`systemctl` arguments. All
+  processes are spawned with `execFile` and an explicit argv
+  array — never a shell. All inputs are validated at the boundary
+  (name `^[a-zA-Z0-9_-]{1,32}$`, public key
+  `^[A-Za-z0-9+/]{43}=$`, confirm `YES` for revoke/restart/export).
+- **Fail-closed.** Missing token file, missing identity secret,
+  missing config, or a failed CLI/sync call → the agent refuses
+  and leaves WireGuard untouched. Never a fallback around the
+  agent.
+- **Private keys are never logged** and never returned in JSON
+  except in the one-time export download (valid token + identity +
+  `?confirm=YES`).
+
+## Dual-Check (permission enforcement)
+
+Decided by Alex (2026-12-09), same principle as docker-watchdog:
+Express checks first (login/session, role, permission — for UX and
+an early 403), and **the agent checks authoritatively**.
+
+The agent gets **no boolean** from Express. It gets a signed user
+identity — a short-lived token (15 min) that Express signs with a
+shared secret (HMAC-SHA256, `<base>/agent-identity-secret`, mode
+600). The agent verifies the signature itself, then loads the user
+and their permissions from `users.db` and checks the permission
+for exactly this action. A forged `allowed: true` flag or a
+`role: "superadmin"` claim in the token changes nothing: the
+database decides, a uid that does not exist is rejected, and a
+role mismatch is audit-logged. Tokens expire after 15 minutes, and
+a password change invalidates every token issued before it. No
+direct agent call without a signed identity is accepted, except
+`/health` and the login/reset entry points; internal CLI admin
+commands as root are separate and never go through HTTP.
+
+Known limitation, documented not hidden: whoever holds the
+signing secret can impersonate any *existing* user (the HMAC only
+proves the token came from a secret holder). They cannot invent
+permissions — the agent re-loads role and permissions from its own
+database on every request — and the audit log records the uid for
+every action. Keep the secret with Express only, mode 600, and
+rotate it (`wg agent identity-secret-rotate`) if Express is ever
+compromised.
+
+## Users and permissions
+
+- Peers and users are strictly separate: peers live in the client
+  registry, users in the separate `<base>/users.db` (mode 600).
+  Creating a peer never creates a login.
+- **The agent checks PERMISSIONS, never roles.** Roles are only
+  bundles of permissions: a role is a name in the `roles` table
+  plus rows in `role_permissions` (both in `users.db`). The agent
+  resolves user → role → permissions fresh from the database on
+  every request; a role change — or a brand-new role added as
+  data (`wg user create-role`) — never needs an agent code
+  change. The single check is `hasPermission()` in
+  `agent/lib/permissions.js`.
+- Canonical permissions (25, same list in `docs/AGENT.md` and
+  `agent/lib/permissions.js` — no synonyms):
+  `auth:login`, `dashboard:read`, `account:read`, `profile:update`,
+  `email:update`, `password:update`, `users:read`, `users:create`,
+  `users:update`, `users:delete`, `users:reset-password`,
+  `clients:read`, `clients:create`, `clients:delete`,
+  `clients:export`, `server:read`, `server:start`, `server:stop`,
+  `server:restart`, `server:logs`, `server:sync`, `server:doctor`,
+  `settings:read`, `settings:write`.
+- Standard roles (the only four seeded by default):
+  `user` (log in, see the dashboard, manage only their own
+  account), `manager` (everything `user` has, plus `users:*` and
+  `clients:*` — no server, no settings), `developer` (everything
+  `user` has, plus `server:*` — ONLY the server, no clients, no
+  users, no settings), `superadmin` (wildcard permission `*`:
+  everything, including permissions invented later — it is a
+  permission, not a code special-case).
+- Ownership: a `user` may read and change ONLY their own account
+  (profile, e-mail, password). The account routes act on the
+  signed identity user only — there is no way to address
+  another user's account through them. Changing someone else's
+  account needs `users:update` (manager/superadmin).
+- **E-mail is required for every user.** `users.email` is NOT
+  NULL + unique, case-insensitive (stored lower-cased). Every
+  creation path — `wg user create` and `/users` — requires a
+  valid e-mail; an empty e-mail is rejected and an existing
+  address can never be cleared. The e-mail is contact data AND
+  the destination for password-reset mails (see below).
+- No self-registration in the GUI. New users only via the CLI
+  (`wg user create <username> --role <role> --email <mail>`,
+  root only, only when `GUI_ENABLED=yes`) or via the GUI
+  (`/users`, manager/superadmin) — both write the same
+  `users.db` with the same guards. New roles are data too:
+  `wg user create-role <role> --permissions <p1,p2,...>`
+  registers a role; the agent enforces its permissions from the
+  database immediately.
+- **Initial superadmin (example data):** username `superadmin`,
+  initial password `superadmin`, e-mail `superadmin@local`.
+  These are fixed example data, documented in the README and
+  here, and MUST be changed on first login. The account is
+  created on first GUI activation, the password is hashed, and
+  `must_change_password=1` — the agent refuses everything
+  except a password change and an e-mail change until both are
+  done. The first-login change page can be skipped, but only
+  with an explicit confirmation (the skip is audit-logged as
+  `first-login-skipped`, with who skipped and when); after a
+  confirmed skip the page never comes back and the initial
+  password stays deliberately active. The credentials are
+  printed once in the agent/GUI log at the first GUI start
+  ("Initial superadmin login: superadmin / superadmin — change
+  on first login") and never again; no token or secret is
+  printed next to them.
+- Passwords are hashed with scrypt (Node stdlib); never stored or
+  logged in plaintext. Minimum length 8. Login is rate-limited
+  (5 failures / 10 min / username → 429).
+- User management actions are audit-logged by the agent
+  (`user-create`, `user-role-change`, `user-delete`,
+  `user-reset-token`) with the acting user — never with a
+  password or token. The user list API never returns password
+  hashes or reset-token hashes.
+- The agent stamps `last_login_at` on every successful login.
+  It is display data only, never used for authorisation.
+- Forgot password, two paths, one token mechanism. The CLI path:
+  `wg user reset-password <username>` prints a one-time token
+  (valid 1 hour, single use); the token is handed out of band.
+  A superadmin can issue the same token from the GUI (`/users` →
+  "Reset password"); it is the same `createResetToken` flow and
+  the same consuming endpoint — no second reset mechanism
+  exists. The token is returned once and never logged (the audit
+  entry records only who issued it, for whom). The e-mail path:
+  when SMTP is configured, the user enters their e-mail on
+  `/forgot-password` and the backend sends the same one-time
+  token by e-mail. **No user enumeration:** the response is the
+  same generic message whether the address belongs to a user or
+  not, and no token is created and no mail is sent for an unknown
+  address. The forgot-password request is rate-limited (5 per
+  address per 10 minutes → 429).
+- **SMTP secret handling.** The SMTP password is a secret and is
+  treated like the agent token: it lives in its own file
+  `<base>/smtp-password` (mode 600), never in `installer.conf`,
+  never in a settings API response (the API returns only
+  `password_set`), never in any log, and never in a backup of
+  `installer.conf`. The SMTP host/port/user/from/TLS mode are
+  ordinary settings (validated: host format, port 1–65535,
+  from-address format, TLS mode `none`/`STARTTLS`/`TLS`) and
+  are saved atomically with a backup like all other settings.
+  The "Send test e-mail" action is superadmin-only
+  (`settings:write`), needs a confirm, is rate-limited (5 per
+  10 minutes per user → 429) and audit-logged; it reports the
+  real SMTP error on failure, without leaking credentials.
+
+## GUI settings (editable)
+
+- Settings are written only by the privileged agent, never by
+  Express (unprivileged) and never by the browser. Every write
+  needs `settings:write` (superadmin only) on both sides of the
+  Dual-Check and is audit-logged with old→new values — no
+  secrets are among the editable settings, and none are logged.
+- Every value is validated before it is written (URL format,
+  port ranges, `yes`/`no`, bind address restricted to localhost
+  or private IPs). Unknown or non-editable keys are rejected
+  (400). The file is written atomically (temp file + rename,
+  backup first) and parsed as data, never executed — a crafted
+  value is stored verbatim and can never become code or a path
+  (e.g. a title containing `../` is just a title).
+- `AGENT_BIND` cannot be changed in the GUI at all: the agent
+  stays localhost, so no setting can make the privileged agent
+  publicly reachable. `GUI_BIND` rejects `0.0.0.0` and public
+  IPs for the same reason.
+- `TRUST_PROXY=yes` makes Express trust `X-Forwarded-*`
+  headers. Only enable it behind a real reverse proxy: without
+  one, any client could spoof its IP in those headers. No proxy
+  configuration is generated by this setting.
+- IP forwarding is applied with `sysctl` exactly like
+  `install.sh` does. If applying fails, the value is still saved
+  (the file is the source of truth) but the response reports
+  `apply_failed` — the GUI must show that, never a plain
+  success.
+
+## Future web interface
+
+The web UI (Phase 3) runs unprivileged and never as root. It never
+writes `wg0.conf` directly and never calls `wg`, `systemctl` or
+`journalctl` directly — it talks to the agent over localhost with
+the agent token, and signs a user identity token for every
+request. Authentication and authorisation are enforced
+server-side, not by hiding buttons in the UI. The UI is only
+reachable on localhost or inside the WireGuard network, never on
+a public port without authentication. Live status comes from
+`wg show <if> dump`; logs come from
+`journalctl -u wg-quick@<if>`. Neither is stored in SQLite, except
+an audit log of who changed what.
+
+## Web GUI (Phase 3)
+
+See `docs/GUI.md` for the full reference. In short:
+
+- **Express backend, unprivileged.** Runs as the `wireguard-gui`
+  system user (`web/wireguard-gui.service`), binds to
+  `127.0.0.1:51823` by default. No TLS on the socket — reach it
+  via localhost, the WireGuard tunnel, or a reverse proxy with
+  TLS. Never expose `51823` publicly without authentication in
+  front of it.
+- **The browser never talks to the agent** and never sees the
+  agent token. The plain token lives in `<base>/agent-token`
+  (mode 600, group `wireguard-gui` 640 after install) so the
+  backend can authenticate to the agent — same trust level as
+  the identity secret. The hash file is unchanged.
+- **Login session:** HMAC-signed httpOnly cookie, 8 h TTL, no
+  server-side session store — but a revocation list
+  (`<base>/express-session-revocations.json`, mode 600): logout
+  revokes that token, password change/reset revokes every
+  session of the user. A stolen cookie stays usable until its
+  expiry unless the user logs out or changes their password.
+- **Dual-Check, part 1:** Express checks login + permission on
+  every route (early 403); the agent re-checks authoritatively.
+  The UI hiding actions is UX only.
+- **Private keys:** only the export response carries one, only
+  with an explicit confirm, only to the requesting user. The QR
+  code is generated locally in the browser.
+- **DELETE confirm:** `?confirm=YES` (query), because chunked
+  DELETE bodies without `Content-Length` are dropped by
+  Express's JSON parser — a body confirm is unreliable. The
+  agent still gets `{"confirm":"YES"}` in the body from
+  Express (Node fetch sets `Content-Length`).
+
+## Audit / security gate (Phase 2)
+
+Verified locally on 2026-12-09 with mocked tools (see `tests/run.sh`):
+syntax checks, `node --check` on the agent, shellcheck skipped (not
+installed in this VM — reported, not faked), mocked behaviour tests
+including the agent API end to end (401/403/404/405, forged
+booleans and signatures, expired identities, wrong-role and
+claimed-role rejection, must-change-password gate, password-change
+revocation, reset-token single use, token rotation, missing
+identity secret failing closed, private keys never in responses or
+logs), GUI on/off service-state tests, and installer dry-run tests
+for both GUI choices.
+
+## Audit / security gate (Phase 3)
+
+Verified locally on 2026-12-09 with mocked tools (see `tests/run.sh`,
+295 passed, 0 failed): everything from the Phase 2 gate, plus
+shellcheck clean (`-S warning`), the Express backend end to end
+with the real agent (login 401, no session 401, must-change
+gate 403, session cleared after password change, logout clears
+the session, user write 403, permission matrix per route,
+shell injection rejected, export/revoke confirm rules,
+reset-token single use, agent unreachable → 502, no private
+key in list responses), the frontend build (`tsc -b && vite
+build`), installer dry-run for the web GUI files and service
+state, and a real browser login at 390px width (dashboard,
+clients, server pages; page scrollWidth ≤ 390; tables scroll
+inside their container).
+
+Two real bugs were found and fixed during Phase 3 testing (see
+`docs/GUI.md` and `docs/ARCHITECTURE.md` §13):
+
+- A self-contained session cookie survived password change and
+  logout — fixed with a server-side revocation list.
+- A DELETE body confirm was silently dropped (chunked body
+  without `Content-Length`) — fixed by moving the confirm to a
+  query parameter.
+
+NOT verified in Phase 3 and still open:
+
+- A real install on a live host (real `apt`, real systemd, real
+  WireGuard interface, real agent process and real GUI backend
+  as services).
+- The installer on a host without a default route (NAT rules are skipped
+  there, with a warning).
+- `wg syncconf` fallback behaviour on old `wireguard-tools` versions.
+
+## Audit / security gate (Phase 3 extension: GUI users, i18n, editable settings)
+
+Verified locally on 2026-12-09 with mocked tools (see `tests/run.sh`,
+381 passed, 0 failed — up from 295): everything from the Phase 3
+gate, plus the GUI user API end to end (role change 200/403/400,
+GUI-issued reset token single use, `last_login_at` stamped on
+login, no password/reset-token hashes in any user response),
+the settings API end to end (superadmin-only writes, invalid
+values / `AGENT_BIND` / `BASE` / `STORAGE_MODE` / unknown key →
+400, path-looking values stored as data, atomic save + backup,
+fresh re-read, IP forwarding applied via a mocked `sysctl` +
+NAT rules in `wg0.conf`, the failure path reported as
+`apply_failed`, restart scheduled via a mocked `systemctl`,
+audit entries for user and settings actions, no reset token in
+the audit log), the CLI `wg user set-role` (incl. the
+last-superadmin guard), the i18n parity check (de/en identical
+per namespace, ru complete, no empty values), and a real browser
+login at 390px width (dashboard, clients, server, users,
+settings; page scrollWidth = 390 everywhere; the users table
+scrolls inside its container).
+
+Two test bugs (not product bugs) were found and fixed during
+this run: the IP-forwarding test posted `yes` when the fixture
+already contained `yes` (a no-op — the test now flips to `no`
+first), and the restart test grepped the wrong mock log filename.
+
+NOT verified here and still open (same as Phase 3): no live-host
+verification, and the Russian translations were written by the
+agent, not a native speaker.

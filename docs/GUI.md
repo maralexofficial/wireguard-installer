@@ -1,0 +1,563 @@
+# Web GUI (Phase 3)
+
+Express.js backend + React 19 app for wireguard-installer. The GUI
+does the same things as the CLI (add/list/revoke/export clients,
+server start/stop/restart, logs, sync, doctor, user management) —
+through the privileged agent only.
+
+## Architecture
+
+```text
+Browser --HTTPS/HTTP--> Express (127.0.0.1:51823, wireguard-gui user)
+  Express --agent token + signed identity--> Agent (127.0.0.1:51822, root)
+    Agent --execFile--> wg CLI --> WireGuard
+```
+
+- **The browser never talks to the agent.** It talks only to
+  Express (`/api`). The agent token never leaves the server.
+- **Express is unprivileged.** It runs as the `wireguard-gui`
+  system user (systemd unit `web/wireguard-gui.service`), never
+  as root. It never calls `wg`, `systemctl` or `journalctl` and
+  never writes `wg0.conf`.
+- **The agent is the only privileged component** (see
+  `docs/AGENT.md`). It calls the existing `wg` CLI.
+
+## Files
+
+| Path | Purpose |
+|---|---|
+| `web/server/server.js` | Entry point: load config/secrets, listen. |
+| `web/server/app.js` | Express app factory (used by tests too). |
+| `web/server/lib/config.js` | `installer.conf` as data + secret files. |
+| `web/server/lib/session.js` | HMAC-signed login session cookie (8 h). |
+| `web/server/lib/revocations.js` | Session revocation list (logout / password change). |
+| `web/server/lib/agentClient.js` | The only agent caller (token + fresh signed identity). |
+| `web/server/lib/auth.js` | Login + permission middleware (Dual-Check, part 1). |
+| `web/server/lib/validate.js` | Boundary validation, mirrors the agent. |
+| `web/server/routes/` | One file per area: `auth`, `clients`, `server`, `users`, `settings`. |
+| `web/wireguard-gui.service` | systemd unit template for the backend. |
+| `web/frontend/` | React 19 + TypeScript + Vite + Tailwind v4 app. |
+| `web/frontend/src/locales/` | Translations: `<lang>/<namespace>.json` (`de`/`en`/`ru` × `common`/`auth`/`dashboard`/`clients`/`server`/`settings`/`users`). |
+| `web/frontend/src/lib/i18n.ts` | i18next setup: lazy per-language/per-namespace loading, German default, English fallback, `localStorage` persistence. |
+| `web/frontend/src/components/ui/` | Vendored TailAdmin React components (see below). |
+| `web/frontend/src/components/` | Our components: Layout, DataTable, ConfirmDialog, Toast, StatCard, QrCode, LanguageSwitcher. |
+| `web/frontend/src/pages/` | One file per route (see below), including `Users` (superadmin user management). |
+| `web/frontend/src/lib/` | `api.ts` (typed API client), `permissions.ts`, `auth.tsx`, `i18n.ts`. |
+| `agent/lib/settings.js` | GUI-editable settings: validation, atomic `installer.conf` write, IP-forwarding application, restart reporting. |
+| `agent/lib/users.js` | `users.db`: roles, scrypt hashes, reset tokens, last login. |
+| `tests/i18n-check.js` | Translation key parity (de/en identical, ru subset). |
+| `tests/mocks/sysctl` | Mock for IP-forwarding application (`WG_MOCK_SYSCTL_FAIL=1` makes it fail). |
+| `lib/web.sh` | Installer/CLI helpers: install the GUI, grant secret access, `wg web ...`. |
+
+## Setup / enabling
+
+`install.sh` **always installs the GUI files** (backend +
+frontend build + unit), like the agent files. The services only
+run when the GUI is enabled:
+
+```sh
+sudo ./install.sh          # answer "Use the web GUI?" with yes/no
+sudo wg gui on             # enable later (starts agent + GUI backend)
+sudo wg gui off            # disable (stops both, files stay installed)
+sudo wg web status         # backend state
+```
+
+The backend listens on `127.0.0.1:51823` by default
+(`GUI_BIND`/`GUI_PORT` in `installer.conf`). It is reachable on
+localhost, or inside the WireGuard network when `GUI_BIND` is
+set to the tunnel IP. There is no TLS on the backend socket:
+reach it over localhost or through the tunnel, never on a public
+port without a reverse proxy that adds TLS.
+
+### Secrets the backend needs
+
+Three files under `<base>` (created by the installer / `wg gui
+on`, mode 600, group `wireguard-gui` + 640 so the unprivileged
+backend user can read them):
+
+| File | Purpose |
+|---|---|
+| `<base>/agent-token` | Plain agent token (Express authenticates to the agent). Written by `wg agent token-create` / `token-rotate` next to the hash; never printed except once at creation/rotation, never logged. Same trust level as the identity secret. |
+| `<base>/agent-identity-secret` | Shared HMAC secret; Express signs a fresh identity token for every agent call. Rotated with `wg agent identity-secret-rotate` — Express re-reads the file on every call, no restart needed. |
+| `<base>/express-session-secret` | HMAC secret for the login session cookie. Created by the installer, or by Express on first start when the directory is writable. |
+| `<base>/express-session-revocations.json` | Session revocation list (see below). Created on first logout/password change. |
+
+If the agent token file is missing, Express refuses to start
+(fail-closed). If the identity secret is unreadable, agent calls
+fail with 503 `identity_unavailable` (the agent fails closed).
+
+## Authentication and permissions (Dual-Check)
+
+Login (`POST /api/auth/login`) is verified by the agent against
+`users.db` (scrypt hashes, 5 failed attempts / 10 min → 429).
+On success Express issues an HMAC-signed session cookie
+(`wg_session`, httpOnly, SameSite=Lax, 8 h, no server-side
+session store). For every agent call Express signs a **fresh**
+short-lived identity token (15 min, HMAC with the shared
+secret) and sends it as `X-Agent-Identity` together with the
+agent token. The agent verifies the signature itself, re-loads
+the user and permissions from `users.db`, and checks the
+permission for exactly that action. Express never sends a
+boolean flag — the agent never trusts one.
+
+Permissions (same matrix as `agent/lib/permissions.js`, which
+Express reuses — one source of truth):
+
+The agent checks PERMISSIONS, never roles (see
+`agent/lib/permissions.js` and `docs/SECURITY.md` for the
+canonical list of 25 permissions). Roles are only bundles:
+
+| Role | Permissions |
+|---|---|
+| `user` | `auth:login`, `dashboard:read`, `account:read`, `profile:update`, `email:update`, `password:update` — own account only |
+| `manager` | everything `user` has, plus `users:read/create/update/delete/reset-password` and `clients:read/create/delete/export` |
+| `developer` | everything `user` has, plus `server:read/start/stop/restart/logs/sync/doctor` — server only |
+| `superadmin` | `*` (wildcard: everything) |
+
+The UI hides/disables actions the role may not do, but that is
+only UX: Express checks login + permission server-side on every
+route (early 403), and the agent re-checks authoritatively. A
+hidden button that answers 403 is the worst case if the UI
+mirror ever drifts. A plain `user` sees the dashboard and their
+own account (`/account`: display name, e-mail, password) and
+nothing else — every other page answers 403.
+
+### Session revocation
+
+A self-contained session token cannot be invalidated by
+deleting a cookie — the client could keep sending it. So
+Express keeps `<base>/express-session-revocations.json`:
+
+- **Logout** revokes that one token (its signature hash).
+- **Password change / reset** revokes every session of that
+  user issued before the change (plus the current token by
+  hash, so a session issued in the same second as the change
+  dies too).
+
+Entries expire with the tokens and are pruned on write. A
+stolen cookie stays usable until its 8-hour expiry unless the
+user logs out or changes their password — documented, not
+hidden. The agent's own identity tokens (15 min) are revoked
+separately via `password_changed_at` in `users.db`.
+
+### First login and forgot password
+
+- **Initial superadmin credentials (example data):**
+  username `superadmin`, password `superadmin`, e-mail
+  `superadmin@local`. These are fixed example data, not random
+  values and not asked for by the installer — and they MUST be
+  changed on first login. `superadmin@local` is a placeholder,
+  not a real address. The credentials are also printed once in
+  the agent/GUI log at the first GUI start
+  ("Initial superadmin login: superadmin / superadmin — change
+  on first login"), and never again in the log.
+- After the first login with those credentials the UI shows a
+  **change page** (`/change-password`, no modal of any kind):
+  it asks for a new password AND a real e-mail (the placeholder
+  has to go together with the password). Until both are changed,
+  the backend (and the agent) refuse every action except a
+  password change and an e-mail change (`403
+  password_change_required`); the UI routes the user to
+  `/change-password` and nowhere else. The page comes only
+  once: it is shown while `must_change_password=1` OR the
+  e-mail is still `superadmin@local`, unless the user already
+  confirmed the skip (see below).
+- **Skip, only with confirmation.** The change page has a
+  "Skip" button. Tapping it shows a confirmation dialog with a
+  clear warning (the initial password `superadmin`/`superadmin`
+  and the placeholder e-mail `superadmin@local` stay active —
+  that is insecure). Only after an explicit confirmation does
+  the user reach the dashboard, and the page never comes back:
+  the skip resolves the `must_change_password` lock, the
+  initial password stays deliberately active (the operator's
+  decision), and the agent audit-logs who skipped, when
+  (`first-login-skipped`). Cancelling the dialog keeps the user
+  on the change page. There is no other modal and no reminder
+  loop.
+- **E-mail is required for every user.** `users.email` is NOT
+  NULL + unique (case-insensitive: stored lower-cased). Every
+  creation path requires a valid e-mail: `wg user create`
+  (CLI) and `/users` (GUI). The initial superadmin with
+  `superadmin@local` is the one documented exception. An e-mail
+  can never be cleared to empty, and a duplicate (ignoring
+  case) is rejected. Changing your own e-mail is allowed
+  (`email:update`); changing another user's e-mail needs
+  `users:update`.
+- **Forgot password, two paths.** When SMTP is configured (see
+  Settings below), `/forgot-password` asks for the user's
+  e-mail and the backend sends a reset link/token (the same
+  one-time, 1-hour, single-use reset token as the CLI flow —
+  there is no second token type). The response is always the
+  same generic "check your inbox" message, whether the address
+  exists or not — no user enumeration. When SMTP is NOT
+  configured, the page says so clearly and falls back to the
+  CLI-token path: the operator creates a one-time token with
+  `wg user reset-password <username>` (printed once, valid 1
+  hour, single use) and hands it to the user out of band; the
+  same `/forgot-password` page accepts username + token + new
+  password. A superadmin can also issue the same token from the
+  GUI: `/users` → "Reset password" calls
+  `POST /api/users/:username/reset-token`, which is the same
+  agent flow (`createResetToken`, same 1-hour single-use token,
+  same `/api/v1/auth/reset-password` endpoint that consumes
+  it). The token is shown once in the UI and never logged.
+- No self-registration anywhere. New users are created by a
+  manager or superadmin on the `/users` page, or via
+  `wg user create` on the server. A WireGuard peer is never a
+  user. New roles are data: `wg user create-role <role>
+  --permissions <p1,p2,...>` registers a role in `users.db`;
+  the GUI role dropdown offers only the four standard roles.
+
+### User management (`/users`, manager + superadmin)
+
+The `/users` page is the GUI alternative to `wg user ...`:
+same `users.db`, same rules, no separate user store. It lists
+username, role, e-mail, created date, must-change-password flag
+and last login (stamped by the agent on every successful login),
+and offers create (username + role + required e-mail +
+optional password; a generated password is shown once), change role and
+e-mail, delete (confirm dialog; never yourself, never the last
+superadmin — the agent enforces both and the UI surfaces its
+error) and reset password (issues a one-time token, see above).
+The sidebar link is visible only to roles with `users:read`;
+other roles get a translated 403 page and no link. Every action
+goes Express → agent with the Dual-Check (one permission per
+action: `users:read/create/update/delete/reset-password`) and is
+audit-logged by the agent (`user-create`, `user-role-change`,
+`user-profile-change`, `user-delete`, `user-reset-token`).
+
+The CLI stays the fallback/operator path: `wg user create |
+list | set-role | set-email | create-role | list-roles |
+reset-password | delete` (root, only when `GUI_ENABLED=yes`).
+Role changes from the CLI use the same `updateUserRole` guard
+as the GUI, except the self-change guard (the CLI runs as root,
+there is no actor).
+
+### Own account (`/account`, every role)
+
+`/account` is the one page every logged-in user sees: their
+username, role, created date and last login, plus forms for
+their display name (`profile:update`), their e-mail
+(`email:update`, validated, unique across users) and a link to
+change their password (`password:update`, on
+`/change-password`). The routes act on the session user only —
+there is no way to address another user's account here. A
+`user` role can change nothing except this page.
+
+### Settings (`/settings`, superadmin writes)
+
+Settings are editable in the GUI — the alternative to editing
+`installer.conf` by hand. Sections: General/App, Network,
+Server, plus read-only configuration. Express never writes the
+file itself; `POST /api/settings` goes to the agent, which
+validates every value, writes `installer.conf` atomically
+(backup in `<base>/backups/` first), applies IP forwarding
+live, and reports what needs a restart. See the table below
+and `docs/CONFIGURATION.md` for the key list.
+
+| Setting | What it does | Takes effect |
+|---|---|---|
+| `APP_TITLE` | Display name in the GUI header/title | Immediately (frontend re-reads `/api/settings`) |
+| `APP_URL` | Public URL the GUI is reachable at; basis for links shown to users | Immediately |
+| `ENDPOINT` | Public endpoint for clients (`host:port`) | Immediately (the CLI reads `installer.conf` fresh on every run) |
+| `CLIENT_DNS` | DNS server in client profiles | Immediately, for newly created profiles |
+| `IP_FORWARDING` | Kernel IPv4 forwarding (`sysctl`, as `install.sh` does) + persistent `sysctl.d` file + NAT `PostUp`/`PostDown` rules in `wg0.conf` | Kernel flag immediately; NAT rules after a WireGuard interface restart |
+| `TRUST_PROXY` | Trust `X-Forwarded-*` headers from a reverse proxy | After a GUI backend restart |
+| `GUI_BIND` | Backend bind address (localhost or private IP only, never `0.0.0.0`) | After a GUI backend restart |
+| `GUI_PORT` | Backend port (not 51820) | After a GUI backend restart |
+| `AGENT_PORT` | Agent port (not 51820, not the GUI port) | After an agent + GUI backend restart |
+| `SMTP_HOST` | SMTP server for password-reset e-mails (empty = no e-mail) | Immediately (the mail module re-reads config on every send) |
+| `SMTP_PORT` | SMTP port (default 587) | Immediately |
+| `SMTP_USER` | SMTP login user (empty = no auth) | Immediately |
+| `SMTP_FROM` | Sender address for reset/test e-mails | Immediately |
+| `SMTP_SECURE` | TLS mode: `none`, `STARTTLS` or `TLS` | Immediately |
+
+The SMTP settings have a dedicated card on the settings page:
+host, port, user, from, TLS mode, plus a password field with a
+"password set / not set" indicator — the stored value is never
+shown. The password itself is **not** a setting and is never
+written to `installer.conf`: it lives in `<base>/smtp-password`
+(mode 600, same pattern as the agent token and the identity
+secret) and is set/changed via `POST /api/settings/smtp-password`
+(superadmin, `settings:write`). The settings API returns it
+masked/absent, never the value, and it is never logged.
+"Send test e-mail" (superadmin, with confirm, rate-limited to 5
+per 10 minutes, audit-logged) sends a test mail to the
+superadmin's own e-mail and reports success/failure with the
+real SMTP error (without leaking credentials).
+
+The save response carries `restart_required: {gui, agent,
+interface}` plus `applied` / `apply_failed` lists. When
+`IP_FORWARDING` cannot be applied (e.g. `sysctl` fails), the
+value is still saved — the file is the source of truth — but
+the UI shows "saved, application failed: <reason>", never a
+plain success.
+
+**Restart is a separate, confirmed action.** After a save that
+needs one, the page offers "Apply restart", which calls
+`POST /api/settings/restart-services` (superadmin,
+`settings:write`, Dual-Check). The agent schedules
+`systemctl restart wireguard-gui wireguard-agent` 500 ms after
+the response, so the response itself is never cut off. The
+restart does not log the operator out; the GUI is briefly
+unreachable. Nothing restarts automatically after a save.
+
+**Not editable in the GUI, on purpose:** `AGENT_BIND` (the
+agent stays localhost — the field is shown locked, and the API
+rejects any change with 400 `not_editable`), `BASE` and
+`STORAGE_MODE` (they move data — server-side operations with a
+migration, never a silent GUI edit), `WG_IF` / `NETWORK_CIDR` /
+`SERVER_IP` / `LISTEN_PORT` (they change the tunnel itself; a
+wrong value strands every client), `GUI_ENABLED` (use
+`wg gui on/off`). Unknown keys answer 400 `unknown_setting`.
+
+**Reverse proxy:** `TRUST_PROXY=yes` only makes Express trust
+the `X-Forwarded-*` headers so the GUI sees the real client IP
+behind nginx/Traefik. No nginx configuration is generated or
+changed — that stays the admin's job. There is no base-path /
+URL-prefix setting: a sub-path deployment needs a build-time
+Vite base plus a router basename, which the GUI does not
+manage; the admin configures the proxy prefix manually.
+
+## i18n (languages)
+
+The GUI is translated with **react-i18next + i18next** (the
+standard choice; a hand-rolled loader would have duplicated
+its fallback/plural machinery for no benefit). Translation
+files live as JSON, organised by language and namespace:
+
+```text
+web/frontend/src/locales/<lang>/<namespace>.json
+  <lang>:      de | en | ru
+  <namespace>: common | auth | dashboard | clients | server | settings | users
+```
+
+- **Default language is German** (Alex is German); **English
+  is the fallback** for missing keys.
+- **Russian is fully translated** (all namespaces, same key
+  set as de/en) — written by the agent, not by a native
+  speaker; native review is welcome. Nothing in `ru/` is
+  machine-filled placeholder text pretending to be a
+  translation.
+- Files are lazy-loaded per language and namespace (dynamic
+  `import()` in `src/lib/i18n.ts`, code-split by Vite): only
+  the active language is ever fetched.
+- The language switcher sits in the header (and on the login /
+  forgot-password pages, before login); the choice persists in
+  `localStorage` (`wg-lang`).
+- All user-visible strings come from the locale files. The
+  intentional exceptions are: brand/product names
+  ("WireGuard", "WireGuard Installer" as the default app title,
+  `wg user create`), the confirm word `YES` (the same word in
+  every language, matching the CLI), and developer-only error
+  strings thrown when a hook is used outside its provider
+  (never shown in the UI).
+
+**Adding a language:** create `src/locales/<code>/` with one
+JSON file per namespace (copy `en/` as a template), add the
+language to `SUPPORTED_LANGUAGES` in `src/lib/i18n.ts` — the
+switcher picks it up automatically, no other code change is
+needed. **Missing keys:** at runtime a missing key falls back
+to English (`fallbackLng: 'en'`); in development a console
+warning is logged. `tests/i18n-check.js` (part of
+`tests/run.sh`) fails the suite when `de` and `en` differ by
+even one key, so a new string must be translated into both
+before it ships. A missing `ru` key is allowed (it falls back
+to English) but is reported by the check, so the gap stays
+visible.
+
+## Routes
+
+| Route | What it shows / does | Permission |
+|---|---|---|
+| `/login` | Login form. | — |
+| `/forgot-password` | Reset by e-mail when SMTP is configured (generic "check your inbox" response); CLI-token form as fallback when SMTP is not configured. | — |
+| `/change-password` | Forced first-login change page (password + e-mail away from `superadmin@local`), shown once; skip only with a confirmed dialog. | logged in |
+| `/` | Dashboard: server state, client count, connected clients, doctor issues (summary endpoint). | `dashboard:read` |
+| `/clients` | Client table: search, pagination, add, revoke (confirm), export. | `clients:read` / `create` / `delete` / `export` |
+| `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. | `clients:read` / `delete` / `export` |
+| `/server` | Server details, start/stop/restart (restart needs confirm), sync, logs, doctor. | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
+| `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. | `users:read` / `create` / `update` / `delete` / `reset-password` |
+| `/account` | Own account: display name, e-mail, password change. Every role. | `account:read` / `profile:update` / `email:update` / `password:update` |
+| `/settings` | Server configuration, now editable (superadmin): App, network, server + SMTP sections + read-only values. Language switcher. | `settings:read` / `settings:write` |
+
+Destructive actions (revoke, server restart, user delete) need
+an explicit confirm in the UI (type `YES`, like the CLI) and
+again at the agent (`?confirm=YES` / `{"confirm":"YES"}`).
+
+The client profile export is the **only** response that carries
+a private key, and only with an explicit confirm. It is shown in
+the UI, downloadable as `<name>.conf`, and rendered as a QR code
+for the WireGuard app — generated locally in the browser, the
+profile never leaves the device. Private keys are never logged
+anywhere.
+
+## Frontend: TailAdmin, trimmed
+
+The React app is built on the **TailAdmin React template**
+([TailAdmin/free-react-tailwind-admin-dashboard](https://github.com/TailAdmin/free-react-tailwind-admin-dashboard),
+v2.5.1, MIT) — the React version, **not**
+`tailadmin-free-tailwind-dashboard-template` (HTML/Alpine.js).
+
+Only the components this GUI uses were vendored into
+`web/frontend/src/components/ui/` (see
+`src/components/ui/README.md`): button, card, badge, table,
+dialog, input, spinner, field, label, alert, separator, plus
+`utils/cn.ts` and two icons. The theme in `src/index.css` is a
+trimmed copy of the template's tokens (brand palette, theme
+shadows), with a system font stack instead of a Google Fonts
+import so the GUI works without network access.
+
+Deliberately **not** vendored: the template's demo pages,
+charts, maps, calendar, kanban, i18n and full icon set — ~40
+dependencies and hundreds of files this GUI never uses. Our own
+components (`Layout`, `DataTable`, `ConfirmDialog`, `Toast`,
+`StatCard`, `QrCode`) and pages use the vendored primitives and
+never duplicate them.
+
+## Mobile-first (binding rule)
+
+Alex uses the GUI on his phone. Tables **stay tables** on
+mobile — no card-layout substitute. Every table lives in a
+horizontally scrollable container (`DataTable`, `overflow-x-auto`)
+with sensible per-column min-widths, so buttons are never cut
+off and long values (public keys, endpoints) wrap only at
+sensible points (`break-all` / `break-words` on the value, not
+letter-by-letter). The page itself never scrolls sideways. The
+sidebar becomes a slide-over drawer on phones. Verified at
+390px width with a real browser login (see Testing below):
+dashboard, clients and server all measure
+`document.documentElement.scrollWidth = 390`; the clients table
+scrolls inside its container (`scrollWidth 945` vs `clientWidth
+364`) instead of pushing the page wider. Screenshots were read
+before reporting: no cut-off buttons, no sideways page scroll,
+long values wrap at word boundaries.
+
+One real bug was found by this check and fixed: the `/server`
+page initially measured 517px. A long `<pre>` line in the Status
+card (raw `wg show` output) propagated its min-content width up
+through `CardContent` and `Card` (both flex items with
+`min-width: auto`) and forced the grid item — and the page —
+wider. Fix: `min-w-0` on the vendored `Card` and `CardContent`
+(see `web/frontend/src/components/ui/README.md`); the `<pre>`
+now scrolls inside the card.
+
+## API (Express backend)
+
+Base: `http://127.0.0.1:51823/api`. JSON only, session cookie
+for auth (except the auth entry points). Error shape:
+`{ "error": "<code>", "message": "..." }`.
+
+| Method & path | Permission | Notes |
+|---|---|---|
+| `GET /api/health` | — | Backend up, no auth. |
+| `POST /api/auth/login` | — | `{username, password}` → user info + session cookie. |
+| `POST /api/auth/logout` | logged in | Revokes the session server-side. |
+| `GET /api/auth/me` | logged in | Current user. |
+| `POST /api/auth/change-password` | `password:update` | `{current_password, new_password}` → clears the session, re-login required. |
+| `POST /api/auth/forgot-password` | — | `{username, reset_token, new_password}` (CLI token, single use). |
+| `POST /api/auth/forgot-password-request` | — | `{email}` → generic `{request_received, smtp_configured}` — same response for known/unknown addresses. When SMTP is configured and the address belongs to a user, a one-time reset token is mailed (same token as the CLI flow). Rate-limited: 5 per address per 10 minutes. |
+| `GET /api/auth/smtp-configured` | — | `{smtp_configured}` — whether the GUI can send reset e-mails. |
+| `POST /api/auth/skip-first-login` | `password:update` | Confirmed skip of the first-login change page → `{skipped: true}` + audit entry; re-issues the session with the cleared gate. Only while a change is pending. |
+| `GET /api/clients` | `clients:read` | Registry + live `wg show` data. No private keys. |
+| `POST /api/clients` | `clients:create` | `{name?, publicKey?}`. |
+| `DELETE /api/clients/:name?confirm=YES` | `clients:delete` | Confirm is a query parameter (see note below). |
+| `GET /api/clients/:name/export?confirm=YES` | `clients:export` | The one response with a private key. |
+| `GET /api/server/status` | `server:read` | |
+| `GET /api/server/show` | `server:read` | |
+| `POST /api/server/start` | `server:start` | |
+| `POST /api/server/stop` | `server:stop` | |
+| `POST /api/server/restart` | `server:restart` | Restart needs `{"confirm":"YES"}`. |
+| `GET /api/server/logs?lines=N` | `server:logs` | |
+| `GET /api/server/doctor` | `server:doctor` | |
+| `POST /api/server/sync` | `server:sync` | |
+| `GET /api/settings` | `settings:read` | Config (no secrets) + agent health. Re-reads `installer.conf` on every call. |
+| `POST /api/settings` | `settings:write` | `{settings: {KEY: value}}` → validated + saved by the agent; returns `updated`, `restart_required`, `applied`, `apply_failed`. |
+| `GET /api/settings/smtp` | `settings:read` | SMTP config + `{configured, password_set}` — never the password. |
+| `POST /api/settings/smtp-password` | `settings:write` | `{password}` → stored in `<base>/smtp-password` (mode 600); empty password deletes the file. Returns `{password_set}` only. |
+| `POST /api/settings/test-email` | `settings:write` | `{to?}` → sends a test mail to the superadmin's own e-mail (or the given address); rate-limited, audit-logged. |
+| `POST /api/settings/restart-services` | `settings:write` | Schedules `systemctl restart wireguard-gui wireguard-agent` (delayed, so the response is sent first). |
+| `GET /api/server/dashboard` | `dashboard:read` | Status summary for the dashboard page. |
+| `GET /api/account` | `account:read` | Own profile only. |
+| `PATCH /api/account/profile` | `profile:update` | `{display_name}` — own account only. |
+| `PATCH /api/account/email` | `email:update` | `{email}` — own account only. |
+| `GET /api/users` | `users:read` | |
+| `POST /api/users` | `users:create` | `{username, role, password?, email, display_name?}` — e-mail is REQUIRED → generated password shown once when omitted. |
+| `PATCH /api/users/:username` | `users:update` | `{role?, email?, display_name?}` → change role/e-mail. E-mail must stay valid, unique and non-empty. Not your own role, not the last superadmin. |
+| `POST /api/users/:username/reset-token` | `users:reset-password` | Issues a one-time reset token (1 hour, single use) — same flow as `wg user reset-password`. |
+| `DELETE /api/users/:username` | `users:delete` | Cannot delete your own account or the last superadmin. |
+
+> **Why `?confirm=YES` on DELETE:** a DELETE body sent
+> chunked without `Content-Length` is silently dropped by
+> Express's JSON parser (verified during development), so a
+> body confirm is unreliable. The confirm travels as a query
+> parameter to Express; Express still forwards
+> `{"confirm":"YES"}` in the body to the agent (Node fetch
+> sets `Content-Length` there), and the agent enforces it.
+
+## Development
+
+```sh
+cd web/server && npm install && npm start   # backend on :51823
+cd web/frontend && npm install && npm run dev  # Vite on :5173, proxies /api
+cd web/frontend && npm run build            # production build -> dist/
+```
+
+The backend serves `web/frontend/dist/` itself when it exists
+(production); in development the Vite dev server serves the app
+and proxies `/api` to the backend.
+
+## Testing
+
+`tests/run.sh` (full suite, `timeout 300 bash tests/run.sh < /dev/null`):
+
+- `test_frontend_build`: `tsc -b && vite build`, dist serves the React root.
+- `test_gui_api`: real agent + real Express backend against the
+  mocks — login wrong password 401, no session 401, must-change
+  gate 403, session cleared after password change, user write
+  403, permission matrix per route, shell injection rejected,
+  export/revoke confirm rules, reset-token single use, agent
+  unreachable → 502 `agent_unavailable`, no private key in list
+  responses, logout clears the session, frontend served at `/`.
+  Plus: user role change (superadmin 200, admin/viewer 403,
+  own role 400, unknown role/user 400), GUI-issued reset token
+  (single use, no hash leaked), `last_login_at` stamped on
+  login, no password/reset-token hashes in the user list;
+  settings write (superadmin 200, admin/viewer 403, invalid
+  values / `AGENT_BIND` / `BASE` / `STORAGE_MODE` / unknown key
+  → 400, atomic save + backup, fresh re-read, IP forwarding
+  applied via the `sysctl` mock + NAT rules in `wg0.conf`,
+  failure path reported as `apply_failed`, restart-services
+  scheduled via the `systemctl` mock, audit entries in the
+  agent log).
+- `test_i18n`: `tests/i18n-check.js` — de/en key parity per
+  namespace, ru subset, no empty values.
+- `test_cli_user_set_role`: `wg user set-role` on the CLI,
+  last-superadmin guard, last-login column in `wg user list`.
+- Phone-width check: real browser (Playwright + Chromium) logs
+  in as superadmin at 390px, visits dashboard/clients/server/
+  users/settings, checks `document.documentElement.scrollWidth
+  <= 390` and screenshots. Manual helper, not part of the suite
+  (needs a browser download): `tests/phone-check/run-phone-check.sh` +
+  `tests/phone-check/shot.js`. Needs `playwright-core` and a
+  Playwright Chromium (`npx playwright install chromium`) in
+  `/tmp/pwtest`; the Meta Chromium in this VM refuses headless
+  startup outside its sandbox, so the Playwright build is used.
+
+## Known limitations
+
+- A stolen session cookie stays usable until its 8-hour expiry
+  unless the user logs out or changes their password (see
+  Session revocation above).
+- No TLS on the backend socket — reach it via localhost, the
+  WireGuard tunnel, or a reverse proxy with TLS. Never expose
+  `51823` publicly without authentication in front of it.
+- Settings are read-only in the GUI for every role except
+  superadmin; only superadmin writes them. Changing `WG_IF`, `NETWORK_CIDR`,
+  `SERVER_IP`, `LISTEN_PORT`, `BASE` or `STORAGE_MODE` is a
+  server-side operation, never a GUI edit.
+- No live-host verification yet (real systemd, real interface,
+  real install on node1) — same as Phase 1/2.
+- The Russian translations were written by the agent, not by a
+  native speaker; they cover all namespaces but welcome a
+  native review.
