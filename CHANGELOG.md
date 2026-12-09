@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The workflow now runs `bash tests/run.sh` instead of
   `tests/run.sh`, so it no longer depends on the bit at all.
 
+### Fixed — install.sh root check ignored WG_SKIP_ROOT_CHECK
+
+- The inline root check in `install.sh` exited 1 for any non-root
+  user, even with `WG_SKIP_ROOT_CHECK=1` set — the escape hatch
+  `lib/common.sh` already honours. GitHub Actions runs as a
+  non-root user, so every installer test died at the first line
+  (58 failures, all installer tests) while the same suite was
+  green locally as root. The check now honours the variable, and
+  the suite has a regression test that runs the dry-run install
+  as UID 1000 with and without the variable.
+
 ### Fixed — install.sh existing-config guard + Address prefix
 
 - `install.sh` no longer overwrites a WireGuard config that

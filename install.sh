@@ -66,7 +66,7 @@ GUI_ANSWERED=0
 # was downloaded into TEMP_DIR; 0 when run from a local clone.
 REMOTE_MODE=0
 
-[[ $EUID -eq 0 ]] || { echo "ERROR: Run as root."; exit 1; }
+[[ "${WG_SKIP_ROOT_CHECK:-0}" == "1" ]] || [[ $EUID -eq 0 ]] || { echo "ERROR: Run as root."; exit 1; }
 
 # Resolve the directory of this script, if it was run from a file
 # (empty when piped in via stdin, e.g. the one-liner above).

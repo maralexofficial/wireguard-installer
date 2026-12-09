@@ -274,6 +274,49 @@ test_installer_dry_run_file() {
     unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_STORAGE
 }
 
+# Regression test for the CI failure 2026-12-09: install.sh died at its
+# inline root check for any non-root user (GitHub Actions runs as
+# non-root), even with WG_SKIP_ROOT_CHECK=1, so all 58 installer tests
+# failed there while the suite was green locally as root. The root
+# check must honour the variable, like lib/common.sh already does.
+# Only runs as root with setpriv available; otherwise skipped.
+test_installer_nonroot_skip() {
+    if [[ "$EUID" -ne 0 ]] || ! command -v setpriv >/dev/null 2>&1; then
+        printf '[SKIP] installer non-root test needs root + setpriv\n'
+        return 0
+    fi
+    local tmp copy install_base out rc
+    tmp="$(mktemp -d)"
+    copy="$tmp/repo"
+    install_base="$tmp/install"
+    # mktemp creates 0700 dirs: UID 1000 could neither traverse into
+    # $tmp nor create the install base below it. Open it up for the
+    # test user (the whole tree is removed at the end of the test).
+    chmod 777 "$tmp"
+    mkdir -p "$copy"
+    cp -a "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/bin" "$ROOT/lib" \
+        "$ROOT/scripts" "$ROOT/tests" "$ROOT/agent" "$ROOT/web" \
+        "$ROOT/VERSION" "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$copy/"
+    chmod -R a+rX "$copy"
+    # With the skip variable the dry-run install completes as UID 1000.
+    out="$(setpriv --reuid=1000 --regid=1000 --clear-groups env \
+        PATH="$ROOT/tests/mocks:/usr/bin:/bin" \
+        WG_INSTALL_DRY_RUN=1 WG_INSTALL_IF=wg0 WG_INSTALL_CIDR=10.66.66.0/24 \
+        WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820 \
+        WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1 \
+        WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base" \
+        WG_INSTALL_STORAGE=file WG_SKIP_ROOT_CHECK=1 \
+        bash "$copy/install.sh" < /dev/null 2>&1)"
+    assert_contains "$out" "Installation complete." "installer: non-root dry run completes with skip"
+    assert_file "$install_base/installer.conf" "installer: non-root dry run writes installer.conf"
+    # Without the variable the same user is still refused at the root check.
+    out="$(setpriv --reuid=1000 --regid=1000 --clear-groups env \
+        PATH="$ROOT/tests/mocks:/usr/bin:/bin" \
+        bash "$copy/install.sh" < /dev/null 2>&1)"; rc=$?
+    assert_contains "$out" "ERROR: Run as root." "installer: non-root without skip is refused"
+    rm -rf "$tmp"
+}
+
 test_installer_sqlite_fallback_missing_binary() {
     local tmp install_base nobin out
     tmp="$(mktemp -d)"
@@ -2337,6 +2380,7 @@ main() {
     test_sqlite_add_list_revoke
     test_sqlite_migration
     test_installer_dry_run_file
+    test_installer_nonroot_skip
     test_installer_sqlite_fallback_missing_binary
     test_installer_dry_run_gui
     test_installer_existing_peers_abort
