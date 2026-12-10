@@ -138,7 +138,7 @@ derive_paths() {
 
 # save_config: write the current settings as key=value data (installer use).
 # Uses ${VAR:-default} for every field: callers (install.sh,
-# scripts/migrate.sh) do not call load_config first, so under
+# lib/migrate.sh) do not call load_config first, so under
 # `set -u` an unset AGENT_BIND/AGENT_PORT (added in Phase 2) would
 # otherwise abort save_config with "unbound variable" and break
 # every install/migrate.

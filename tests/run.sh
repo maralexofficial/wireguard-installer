@@ -22,7 +22,7 @@ fail() { FAIL=$((FAIL + 1)); FAILED_TESTS+=("$1"); printf '[FAIL] %s\n' "$1"; }
 # restore it so the suite also runs from a 0644 checkout (e.g. GitHub
 # Actions). Harmless when the bits are already set.
 chmod +x "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/bin/wireguard" \
-    "$ROOT/scripts/migrate.sh" "$ROOT/tests/run.sh" \
+    "$ROOT/tests/run.sh" \
     "$ROOT/tests/mocks/"* 2>/dev/null || true
 
 assert_contains() { # assert_contains <haystack> <needle> <name>
@@ -97,7 +97,7 @@ test_syntax() {
         fi
     done < <(find "$ROOT/bin" "$ROOT/lib" "$ROOT/scripts" "$ROOT/tests" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" -type f -name '*.sh' -print0; find "$ROOT/bin" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/tests/run.sh" -type f -print0)
     # Also check the extensionless entry points explicitly.
-    for f in "$ROOT/bin/wireguard" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/scripts/migrate.sh"; do
+    for f in "$ROOT/bin/wireguard" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh"; do
         bash -n "$f" || { fail "bash -n: $f"; rc=1; }
     done
     for f in "$ROOT/tests/mocks/"*; do
@@ -112,7 +112,7 @@ test_shellcheck() {
         return 0
     fi
     local out rc=0
-    out="$(shellcheck -S warning "$ROOT/bin/wireguard" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/scripts/migrate.sh" "$ROOT/lib/"*.sh "$ROOT/tests/run.sh" 2>&1 || true)"
+    out="$(shellcheck -S warning "$ROOT/bin/wireguard" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/lib/"*.sh "$ROOT/tests/run.sh" 2>&1 || true)"
     if [[ -n "$out" ]]; then
         printf '%s\n' "$out"
         fail "shellcheck warnings/errors"
@@ -221,6 +221,10 @@ test_installer_dry_run_file() {
     export PATH="$ROOT/tests/mocks:$ORIGINAL_PATH"
     out="$(bash "$ROOT/install.sh" 2>&1)"
     assert_contains "$out" "Installation complete." "installer: dry run completes (file)"
+    assert_contains "$out" "[1/3] Asking configuration..." "installer: step [1/3] shown"
+    assert_contains "$out" "[2/3] Installing WireGuard tools and writing the server configuration..." "installer: step [2/3] shown"
+    assert_contains "$out" "[3/3] Installing CLI, agent and web GUI..." "installer: step [3/3] shown"
+    assert_contains "$out" "[3/3] done (" "installer: step [3/3] reports done"
     assert_file "$install_base/installer.conf" "installer: installer.conf written"
     assert_file "$install_base/wg0.conf" "installer: wg0.conf written"
     assert_file "$install_base/.dry-run/wireguard" "installer: CLI installed in dry run"
@@ -309,7 +313,7 @@ test_cli_installed_lib_dir() {
 }
 
 
-# --- migration (scripts/migrate.sh) ----------------------------------------
+# --- migration (`wireguard migrate`) ----------------------------------------
 # Fixture: the REAL v1 layout as verified live on node1 2026-12-09.
 # wg0.conf has NO "# Client:" markers — peers carry plain comments
 # ("# Samsung Galaxy S22" -> .2, "# Laptop" -> .3). Client dirs are
@@ -398,7 +402,7 @@ EOF
 }
 
 migrate_cmd() {
-    "$ROOT/scripts/migrate.sh" --base "$BASE" --yes "$@"
+    "$ROOT/bin/wireguard" migrate --base "$BASE" --yes "$@"
 }
 
 # test_web_install_backend_deps: regression test for the live
@@ -841,9 +845,9 @@ EOF
 # test_migrate_force_readopts: on an already-migrated install
 # (installer.conf exists) the peers are still unmanaged when the
 # migration ran with the old code. Restoring wg0.conf from the
-# migration backup simulates that state; `migrate.sh --force`
-# must then adopt the still-unmanaged peers — this is how node1
-# gets fixed after the push, without a re-install.
+# migration backup simulates that state; `wireguard migrate
+# --force` must then adopt the still-unmanaged peers — this is how
+# node1 gets fixed after the push, without a re-install.
 test_migrate_force_readopts() {
     setup_v1_env
     local out rc backup_conf list_out
@@ -865,6 +869,44 @@ test_migrate_force_readopts() {
     assert_contains "$list_out" "android-s22" "migrate: --force re-run lists android-s22 as managed"
     assert_contains "$list_out" "laptop" "migrate: --force re-run lists laptop as managed"
     assert_not_contains "$list_out" "Unmanaged peer" "migrate: --force re-run leaves no unmanaged peer"
+    teardown_env
+}
+
+# test_migrate_adopts_after_install_adopt: install.sh adopts an
+# existing config by writing installer.conf WITHOUT adopting the
+# peers (that is `wireguard migrate`'s job). Plain `wireguard
+# migrate` (no --force) must then still proceed: "already
+# migrated" only means every peer already carries a marker.
+# Only a fully-adopted install refuses a plain re-run.
+test_migrate_adopts_after_install_adopt() {
+    setup_v1_env
+    local out rc
+    # Simulate install.sh's adopt: installer.conf exists, wg0.conf
+    # still has no "# Client:" markers.
+    cat > "$BASE/installer.conf" <<EOF
+WG_IF=wg0
+BASE=$BASE
+NETWORK_CIDR=10.66.66.0/24
+SERVER_IP=10.66.66.1
+LISTEN_PORT=51820
+ENDPOINT=203.0.113.10:51820
+CLIENT_DNS=1.1.1.1
+IP_FORWARDING=no
+GUI_ENABLED=no
+AGENT_BIND=127.0.0.1
+AGENT_PORT=51822
+EOF
+    assert_not_contains "$(cat "$BASE/wg0.conf")" "# Client: " "migrate adopt: fixture has no markers yet"
+    out="$("$ROOT/bin/wireguard" migrate --base "$BASE" --yes 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "migrate adopt: plain migrate after install adopt exits 0"
+    assert_not_contains "$out" "Already migrated" "migrate adopt: plain migrate does not refuse"
+    assert_contains "$out" "Migration complete" "migrate adopt: plain migrate completes"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: android-s22" "migrate adopt: android-s22 adopted"
+    assert_contains "$(cat "$BASE/wg0.conf")" "# Client: laptop" "migrate adopt: laptop adopted"
+    # And now a plain re-run IS refused: every peer has a marker.
+    out="$("$ROOT/bin/wireguard" migrate --base "$BASE" --yes 2>&1)"; rc=$?
+    assert_exit "$rc" 0 "migrate adopt: plain re-run after full adoption exits 0"
+    assert_contains "$out" "Already migrated" "migrate adopt: plain re-run reports already migrated"
     teardown_env
 }
 
@@ -1210,6 +1252,10 @@ test_update_prompt_visible_on_pty() {
     out="$(printf '\n' | timeout 60 script -qec "bash $ROOT/update.sh" /dev/null 2>&1)"; rc=$?
     assert_exit "$rc" 0 "update prompt: empty answer proceeds (exit 0)"
     assert_contains "$out" "Proceed with the update? [Y/n]:" "update prompt: confirmation question is visible"
+    assert_contains "$out" "[1/8] Checking for an existing installation..." "update prompt: step [1/8] shown"
+    assert_contains "$out" "[4/8] Update plan and confirmation..." "update prompt: step [4/8] shown"
+    assert_contains "$out" "[8/8] Verifying the update..." "update prompt: step [8/8] shown"
+    assert_contains "$out" "[8/8] done (" "update prompt: step [8/8] reports done"
     assert_contains "$out" "Verification: wireguard status OK" "update prompt: update completes after the answer"
     teardown_update_env
 }
@@ -1243,8 +1289,12 @@ test_cli_surface() {
     out="$(wg_cli --help 2>&1)"
     assert_contains "$out" "wireguard server start" "cli: help lists server commands"
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
+    assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.1" "cli: version is 0.2.1"
+    assert_contains "$out" "wireguard-installer 0.2.2" "cli: version is 0.2.2"
+    out="$(wg_cli migrate --help 2>&1)"
+    assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
+    assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
     out="$(wg_cli server show 2>&1)"
     assert_contains "$out" "Server IP:" "cli: server show prints server IP"
     assert_not_contains "$out" "PrivateKey" "cli: server show never prints private keys"
@@ -1915,13 +1965,16 @@ test_installer_dry_run_gui() {
     export PATH="$ORIGINAL_PATH"
 }
 
-# test_installer_existing_peers_abort: install.sh must NEVER
+# test_installer_adopts_existing_peers: install.sh must NEVER
 # overwrite a wg0.conf that already has peers — rewriting it would
-# delete every peer and kill all running tunnels. It aborts with a
-# hard error before any prompt, write or package install, and
-# points at the migrate one-liner. There is no question and no
-# automatic migration from install.sh anymore (Task 5).
-test_installer_existing_peers_abort() {
+# delete every peer and kill all running tunnels. Instead of
+# aborting it ADOPTS the existing config: it installs the
+# CLI/agent/GUI on top of it (installer.conf is created from the
+# values parsed from wg0.conf), wg0.conf stays byte-identical,
+# wg-quick is never restarted, and the next step printed is
+# `wireguard migrate` (the subcommand adopts the peers into
+# management). Steps [1/2] + [2/2] are printed.
+test_installer_adopts_existing_peers() {
     local tmp install_base out rc before after
     tmp="$(mktemp -d)"
     install_base="$tmp/install"
@@ -1950,18 +2003,24 @@ EOF
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
     export PATH="$ROOT/tests/mocks:$ORIGINAL_PATH"
     out="$(bash "$ROOT/install.sh" < /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 1 "installer guard: aborts on existing peers (exit 1)"
-    assert_contains "$out" "Existing WireGuard configuration with peers detected" "installer guard: abort message names the existing config"
-    assert_contains "$out" "scripts/migrate.sh --dry-run" "installer guard: abort message points at migrate.sh"
-    assert_contains "$out" "Then run install.sh again." "installer guard: abort message says to re-run install.sh after migrating"
-    assert_not_contains "$out" "How do you want to proceed?" "installer guard: no A/B question is asked"
-    assert_not_contains "$out" "Choice [A/B/N]" "installer guard: no A/B choice is offered"
-    assert_not_contains "$out" "kept at" "installer guard: local mode has no kept-path message"
-    assert_not_contains "$out" "Installation complete." "installer guard: no install after abort"
+    assert_exit "$rc" 0 "installer adopt: installs on top of existing peers (exit 0)"
+    assert_contains "$out" "Adopting the existing WireGuard configuration" "installer adopt: adopt step is shown"
+    assert_contains "$out" "[1/2] Adopting the existing WireGuard configuration..." "installer adopt: step [1/2] shown"
+    assert_contains "$out" "[2/2] Installing CLI, agent and web GUI..." "installer adopt: step [2/2] shown"
+    assert_contains "$out" "Installation complete." "installer adopt: installation completes"
+    assert_contains "$out" "wireguard migrate" "installer adopt: next step is wireguard migrate"
+    assert_contains "$out" "wireguard migrate --dry-run" "installer adopt: next step mentions the dry-run preview"
+    assert_not_contains "$out" "will not overwrite" "installer adopt: no abort message"
+    assert_not_contains "$out" "Migrate it first" "installer adopt: no migrate-first hint"
+    assert_not_contains "$out" "scripts/migrate.sh" "installer adopt: no standalone migrate script reference"
     after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    [[ "$before" == "$after" ]] && pass "installer guard: wg0.conf byte-identical after abort" || fail "installer guard: wg0.conf changed after abort"
-    assert_no_file "$install_base/installer.conf" "installer guard: no installer.conf written"
-    assert_no_file "$install_base/.dry-run" "installer guard: no dry-run output written"
+    [[ "$before" == "$after" ]] && pass "installer adopt: wg0.conf byte-identical after adopt" || fail "installer adopt: wg0.conf changed after adopt"
+    assert_file "$install_base/installer.conf" "installer adopt: installer.conf written from the detected values"
+    assert_contains "$(cat "$install_base/installer.conf")" "SERVER_IP=10.66.66.1" "installer adopt: server IP parsed from wg0.conf"
+    assert_contains "$(cat "$install_base/installer.conf")" "NETWORK_CIDR=10.66.66.0/24" "installer adopt: network parsed from wg0.conf"
+    assert_contains "$(cat "$install_base/installer.conf")" "LISTEN_PORT=51820" "installer adopt: listen port parsed from wg0.conf"
+    assert_contains "$(cat "$install_base/installer.conf")" "ENDPOINT=203.0.113.10:51820" "installer adopt: endpoint recorded"
+    assert_file "$install_base/.dry-run/wireguard" "installer adopt: CLI installed (dry run)"
     rm -rf "$tmp"
     unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE
     export PATH="$ORIGINAL_PATH"
@@ -2009,14 +2068,15 @@ EOF
     export PATH="$ORIGINAL_PATH"
 }
 
-# test_installer_remote_bootstrap_guard: install.sh without a repo
+# test_installer_remote_bootstrap_adopts: install.sh without a repo
 # next to it (the piped one-liner case) downloads the repo tarball
-# and runs the real installer from it — and the existing-config
-# guard still fires before anything is written. The download uses
-# a local file:// tarball, no GitHub access in tests. The extracted
-# tree lands in ./wireguard-installer below the directory the
-# one-liner runs in (here a fresh temp dir), never under /tmp.
-test_installer_remote_bootstrap_guard() {
+# and runs the real installer from it — and an existing config with
+# peers is ADOPTED (installed on top of, never overwritten) instead
+# of aborting. The download uses a local file:// tarball, no GitHub
+# access in tests. The extracted tree lands in
+# ./wireguard-installer below the directory the one-liner runs in
+# (here a fresh temp dir), never under /tmp.
+test_installer_remote_bootstrap_adopts() {
     local tmp install_base out rc before after tarball lone cwd
     tmp="$(mktemp -d)"
     install_base="$tmp/install"
@@ -2056,32 +2116,36 @@ EOF
     export WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
     export WG_INSTALL_ARCHIVE_URL="file://$tarball"
+    export WG_LOCK_FILE="$tmp/wg.lock"
     export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
     out="$(cd "$cwd" && bash "$lone/install.sh" < /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 1 "installer remote: guard aborts after tarball download (exit 1)"
+    assert_exit "$rc" 0 "installer remote: adopts existing peers after tarball download (exit 0)"
     assert_contains "$out" "Downloading wireguard-installer from GitHub" "installer remote: bootstrap downloads the tarball"
-    assert_contains "$out" "Existing WireGuard configuration with peers detected" "installer remote: guard fires in remote mode"
-    assert_contains "$out" "curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/scripts/migrate.sh | sudo bash" "installer remote: guard points at the migrate one-liner"
-    assert_not_contains "$out" "How do you want to proceed?" "installer remote: no A/B question is asked"
-    # Non-TTY: no interactive question, abort with the kept path —
-    # and the downloaded tree must actually still be there, with a
-    # migrate.sh the user can run from it.
-    assert_contains "$out" "The downloaded repository is kept at:" "installer remote: abort prints the kept repo path"
-    kept="$(printf '%s' "$out" | tr -d '\r' | sed -n 's/^The downloaded repository is kept at: //p' | head -n 1)"
-    assert_file "$kept/scripts/migrate.sh" "installer remote: kept tree has migrate.sh"
+    assert_contains "$out" "Adopting the existing WireGuard configuration" "installer remote: existing config is adopted, not aborted"
+    assert_contains "$out" "Installation complete." "installer remote: installation completes after adopt"
+    assert_contains "$out" "wireguard migrate" "installer remote: next step is wireguard migrate"
+    assert_not_contains "$out" "scripts/migrate.sh" "installer remote: no standalone migrate script reference"
+    assert_not_contains "$out" "will not overwrite" "installer remote: no abort message"
+    # The downloaded tree stays in $CWD/wireguard-installer — and
+    # it carries the migrate subcommand (lib/migrate.sh), not the
+    # deleted standalone script.
+    kept="$(ls -d "$cwd/wireguard-installer" 2>/dev/null)"
+    assert_file "$kept/lib/migrate.sh" "installer remote: kept tree has lib/migrate.sh"
+    assert_file "$kept/bin/wireguard" "installer remote: kept tree has bin/wireguard"
+    assert_no_file "$kept/scripts/migrate.sh" "installer remote: kept tree has no standalone migrate.sh"
     assert_file "$kept/.wireguard-installer-downloaded" "installer remote: kept tree carries the download marker"
     [[ "$kept" == "$cwd/wireguard-installer" ]] && pass "installer remote: kept tree is \$CWD/wireguard-installer" || fail "installer remote: kept tree is \$CWD/wireguard-installer (got: $kept)"
     export PATH="$ROOT/tests/mocks:$ORIGINAL_PATH"
-    if WG_SKIP_ROOT_CHECK=1 bash "$kept/scripts/migrate.sh" --base "$install_base" --dry-run >/dev/null 2>&1; then
-        pass "installer remote: migrate.sh --dry-run runs from the kept tree"
+    if WG_SKIP_ROOT_CHECK=1 bash "$kept/bin/wireguard" migrate --base "$install_base" --dry-run >/dev/null 2>&1; then
+        pass "installer remote: wireguard migrate --dry-run runs from the kept tree"
     else
-        fail "installer remote: migrate.sh --dry-run runs from the kept tree"
+        fail "installer remote: wireguard migrate --dry-run runs from the kept tree"
     fi
     after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    [[ "$before" == "$after" ]] && pass "installer remote: wg0.conf byte-identical after abort" || fail "installer remote: wg0.conf changed after abort"
-    assert_no_file "$install_base/installer.conf" "installer remote: no installer.conf written"
+    [[ "$before" == "$after" ]] && pass "installer remote: wg0.conf byte-identical after adopt" || fail "installer remote: wg0.conf changed after adopt"
+    assert_file "$install_base/installer.conf" "installer remote: installer.conf written"
     rm -rf "$tmp"
-    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_ARCHIVE_URL
+    unset WG_INSTALL_DRY_RUN WG_INSTALL_IF WG_INSTALL_CIDR WG_INSTALL_SERVER_IP WG_INSTALL_PORT WG_INSTALL_ENDPOINT WG_INSTALL_DNS WG_INSTALL_FORWARDING WG_INSTALL_BASE WG_INSTALL_ARCHIVE_URL WG_LOCK_FILE
     export PATH="$ORIGINAL_PATH"
 }
 
@@ -2090,6 +2154,9 @@ EOF
 # previous download (recognised by the marker) replaces it with a
 # fresh copy and proceeds; a directory of that name WITHOUT the
 # marker aborts with a clear error and is left untouched.
+# The runs adopt the existing-peers config (no abort anymore);
+# the first run adopts it, the second run finds installer.conf
+# from the first run and takes the adopted-install path.
 test_installer_remote_rerun_existing_dir() {
     local tmp install_base out rc before after tarball lone cwd
     tmp="$(mktemp -d)"
@@ -2128,15 +2195,20 @@ EOF
     export WG_INSTALL_FORWARDING=yes WG_INSTALL_BASE="$install_base"
     export WG_INSTALL_ARCHIVE_URL="file://$tarball"
     export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
-    # First run: guard aborts (non-TTY), tree lands in $cwd.
+    # First run: adopts the existing config, tree lands in $cwd.
     out="$(cd "$cwd" && bash "$lone/install.sh" < /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 1 "installer remote rerun: first run aborts on the guard (exit 1)"
+    assert_exit "$rc" 0 "installer remote rerun: first run adopts and completes (exit 0)"
+    assert_contains "$out" "Adopting the existing WireGuard configuration" "installer remote rerun: first run adopts the existing config"
+    assert_contains "$out" "Installation complete." "installer remote rerun: first run completes"
     assert_file "$cwd/wireguard-installer/.wireguard-installer-downloaded" "installer remote rerun: first run writes the download marker"
-    # Second run: our own previous download is replaced, the guard fires again.
+    assert_file "$install_base/installer.conf" "installer remote rerun: first run writes installer.conf"
+    # Second run: our own previous download is replaced, and the
+    # run finds installer.conf from the first run (adopted install).
     out="$(cd "$cwd" && bash "$lone/install.sh" < /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 1 "installer remote rerun: second run aborts on the guard (exit 1)"
+    assert_exit "$rc" 0 "installer remote rerun: second run completes (exit 0)"
     assert_contains "$out" "Downloading wireguard-installer from GitHub" "installer remote rerun: second run re-downloads the tree"
-    assert_contains "$out" "Existing WireGuard configuration with peers detected" "installer remote rerun: guard fires again after re-extract"
+    assert_contains "$out" "Adopted installation detected" "installer remote rerun: second run takes the adopted-install path"
+    assert_contains "$out" "Installation complete." "installer remote rerun: second run completes"
     assert_file "$cwd/wireguard-installer/.wireguard-installer-downloaded" "installer remote rerun: marker still there after re-extract"
     # A directory of the same name WITHOUT the marker is never touched.
     rm -f "$cwd/wireguard-installer/.wireguard-installer-downloaded"
@@ -2192,179 +2264,12 @@ test_installer_remote_cwd_not_writable() {
 
 # --- migrate.sh remote bootstrap + preview flow (Task 5) ---------------------
 
-# migrate_remote_fixture <install_base>: a wg0.conf with two
-# hand-made peers (mock keys, no client dirs — both stay
-# unmanaged unless adopted interactively).
-migrate_remote_fixture() {
-    local install_base="$1"
-    cat > "$install_base/wg0.conf" <<'EOF'
-[Interface]
-PrivateKey = MOCKSERVERPRIVATEKEYXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX=
-Address = 10.66.66.1/24
-ListenPort = 51820
-
-[Peer]
-# Samsung Galaxy S22
-PublicKey = MOCKPEERPUBLICKEYXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX=
-AllowedIPs = 10.66.66.2/32
-
-[Peer]
-# Laptop
-PublicKey = MOCKPEERPUBLICKEYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY=
-AllowedIPs = 10.66.66.3/32
-EOF
-}
-
-# migrate_remote_tarball <tmp>: a tarball of the current tree (no
-# .git, no node_modules) plus the lone migrate.sh beside it.
-# Prints "<tarball> <lone>".
-migrate_remote_tarball() {
-    local tmp="$1" tarball lone
-    tarball="$tmp/repo.tar.gz"
-    tar -czf "$tarball" --exclude=.git --exclude=node_modules -C "$ROOT" . \
-        || { fail "migrate remote: could not build test tarball"; return 1; }
-    lone="$tmp/lone"
-    mkdir -p "$lone"
-    cp "$ROOT/scripts/migrate.sh" "$lone/migrate.sh"
-    mkdir -p "$tmp/bin"
-    cat > "$tmp/bin/curl" <<'EOF'
-#!/usr/bin/env bash
-if [[ "$*" == *"api.ipify.org"* ]]; then printf '203.0.113.10'; exit 0; fi
-exec /usr/bin/curl "$@"
-EOF
-    chmod +x "$tmp/bin/curl"
-    printf '%s %s\n' "$tarball" "$lone"
-}
-
-# test_migrate_remote_preview_then_migrate: the migrate one-liner
-# (lone migrate.sh, file:// tarball, fresh CWD) downloads the repo
-# to ./wireguard-installer, shows the dry-run preview first, then
-# migrates for real on one confirmation (y). The downloaded tree
-# stays in $CWD/wireguard-installer.
-test_migrate_remote_preview_then_migrate() {
-    if ! command -v script >/dev/null 2>&1; then
-        printf '[SKIP] `script` not installed (not counted as pass/fail)\n'
-        return 0
-    fi
-    local tmp install_base out rc before after tarball lone cwd
-    tmp="$(mktemp -d)"
-    install_base="$tmp/install"
-    cwd="$tmp/cwd"
-    mkdir -p "$install_base" "$tmp/bootstrap-tmp" "$cwd"
-    migrate_remote_fixture "$install_base"
-    before="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    read -r tarball lone < <(migrate_remote_tarball "$tmp") || { rm -rf "$tmp"; return 0; }
-    export WG_SKIP_ROOT_CHECK=1 # mocked run: migrate.sh needs the skip
-    export WG_INSTALL_ARCHIVE_URL="file://$tarball"
-    export TMPDIR="$tmp/bootstrap-tmp"
-    export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
-    # Two unmanaged peers (no client dirs) -> two adoption prompts
-    # (empty = keep unmanaged), then the one confirmation (y).
-    out="$(printf '\n\ny\n' | timeout 60 script -qec "cd $cwd && bash $lone/migrate.sh --base $install_base" /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 0 "migrate remote: preview + y completes (exit 0)"
-    assert_contains "$out" "Downloading wireguard-installer from GitHub" "migrate remote: bootstrap downloads the tarball"
-    assert_contains "$out" "Migration preview (nothing has been changed yet)" "migrate remote: preview runs first"
-    assert_contains "$out" "Unmanaged peers kept verbatim (2)" "migrate remote: preview lists the peers"
-    assert_contains "$out" "Migration complete" "migrate remote: real migrate ran after confirmation"
-    assert_contains "$out" "curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/install.sh | sudo bash" "migrate remote: next step is the install one-liner"
-    after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    [[ "$before" == "$after" ]] && pass "migrate remote: wg0.conf byte-identical after migrate" || fail "migrate remote: wg0.conf changed after migrate"
-    assert_file "$install_base/installer.conf" "migrate remote: migrate wrote installer.conf"
-    assert_file "$cwd/wireguard-installer/scripts/migrate.sh" "migrate remote: downloaded tree kept at \$CWD/wireguard-installer"
-    assert_file "$cwd/wireguard-installer/.wireguard-installer-downloaded" "migrate remote: kept tree carries the download marker"
-    if [[ -z "$(ls -A "$tmp/bootstrap-tmp" 2>/dev/null)" ]]; then
-        pass "migrate remote: tarball temp dir removed after success"
-    else
-        fail "migrate remote: tarball temp dir removed after success"
-    fi
-    rm -rf "$tmp"
-    unset WG_SKIP_ROOT_CHECK WG_INSTALL_ARCHIVE_URL TMPDIR
-    export PATH="$ORIGINAL_PATH"
-}
-
-# test_migrate_remote_dry_run_only: --dry-run alone prints the
-# preview and exits 0 — nothing is written, no installer.conf,
-# no backup.
-test_migrate_remote_dry_run_only() {
-    local tmp install_base out rc before after tarball lone cwd
-    tmp="$(mktemp -d)"
-    install_base="$tmp/install"
-    cwd="$tmp/cwd"
-    mkdir -p "$install_base" "$cwd"
-    migrate_remote_fixture "$install_base"
-    before="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    read -r tarball lone < <(migrate_remote_tarball "$tmp") || { rm -rf "$tmp"; return 0; }
-    export WG_SKIP_ROOT_CHECK=1
-    export WG_INSTALL_ARCHIVE_URL="file://$tarball"
-    export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
-    out="$(cd "$cwd" && bash "$lone/migrate.sh" --base "$install_base" --dry-run < /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 0 "migrate remote dry-run: exits 0"
-    assert_contains "$out" "Migration dry run (nothing will be written)" "migrate remote dry-run: preview header shown"
-    assert_contains "$out" "Nothing was changed." "migrate remote dry-run: reports nothing changed"
-    assert_contains "$out" "Unmanaged peers kept verbatim (2)" "migrate remote dry-run: preview lists the peers"
-    assert_no_file "$install_base/installer.conf" "migrate remote dry-run: no installer.conf written"
-    after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    [[ "$before" == "$after" ]] && pass "migrate remote dry-run: wg0.conf byte-identical" || fail "migrate remote dry-run: wg0.conf changed"
-    if [[ -z "$(ls -A "$install_base/backups" 2>/dev/null)" ]]; then pass "migrate remote dry-run: no backup created"; else fail "migrate remote dry-run: no backup created"; fi
-    assert_file "$cwd/wireguard-installer/scripts/migrate.sh" "migrate remote dry-run: downloaded tree kept"
-    rm -rf "$tmp"
-    unset WG_SKIP_ROOT_CHECK WG_INSTALL_ARCHIVE_URL
-    export PATH="$ORIGINAL_PATH"
-}
-
-# test_migrate_remote_yes_migrates: --yes migrates for real
-# without asking, even without a terminal.
-test_migrate_remote_yes_migrates() {
-    local tmp install_base out rc tarball lone cwd
-    tmp="$(mktemp -d)"
-    install_base="$tmp/install"
-    cwd="$tmp/cwd"
-    mkdir -p "$install_base" "$cwd"
-    migrate_remote_fixture "$install_base"
-    read -r tarball lone < <(migrate_remote_tarball "$tmp") || { rm -rf "$tmp"; return 0; }
-    export WG_SKIP_ROOT_CHECK=1
-    export WG_INSTALL_ARCHIVE_URL="file://$tarball"
-    export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
-    out="$(cd "$cwd" && bash "$lone/migrate.sh" --base "$install_base" --yes < /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 0 "migrate remote --yes: exits 0"
-    assert_contains "$out" "Migration complete" "migrate remote --yes: migrates for real"
-    assert_not_contains "$out" "Migrate for real?" "migrate remote --yes: no confirmation question"
-    assert_file "$install_base/installer.conf" "migrate remote --yes: installer.conf written"
-    rm -rf "$tmp"
-    unset WG_SKIP_ROOT_CHECK WG_INSTALL_ARCHIVE_URL
-    export PATH="$ORIGINAL_PATH"
-}
-
-# test_migrate_remote_no_tty_no_yes_aborts: no terminal and no
-# --yes aborts safely — exit 1, nothing changed.
-test_migrate_remote_no_tty_no_yes_aborts() {
-    local tmp install_base out rc before after tarball lone cwd
-    tmp="$(mktemp -d)"
-    install_base="$tmp/install"
-    cwd="$tmp/cwd"
-    mkdir -p "$install_base" "$cwd"
-    migrate_remote_fixture "$install_base"
-    before="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    read -r tarball lone < <(migrate_remote_tarball "$tmp") || { rm -rf "$tmp"; return 0; }
-    export WG_SKIP_ROOT_CHECK=1
-    export WG_INSTALL_ARCHIVE_URL="file://$tarball"
-    export PATH="$tmp/bin:$ROOT/tests/mocks:$ORIGINAL_PATH"
-    out="$(cd "$cwd" && bash "$lone/migrate.sh" --base "$install_base" < /dev/null 2>&1)"; rc=$?
-    assert_exit "$rc" 1 "migrate remote no-tty: aborts without --yes (exit 1)"
-    assert_contains "$out" "needs confirmation" "migrate remote no-tty: abort names the missing confirmation"
-    assert_contains "$out" "--yes" "migrate remote no-tty: abort points at --yes"
-    assert_no_file "$install_base/installer.conf" "migrate remote no-tty: no installer.conf written"
-    after="$(sha256sum "$install_base/wg0.conf" | cut -d' ' -f1)"
-    [[ "$before" == "$after" ]] && pass "migrate remote no-tty: wg0.conf byte-identical" || fail "migrate remote no-tty: wg0.conf changed"
-    rm -rf "$tmp"
-    unset WG_SKIP_ROOT_CHECK WG_INSTALL_ARCHIVE_URL
-    export PATH="$ORIGINAL_PATH"
-}
-
 # test_migrate_interactive_preview_default_no: local run under a
 # pty on the real v1 fixture (both peers auto-adopted, so no
 # adoption prompts): Enter at the one confirmation (default NO)
 # cancels and changes nothing; answering y migrates for real.
+# The migration runs as the `wireguard migrate` subcommand now
+# (no standalone script), in numbered steps.
 test_migrate_interactive_preview_default_no() {
     if ! command -v script >/dev/null 2>&1; then
         printf '[SKIP] `script` not installed (not counted as pass/fail)\n'
@@ -2373,14 +2278,16 @@ test_migrate_interactive_preview_default_no() {
     setup_v1_env
     local before out rc
     before="$(cat "$BASE/wg0.conf")"
-    out="$(printf '\n' | timeout 60 script -qec "bash $ROOT/scripts/migrate.sh --base $BASE" /dev/null 2>&1)"; rc=$?
+    out="$(printf '\n' | timeout 60 script -qec "bash $ROOT/bin/wireguard migrate --base $BASE" /dev/null 2>&1)"; rc=$?
     assert_exit "$rc" 0 "migrate interactive: empty answer exits 0 (cancel, not error)"
+    assert_contains "$out" "[1/6] Parsing the existing WireGuard configuration..." "migrate interactive: step [1/6] shown"
+    assert_contains "$out" "[2/6] Migration preview and confirmation..." "migrate interactive: step [2/6] shown"
     assert_contains "$out" "Migration preview (nothing has been changed yet)" "migrate interactive: preview runs first"
     assert_contains "$out" "Migrate for real? [y/N]:" "migrate interactive: confirmation prompt is visible"
     assert_contains "$out" "Migration cancelled; nothing was changed." "migrate interactive: default NO cancels"
     assert_no_file "$BASE/installer.conf" "migrate interactive: cancelled run writes no installer.conf"
     if [[ "$(cat "$BASE/wg0.conf")" == "$before" ]]; then pass "migrate interactive: cancelled run leaves wg0.conf unchanged"; else fail "migrate interactive: cancelled run leaves wg0.conf unchanged"; fi
-    out="$(printf 'y\n' | timeout 60 script -qec "bash $ROOT/scripts/migrate.sh --base $BASE" /dev/null 2>&1)"; rc=$?
+    out="$(printf 'y\n' | timeout 60 script -qec "bash $ROOT/bin/wireguard migrate --base $BASE" /dev/null 2>&1)"; rc=$?
     assert_exit "$rc" 0 "migrate interactive: y migrates (exit 0)"
     assert_contains "$out" "Migration complete" "migrate interactive: y runs the real migrate"
     assert_contains "$(cat "$BASE/wg0.conf")" "# Client: android-s22" "migrate interactive: y adopts android-s22"
@@ -3234,15 +3141,11 @@ main() {
     test_cli_renamed_no_shadow
     test_web_install_backend_deps
     test_installer_dry_run_gui
-    test_installer_existing_peers_abort
+    test_installer_adopts_existing_peers
     test_installer_empty_and_interface_only_proceed
-    test_installer_remote_bootstrap_guard
+    test_installer_remote_bootstrap_adopts
     test_installer_remote_rerun_existing_dir
     test_installer_remote_cwd_not_writable
-    test_migrate_remote_preview_then_migrate
-    test_migrate_remote_dry_run_only
-    test_migrate_remote_yes_migrates
-    test_migrate_remote_no_tty_no_yes_aborts
     test_migrate_interactive_preview_default_no
     test_installer_adopted_install
     test_installer_local_no_download
@@ -3267,6 +3170,7 @@ main() {
     test_migrate_adopt
     test_migrate_adopts_dir_peers
     test_migrate_force_readopts
+    test_migrate_adopts_after_install_adopt
     test_update_refuses_without_install
     test_update_noop_when_current
     test_update_downgrade_refused_and_allowed

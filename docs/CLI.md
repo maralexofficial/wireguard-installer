@@ -77,18 +77,18 @@ Regenerate `wg0.conf` (and export profiles) from the current storage,
 validate it, install it and apply it live with `wg syncconf`
 (fallback: `wg set` per peer).
 
-## Migrating a v1 installation / peer adoption (`scripts/migrate.sh`)
+## Migrating a v1 installation / peer adoption (`wireguard migrate`)
 
 A v1 installation (the original monolithic script: `wg0.conf` with
 hand-made peers, client directories under `<base>/clients/`, no
-`installer.conf`) is migrated with its own one-liner — never by
-re-running `install.sh`, which refuses a config with peers:
+`installer.conf`) is migrated with the `wireguard migrate`
+subcommand. `install.sh` adopts the config first (installs on top
+of it, never overwrites `wg0.conf`); the peers themselves are
+adopted by the subcommand:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/scripts/migrate.sh | sudo bash
-# or from a local clone:
-sudo ./scripts/migrate.sh --dry-run   # print what would change, write nothing
-sudo ./scripts/migrate.sh --yes       # migrate for real, without asking
+sudo wireguard migrate --dry-run   # print what would change, write nothing
+sudo wireguard migrate --yes       # migrate for real, without asking
 ```
 
 When run interactively with no `--dry-run`/`--yes` flags, the
@@ -117,10 +117,8 @@ client directory stay unmanaged and verbatim unless adopted via
 `--adopt` or interactively. After adoption `wireguard list` shows them
 as managed clients.
 
-On success `migrate.sh` prints the next step: install the CLI,
-agent and GUI with the install one-liner — `install.sh` detects
-the adopted install (`installer.conf` present, no installed CLI
-yet) and installs on top of it. See the
+On success `wireguard migrate` prints the next step: verify the
+adopted clients with `wireguard list` / `wireguard clients`. See the
 [Migration section](../README.md#migration-from-a-v1-installation)
 in the README and [docs/LIVE-TEST.md](LIVE-TEST.md).
 

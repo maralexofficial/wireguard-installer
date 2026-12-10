@@ -84,8 +84,9 @@ Use your own network, server IP and public endpoint.
 
 ## Migrating a v1 installation
 
-`scripts/migrate.sh` creates this file from an existing
-`wg0.conf`. See the Migration section in the README and
+`wireguard migrate` creates this file from an existing
+`wg0.conf` (install.sh's adopt path writes it too, from the same
+detected values). See the Migration section in the README and
 [docs/LIVE-TEST.md](LIVE-TEST.md) for the full flow: server key,
 IP, network and port are detected from `wg0.conf`, hand-made
 peers are adopted automatically when their public key matches a

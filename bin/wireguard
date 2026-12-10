@@ -10,7 +10,7 @@ if [[ -f "$VERSION_FILE" ]]; then
 elif [[ -f /usr/local/lib/wireguard-installer/VERSION ]]; then
     VERSION="$(cat /usr/local/lib/wireguard-installer/VERSION)"
 else
-    VERSION="0.2.1"
+    VERSION="0.2.2"
 fi
 
 # Resolve the lib directory: next to this script in a checkout, or in
@@ -52,6 +52,8 @@ source "$LIB_DIR/agent.sh"
 source "$LIB_DIR/web.sh"
 # shellcheck source=/dev/null
 source "$LIB_DIR/user.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/migrate.sh"
 
 usage() {
     cat <<EOF
@@ -68,6 +70,13 @@ Usage:
                               Control and inspect the WireGuard server
   wireguard doctor                   Check storage, config and exports
   wireguard sync                     Regenerate wg0.conf from storage
+  wireguard migrate [options]        Migrate a v1 installation to the
+                              Phase 1 layout (adopts hand-made peers as
+                              managed clients). Options: --base,
+                              --interface, --endpoint, --dns, --adopt,
+                              --regenerate-exports, --restart, --force,
+                              --dry-run, --yes. See
+                              `wireguard migrate --help`.
   wireguard gui on|off|status        Enable/disable the web GUI (starts/stops
                               the privileged agent; the agent files are
                               always installed, see README)
@@ -137,6 +146,10 @@ main() {
     case "${1:-}" in
         --help|-h|help) usage; return 0 ;;
         --version|-v|version) printf 'wireguard-installer %s\n' "$VERSION"; return 0 ;;
+        # migrate runs BEFORE load_config: migration CREATES
+        # installer.conf, so it must work without one (and
+        # without the lock/config of a normal command).
+        migrate) shift; migrate_cmd "$@"; return "$?" ;;
     esac
     require_root
     load_config

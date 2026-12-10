@@ -123,7 +123,8 @@ the update (CLI, `lib/`, `agent/`, `web/`, `VERSION`,
 - **No installation yet:** use the `install.sh` one-liner (first
   install). `update.sh` refuses and tells you so.
 - **Host already runs WireGuard with peers but was never
-  installed with this project:** migrate first with the
-  `scripts/migrate.sh` one-liner, then install — see the
+  installed with this project:** install first — `install.sh`
+  adopts the existing config instead of overwriting it — then
+  adopt the peers with `wireguard migrate`. See the
   [Migration section](../README.md#migration-from-a-v1-installation)
   in the README and [docs/LIVE-TEST.md](LIVE-TEST.md).

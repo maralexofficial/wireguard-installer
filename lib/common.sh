@@ -19,6 +19,97 @@ die() {
     exit 1
 }
 
+# Progress reporting — numbered steps plus a heartbeat for long
+# commands, so a silent download / npm ci / frontend build never
+# looks like a crashed script. The output is plain text only, no
+# carriage returns, no ANSI escapes: it stays readable (and
+# grep-able) when the script is piped through a one-liner or
+# captured to a log. On a TTY the same lines are printed — a
+# heartbeat line is unambiguous in every mode, including when
+# stdout is redirected.
+# Each script carries its own copy: install.sh needs the helpers
+# before its bootstrap (lib/ is not downloaded yet), update.sh is
+# standalone, and this file serves the CLI (lib/migrate.sh,
+# lib/web.sh). Small duplication, consistent style.
+PROGRESS_TOTAL=0
+PROGRESS_STEP=0
+PROGRESS_START=0
+
+progress_begin() { # progress_begin <total>
+    PROGRESS_TOTAL="$1"
+    PROGRESS_STEP=0
+    PROGRESS_START="$(date +%s)"
+}
+
+progress_step() { # progress_step <label>
+    PROGRESS_STEP=$((PROGRESS_STEP + 1))
+    PROGRESS_START="$(date +%s)"
+    printf '[%s/%s] %s...\n' "$PROGRESS_STEP" "$PROGRESS_TOTAL" "$1"
+}
+
+progress_done() { # progress_done
+    local now elapsed
+    now="$(date +%s)"
+    elapsed=$((now - PROGRESS_START))
+    printf '[%s/%s] done (%ss)\n' "$PROGRESS_STEP" "$PROGRESS_TOTAL" "$elapsed"
+}
+
+_progress_heartbeat() { # _progress_heartbeat <label> <pid>
+    local label="$1" pid="$2" start now
+    start="$(date +%s)"
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 15
+        kill -0 "$pid" 2>/dev/null || break
+        now="$(date +%s)"
+        printf '%s... still running (%ss)\n' "$label" "$((now - start))"
+    done
+}
+
+# run_long <label> <cmd...>: run a long command with a heartbeat
+# line every 15s while it runs. Returns the command's exit status.
+# Keep the command's own output redirection INSIDE the command
+# (e.g. inside a `bash -c '... >/dev/null 2>&1'` or a helper
+# function), so the heartbeat still reaches the terminal.
+run_long() {
+    local label="$1" pid hb rc=0
+    shift
+    "$@" &
+    pid=$!
+    _progress_heartbeat "$label" "$pid" &
+    hb=$!
+    wait "$pid" || rc=$?
+    kill "$hb" 2>/dev/null || true
+    wait "$hb" 2>/dev/null || true
+    return "$rc"
+}
+
+# cidr_network <ip> <prefix>: network address, e.g. 10.66.66.1/24 -> 10.66.66.0.
+cidr_network() {
+    local ip="$1" prefix="$2" a b c d n mask
+    IFS='.' read -r a b c d <<< "$ip"
+    n=$(( (a << 24) + (b << 16) + (c << 8) + d ))
+    if [[ "$prefix" -eq 0 ]]; then
+        mask=0
+    else
+        mask=$(( (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF ))
+    fi
+    n=$(( n & mask ))
+    printf '%d.%d.%d.%d\n' $(( (n >> 24) & 255 )) $(( (n >> 16) & 255 )) $(( (n >> 8) & 255 )) $(( n & 255 ))
+}
+
+# parse_interface_value <conf> <key>: value of a key in the
+# [Interface] section of a WireGuard config only (stops at the
+# first [Peer]). Shared by install.sh (adopting an existing
+# config) and lib/migrate.sh.
+parse_interface_value() {
+    local conf="$1" key="$2"
+    awk -v key="$key" '
+    /^\[Interface\]/ { in_if=1; next }
+    /^\[/ { in_if=0 }
+    in_if && $1 == key { sub(/^[^=]*= */, ""); print; exit }
+    ' "$conf"
+}
+
 # Require root, unless WG_SKIP_ROOT_CHECK=1 (used by tests only).
 require_root() {
     if [[ "${WG_SKIP_ROOT_CHECK:-0}" != "1" ]] && [[ "$EUID" -ne 0 ]]; then

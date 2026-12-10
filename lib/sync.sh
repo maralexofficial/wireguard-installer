@@ -17,11 +17,12 @@ interface_section() {
 # key, e.g. an adopted hand-created peer) the profile is a template:
 # no PrivateKey line is invented, the device owner enters their own key.
 # allowed_ips defaults to $SERVER_IP/32; a per-client
-# <base>/clients/<name>/allowed-ips file (written by scripts/migrate.sh
-# when a v1 client profile had extra AllowedIPs, e.g. 192.168.99.1/32)
-# wins, so a migrated client's extra routes are not discarded.
+# <base>/clients/<name>/allowed-ips file (written by `wireguard
+# migrate` when a v1 client profile had extra AllowedIPs, e.g.
+# 192.168.99.1/32) wins, so a migrated client's extra routes are
+# not discarded.
 # Migration preserves every extra AllowedIPs verbatim (see
-# scripts/migrate.sh); nothing is ever removed here either.
+# lib/migrate.sh); nothing is ever removed here either.
 write_client_export() {
     local name="$1" ip="$2" private="$3" server_public="$4" allowed="${5:-}"
     if [[ -z "$allowed" && -f "$CLIENTS_DIR/$name/allowed-ips" ]]; then

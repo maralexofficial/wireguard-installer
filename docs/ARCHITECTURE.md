@@ -7,7 +7,7 @@
   Linux server. Installs WireGuard, generates the server config, and
   manages clients from a Bash CLI, with file storage. The web GUI docks on the privileged
   agent and works with file storage.
-- **Current version:** 0.2.1
+- **Current version:** 0.2.2
 - **Status:** Phase 3 — web GUI (Express + React), verified locally
   with mocked WireGuard tools and a real browser at phone width.
   No deployment to a production server yet.
@@ -65,12 +65,15 @@
   - Responsibility: first-time install only — ask for all settings,
     generate server keys, write `installer.conf` and `wg0.conf`,
     enable IP forwarding and the service, install the CLI. It never
-    migrates and never overwrites a `wg0.conf` with peers: the peer
-    guard aborts with exit 1 and points at `scripts/migrate.sh`.
-    After a standalone migrate it detects the adopted install
-    (`installer.conf` present, no installed CLI yet) and installs
-    CLI/agent/GUI on top of it. An installation that already has
-    the CLI installed is refused — updates go through `update.sh`.
+    overwrites a `wg0.conf` with peers: on a host that already runs
+    WireGuard it adopts the existing config instead (creates
+    `installer.conf` from the detected values, never touches
+    `wg0.conf`, never restarts WireGuard) and prints
+    `wireguard migrate` as the next step. When `installer.conf`
+    already exists it detects the adopted install (no installed
+    CLI yet) and installs CLI/agent/GUI on top of it. An
+    installation that already has the CLI installed is refused —
+    updates go through `update.sh`.
   - Inputs / outputs: answers on stdin (or `WG_INSTALL_*` env vars in
     tests); writes `<base>/installer.conf`, `<base>/wg0.conf`.
   - Dependencies: `wg`, `apt-get` (optional), `sqlite3` (only when
@@ -84,10 +87,10 @@
   - Responsibility: one interface (`storage_client_*`) over the file
     backend. `wg0.conf` + per-client directories are the truth.
   - Dependencies: none beyond the filesystem.
-- **Migration (`scripts/migrate.sh`):**
-  - Responsibility: standalone migration of a v1 installation
-    (original monolithic script) to the Phase 1 layout, with its own
-    one-liner. Full backup first, server key preserved, `installer.conf`
+- **Migration (`wireguard migrate`, `lib/migrate.sh`):**
+  - Responsibility: `wireguard migrate` subcommand migrating a v1
+    installation (original monolithic script) to the Phase 1
+    layout. Full backup first, server key preserved, `installer.conf`
     + `tunnel-ip` files written, missing export profiles generated.
     Peers whose public key matches a client directory are adopted
     automatically under the directory name (comment-only rewrite of
@@ -95,6 +98,9 @@
     directory stay unmanaged unless adopted via `--adopt` or
     interactively. `--force` re-adopts still-unmanaged peers on an
     already-migrated install. WireGuard is not restarted by default.
+    Runs without `installer.conf` existing yet (migration creates
+    it); "already migrated" only means every peer already carries
+    a marker.
   - Dependencies: `wg0.conf`, the client directories.
 - **Updater (`update.sh`):**
   - Responsibility: the only way to move an installed host to a new
@@ -269,7 +275,7 @@ Browser --session cookie--> Express: verify session (+ revocation
   the audit log in `audit.db` — three separate stores, never joined.
   Unmanaged peers (peers in `wg0.conf` without a `# Client:` marker)
   are preserved verbatim on regeneration. Peers adopted by
-  `scripts/migrate.sh` get the `# Client: <name>` marker (comment-only
+  `wireguard migrate` get the `# Client: <name>` marker (comment-only
   rewrite); the original comment is preserved as an extra line below
   the marker until a later `wireguard sync` rebuilds the peer blocks.
 - **Migrations / schema management:** `CREATE TABLE IF NOT EXISTS`
@@ -408,8 +414,8 @@ client storage, and an old `STORAGE_MODE=file` line in
   `previous-tree/` over the installed tree, then restart the agent/GUI
   services). Re-running `install.sh` on an existing installation is
   refused. On a host that already runs WireGuard with peers,
-  `install.sh` refuses as well (existing-config guard, see section 13);
-  adopt it with `scripts/migrate.sh` first, then install on top.
+  `install.sh` adopts it instead (see section 13); the peers are
+  then adopted with `wireguard migrate`.
 - **Remote install:** `install.sh` is its own bootstrap (like
   docker-watchdog): `curl -fsSL
   https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/install.sh
@@ -418,7 +424,7 @@ client storage, and an old `STORAGE_MODE=file` line in
   directory where the one-liner runs (never under `/tmp`) and runs
   the installer from there. The extracted tree is always kept —
   on success and on every abort path. One tarball = one consistent
-  snapshot. Order: download → existing-config guard →
+  snapshot. Order: download → existing-config checks (adopt) →
   prompts/apt/writes.
 
 ## 12. Testing strategy
@@ -492,6 +498,7 @@ client storage, and an old `STORAGE_MODE=file` line in
 | 2026-12-09 | install.sh aborts on an existing wg0.conf with peers, never overwrites it | A fresh install rewrites wg0.conf ([Interface] only); on a running host that would delete every peer and kill all tunnels | Existing installs are adopted with scripts/migrate.sh; the guard runs twice (before prompts, and after the base path was entered) |
 | 2026-12-09 | Peers are adopted automatically by scripts/migrate.sh | Hand-made peers on a v1 host already have a client directory with their keys; matching by public key needs no question per peer | Adoption rewrites only the comment line above the peer block to `# Client: <name>` (original comment preserved below the marker); peers without a matching directory stay unmanaged unless adopted via `--adopt` or interactively; `--force` re-adopts still-unmanaged peers on an already-migrated install |
 | 2026-12-09 | install.sh is first-time install only; migrate and install are separate one-liners, one job each | One script doing migrate + install hid what was happening (the old A/B flow) and asked the installer to decide about a live WireGuard config | `scripts/migrate.sh` (own one-liner) adopts the install; `install.sh` then detects the adopted install and installs CLI/agent/GUI on top; an install with the CLI already present is refused and points at `update.sh` |
+| 2026-12-10 | install.sh adopts an existing wg0.conf with peers instead of aborting; migration is the `wireguard migrate` subcommand, no standalone script | The abort forced a separate migrate step before any install could happen, and the standalone migrate one-liner failed on node1 with "command not found" (snapshot pushes strip +x, and sudo reports a non-executable file that way) | `install.sh` creates `installer.conf` from the detected values, never touches `wg0.conf`, never restarts `wg-quick`, and prints `wireguard migrate` as the next step; the migration logic moved from `scripts/migrate.sh` into the CLI (`lib/migrate.sh`) and the script is deleted; "already migrated" only means every peer already carries a marker |
 | 2026-12-09 | update.sh is the only way to move an installed host to a new version | Re-running install.sh cannot tell a fresh install from an update: it would re-ask every question and leave the running agent/GUI on the old code (`systemctl enable --now` does not restart an already-active service) | Version check (`sort -V`), downgrade refusal unless `--allow-downgrade`, plan + one confirmation, backup first, only code replaced, agent/GUI restart only when enabled/running, `wg-quick` never restarted, verification with `wireguard status` + agent health, no automatic rollback |
 | 2026-12-09 | install.sh is its own remote bootstrap (tarball download, like docker-watchdog) | One-liner installs must work without a clone; one tarball = one consistent snapshot, no per-file fetches | Remote mode needs curl + tar; order is download → guard → prompts/apt/writes; `WG_INSTALL_REF` selects the ref; the tree is extracted to `$PWD/wireguard-installer` and always kept (never under /tmp, never cleaned up) |
 | 2026-12-09 | Fresh installs write the server address with the CIDR prefix (/24), not /32 | /32 on the server's own interface address was wrong | No effect on existing configs (the guard prevents rewrites) |

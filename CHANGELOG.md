@@ -4,6 +4,49 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-10
+
+### Changed — migration is now a CLI subcommand (BREAKING)
+
+- `wireguard migrate` is a real subcommand now: the migration logic
+  moved from `scripts/migrate.sh` into the CLI (`lib/migrate.sh`),
+  with the same flags (`--base`, `--interface`, `--endpoint`,
+  `--dns`, `--adopt`, `--regenerate-exports`, `--restart`,
+  `--force`, `--dry-run`/`--check`, `--yes`) and the same
+  behaviour (full backup first, never restart WireGuard by
+  default, `--dry-run` writes nothing, dir-matching peers adopted
+  by rewriting only the comment line, `--force` re-adopts on an
+  already-migrated install, never import from backups).
+  `scripts/migrate.sh` and its one-liner are DELETED — there is no
+  standalone migrate script anymore. The subcommand runs without
+  `installer.conf` existing yet (migration creates it).
+- `install.sh` no longer hard-aborts on an existing `wg0.conf`
+  with peers. It adopts the existing config instead: it installs
+  the CLI/agent/GUI on top of it (installer.conf is created from
+  the values parsed from `wg0.conf`), `wg0.conf` is never
+  touched, `wg-quick` is never restarted, and the next step
+  printed is `wireguard migrate` to adopt the peers into
+  management. The fresh-install path is unchanged.
+- "Already migrated" now means there is nothing left to adopt:
+  plain `wireguard migrate` proceeds when `installer.conf`
+  exists but peers still lack a `# Client:` marker (e.g. after
+  install.sh's adopt path); it only refuses when every peer
+  already carries a marker. `--force` still re-runs a migration
+  that already adopted everything.
+
+### Added — progress indicator for install/update/migrate
+
+- install.sh, update.sh and `wireguard migrate` now show numbered
+  step lines (`[n/N] <phase>...` / `[n/N] done (Ns)`) for every
+  phase, so a silent stretch never looks like a crashed script
+  again (live, this already caused two false "hangs" alarms
+  during silent `npm ci` / frontend rebuild). Long commands
+  (tarball download, `npm ci`, frontend build, apt) print a
+  heartbeat line (`... still running (Ns)`) every 15 seconds.
+  Plain text only, no carriage returns, no ANSI escapes — the
+  output stays readable and grep-able when piped through a
+  one-liner or captured to a log.
+
 ## [0.2.1] - 2026-12-09
 
 ### Changed — CLI renamed from `wg` to `wireguard` (BREAKING)

@@ -83,6 +83,19 @@ _web_grant_secret_access() {
     fi
 }
 
+# _web_backend_npm_ci <dir>: backend `npm ci` in a directory,
+# npm's own output discarded (the redirect is inside this subshell,
+# so the run_long heartbeat still reaches the terminal).
+_web_backend_npm_ci() {
+    (cd "$1" && npm ci --omit=dev --no-audit --no-fund >/dev/null 2>&1)
+}
+
+# _web_frontend_build <dir>: frontend `npm ci && npm run build`
+# in a directory, npm's own output discarded (same as above).
+_web_frontend_build() {
+    (cd "$1" && npm ci --no-audit --no-fund >/dev/null 2>&1 && npm run build >/dev/null 2>&1)
+}
+
 # web_install <gui_enabled>: install the GUI files + unit, grant
 # secret access, and set the service state. In a dry run nothing
 # is installed; the intended state is recorded under .dry-run.
@@ -130,7 +143,7 @@ web_install() {
     # crash-loops (live finding 2026-12-09). Same pattern as the
     # frontend build below.
     if command -v npm >/dev/null 2>&1; then
-        (cd "$WEB_INSTALL_DIR/server" && npm ci --omit=dev --no-audit --no-fund >/dev/null 2>&1) \
+        run_long "Installing backend dependencies (npm ci)" _web_backend_npm_ci "$WEB_INSTALL_DIR/server" \
             || echo "WARNING: Could not install the web backend dependencies; run 'npm ci --omit=dev' in $WEB_INSTALL_DIR/server and re-run the installer."
     else
         echo "WARNING: npm was not found, so the web backend dependencies were not installed; install Node.js and run 'npm ci --omit=dev' in $WEB_INSTALL_DIR/server."
@@ -138,8 +151,7 @@ web_install() {
     # Frontend: build it when no dist exists yet (needs node+npm).
     if [[ ! -f "$dir/frontend/dist/index.html" ]]; then
         if command -v npm >/dev/null 2>&1; then
-            (cd "$dir/frontend" && npm ci --no-audit --no-fund >/dev/null 2>&1 \
-                && npm run build >/dev/null 2>&1) \
+            run_long "Building the React frontend (npm ci + build)" _web_frontend_build "$dir/frontend" \
                 || echo "WARNING: Could not build the React frontend; run 'npm run build' in $dir/frontend and re-run the installer."
         else
             echo "WARNING: npm was not found, so the React frontend was not built; install Node.js and build $dir/frontend."

@@ -68,6 +68,83 @@ YES=0
 info() { printf '%s\n' "$*"; }
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
+# Progress reporting — numbered steps plus a heartbeat for long
+# commands, so a silent download / npm ci / frontend build never
+# looks like a crashed script. The output is plain text only, no
+# carriage returns, no ANSI escapes: it stays readable (and
+# grep-able) when the script is piped through a one-liner or
+# captured to a log. On a TTY the same lines are printed — a
+# heartbeat line is unambiguous in every mode, including when
+# stdout is redirected.
+# update.sh is standalone (it resolves its source only after the
+# download), so it carries its own copy; install.sh and
+# lib/common.sh carry an identical one. Small duplication,
+# consistent style.
+PROGRESS_TOTAL=0
+PROGRESS_STEP=0
+PROGRESS_START=0
+
+progress_begin() { # progress_begin <total>
+    PROGRESS_TOTAL="$1"
+    PROGRESS_STEP=0
+    PROGRESS_START="$(date +%s)"
+}
+
+progress_step() { # progress_step <label>
+    PROGRESS_STEP=$((PROGRESS_STEP + 1))
+    PROGRESS_START="$(date +%s)"
+    printf '[%s/%s] %s...\n' "$PROGRESS_STEP" "$PROGRESS_TOTAL" "$1"
+}
+
+progress_done() { # progress_done
+    local now elapsed
+    now="$(date +%s)"
+    elapsed=$((now - PROGRESS_START))
+    printf '[%s/%s] done (%ss)\n' "$PROGRESS_STEP" "$PROGRESS_TOTAL" "$elapsed"
+}
+
+_progress_heartbeat() { # _progress_heartbeat <label> <pid>
+    local label="$1" pid="$2" start now
+    start="$(date +%s)"
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 15
+        kill -0 "$pid" 2>/dev/null || break
+        now="$(date +%s)"
+        printf '%s... still running (%ss)\n' "$label" "$((now - start))"
+    done
+}
+
+# run_long <label> <cmd...>: run a long command with a heartbeat
+# line every 15s while it runs. Returns the command's exit status.
+# Keep the command's own output redirection INSIDE the command
+# (see _backend_npm_ci / _frontend_build below), so the heartbeat
+# still reaches the terminal.
+run_long() {
+    local label="$1" pid hb rc=0
+    shift
+    "$@" &
+    pid=$!
+    _progress_heartbeat "$label" "$pid" &
+    hb=$!
+    wait "$pid" || rc=$?
+    kill "$hb" 2>/dev/null || true
+    wait "$hb" 2>/dev/null || true
+    return "$rc"
+}
+
+# _backend_npm_ci: backend `npm ci` in $LIB_DIR/web/server, with
+# npm's own output discarded (the redirect is inside this subshell,
+# so the run_long heartbeat still reaches the terminal).
+_backend_npm_ci() {
+    (cd "$LIB_DIR/web/server" && npm ci --omit=dev --no-audit --no-fund >/dev/null 2>&1)
+}
+
+# _frontend_build: frontend `npm ci && npm run build` in the update
+# source, with npm's own output discarded (same as above).
+_frontend_build() {
+    (cd "$SOURCE_ROOT/web/frontend" && npm ci --no-audit --no-fund >/dev/null 2>&1 && npm run build >/dev/null 2>&1)
+}
+
 usage() {
     cat <<EOF
 Usage:
@@ -130,6 +207,8 @@ done
 # 1. An update requires an existing installation. Anything else is a
 # first install and belongs to install.sh. A legacy 0.2.0 install
 # (CLI at /usr/local/bin/wg) counts as installed and is migrated.
+progress_begin 8
+progress_step "Checking for an existing installation"
 if [[ ! -f "$BASE/installer.conf" ]] || { [[ ! -x "$WG_BIN" ]] && [[ ! -x "$LEGACY_BIN" ]]; }; then
     fail "No wireguard-installer installation found (needs $BASE/installer.conf and $WG_BIN or the legacy $LEGACY_BIN). Run install.sh for a first installation:
   curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/install.sh | sudo bash"
@@ -137,9 +216,11 @@ fi
 [[ -f "$LIB_DIR/VERSION" ]] || fail "Installed VERSION file is missing: $LIB_DIR/VERSION"
 OLD_VERSION="$(tr -d '[:space:]' < "$LIB_DIR/VERSION")"
 [[ "$OLD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Installed version is not a plain MAJOR.MINOR.PATCH version: $OLD_VERSION"
+progress_done
 
 # Resolve the update source: an explicit source directory (test
 # hook), the checkout this script runs from, or a GitHub tarball.
+progress_step "Resolving the update source"
 SOURCE_ROOT=""
 SCRIPT_PATH="${BASH_SOURCE[0]:-}"
 if [[ -n "${WG_UPDATE_SOURCE_DIR:-}" ]]; then
@@ -166,20 +247,22 @@ if [[ -z "$SOURCE_ROOT" ]]; then
     TEMP_DIR="$(mktemp -d)"
     trap 'cleanup_temp_dir' EXIT
     mkdir -p "$TEMP_DIR/source"
-    curl --fail --silent --show-error --location "$ARCHIVE_URL" -o "$TEMP_DIR/wireguard-installer.tar.gz" \
+    run_long "Downloading wireguard-installer from GitHub ($REF)" curl --fail --silent --show-error --location "$ARCHIVE_URL" -o "$TEMP_DIR/wireguard-installer.tar.gz" \
         || fail "Could not download the repository archive from GitHub."
     tar -xzf "$TEMP_DIR/wireguard-installer.tar.gz" --strip-components=1 -C "$TEMP_DIR/source" \
         || fail "Could not extract the downloaded repository archive."
     SOURCE_ROOT="$TEMP_DIR/source"
 fi
 
-for _f in bin/wireguard lib/common.sh lib/config.sh agent/server.js agent/wireguard-agent.service web/server/server.js web/wireguard-gui.service scripts/migrate.sh install.sh update.sh uninstall.sh VERSION; do
+for _f in bin/wireguard lib/common.sh lib/config.sh agent/server.js agent/wireguard-agent.service web/server/server.js web/wireguard-gui.service install.sh update.sh uninstall.sh VERSION; do
     [[ -f "$SOURCE_ROOT/$_f" ]] || fail "Update source is incomplete (missing $_f)."
 done
 NEW_VERSION="$(tr -d '[:space:]' < "$SOURCE_ROOT/VERSION")"
 [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Update source version is not a plain MAJOR.MINOR.PATCH version: $NEW_VERSION"
+progress_done
 
 # 2/3. Version decision before anything is changed or backed up.
+progress_step "Checking versions"
 info "Installed version: $OLD_VERSION; update source version: $NEW_VERSION."
 COMPARISON="$(version_cmp "$NEW_VERSION" "$OLD_VERSION")"
 if [[ "$COMPARISON" == "0" ]]; then
@@ -194,12 +277,14 @@ if [[ "$COMPARISON" == "-1" ]]; then
 else
     info "Updating wireguard-installer from $OLD_VERSION to $NEW_VERSION."
 fi
+progress_done
 
 WG_IF="$(config_value WG_IF wg0)"
 GUI_ENABLED="$(config_value GUI_ENABLED no)"
 AGENT_PORT="$(config_value AGENT_PORT 51822)"
 
 # 4. Show the plan, ask once for confirmation (Enter = proceed).
+progress_step "Update plan and confirmation"
 info ""
 info "Update plan:"
 info "  Version:   $OLD_VERSION -> $NEW_VERSION"
@@ -239,9 +324,11 @@ if [[ "$YES" == "0" ]]; then
         exit 1
     fi
 fi
+progress_done
 
 # 5. Backup before replacing anything. Backup failure aborts before
 # any replacement.
+progress_step "Creating a backup"
 BACKUP_DIR="$BASE/backups/update-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$BACKUP_DIR" || fail "Could not create the backup directory: $BACKUP_DIR"
 cp -a "$BASE/installer.conf" "$BACKUP_DIR/installer.conf" || fail "Could not back up installer.conf."
@@ -250,9 +337,11 @@ cp -a "$BASE/installer.conf" "$BACKUP_DIR/installer.conf" || fail "Could not bac
 mkdir -p "$BACKUP_DIR/previous-tree" || fail "Could not create the backup directory: $BACKUP_DIR"
 cp -a "$LIB_DIR/." "$BACKUP_DIR/previous-tree/" || fail "Could not back up the previous installed tree."
 info "Backup created: $BACKUP_DIR"
+progress_done
 
 # 6. Replace only code. Configuration, users, tokens, secrets and
 # all client data live in $BASE and are never touched here.
+progress_step "Replacing code"
 install -m 755 "$SOURCE_ROOT/bin/wireguard" "$WG_BIN"
 # 0.2.1 rename: remove the legacy CLI — but ONLY when it really is
 # the CLI script (header marker). A file named `wg` that is not
@@ -293,7 +382,7 @@ install -d -m 755 "$LIB_DIR/web/server"
 find "$LIB_DIR/web/server" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} + 2>/dev/null || true
 cp -r "$SOURCE_ROOT/web/server/." "$LIB_DIR/web/server/"
 if [[ "${WG_UPDATE_SKIP_BACKEND_NPM_CI:-0}" != "1" ]] && command -v npm >/dev/null 2>&1; then
-    if (cd "$LIB_DIR/web/server" && npm ci --omit=dev --no-audit --no-fund >/dev/null 2>&1); then
+    if run_long "Installing backend dependencies (npm ci)" _backend_npm_ci; then
         info "Backend dependencies installed (npm ci)."
     else
         echo "WARNING: Could not install the web backend dependencies; run 'npm ci --omit=dev' in $LIB_DIR/web/server."
@@ -306,7 +395,7 @@ if [[ -d "$SOURCE_ROOT/web/frontend/dist" ]]; then
     install -d -m 755 "$LIB_DIR/web/frontend"
     cp -r "$SOURCE_ROOT/web/frontend/dist" "$LIB_DIR/web/frontend/dist"
 elif [[ "${WG_UPDATE_SKIP_FRONTEND_BUILD:-0}" != "1" ]] && command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
-    if (cd "$SOURCE_ROOT/web/frontend" && npm ci --no-audit --no-fund >/dev/null 2>&1 && npm run build >/dev/null 2>&1) \
+    if run_long "Building the React frontend (npm ci + build)" _frontend_build \
         && [[ -f "$SOURCE_ROOT/web/frontend/dist/index.html" ]]; then
         rm -rf "${LIB_DIR:?}/web/frontend"
         install -d -m 755 "$LIB_DIR/web/frontend"
@@ -338,9 +427,11 @@ for _unit in wireguard-agent wireguard-gui; do
         _units_changed=1
     fi
 done
+progress_done
 
 # 7. Restart the agent and the GUI ONLY when they are
 # enabled/running. Never touch wg-quick or the interface.
+progress_step "Restarting services"
 declare -a RESTARTED=()
 if _has_systemctl; then
     [[ "$_units_changed" == "1" ]] && "$SYSTEMCTL_BIN" daemon-reload
@@ -359,11 +450,12 @@ if _has_systemctl; then
 else
     info "No systemd found; services cannot be restarted here."
 fi
+progress_done
 
 # 8. Verify with a real check. A failed verification is a failed
 # update: files are already replaced, so the backup path is
 # printed for a manual restore instead of silently continuing.
-info "Verifying the update..."
+progress_step "Verifying the update"
 # Bound the verification with `timeout`: a hung `wireguard status` (e.g.
 # the old self-recursion deadlock, where the CLI re-invoked itself
 # and blocked on its own lock) must fail fast instead of hanging
@@ -383,6 +475,7 @@ if [[ "$GUI_ENABLED" == "yes" ]]; then
         fail "Update verification failed: the agent health endpoint ($_health_url) did not answer ok. Files were already replaced; the backup is at $BACKUP_DIR."
     fi
 fi
+progress_done
 
 info ""
 info "Updated wireguard-installer from $OLD_VERSION to $NEW_VERSION."

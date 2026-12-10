@@ -14,18 +14,20 @@
 # Dry run: WG_INSTALL_DRY_RUN=1 skips apt, sysctl and systemd and
 # installs the CLI into $BASE/.dry-run instead of /usr/local.
 # install.sh is a FIRST-TIME installer only. It NEVER overwrites a
-# WireGuard config that already has peers and it NEVER migrates:
-# a fresh install rewrites wg0.conf from scratch ([Interface]
-# only), which would silently delete every peer and kill all
-# running tunnels on a host that already runs WireGuard. Such a
-# host is migrated separately with scripts/migrate.sh first (its
-# own one-liner, see docs/LIVE-TEST.md); the guard below aborts
-# with a hard error pointing at it. After a standalone migrate,
-# installer.conf exists, and install.sh detects that adopted
-# install and installs the CLI/agent/GUI on top of it instead of
-# a fresh install (finish_after_migrate). An installation that
-# already has the CLI installed is refused outright — updates go
-# through update.sh (see refuse_if_installed).
+# WireGuard config that already has peers: a fresh install rewrites
+# wg0.conf from scratch ([Interface] only), which would silently
+# delete every peer and kill all running tunnels on a host that
+# already runs WireGuard. Such a host is ADOPTED instead: install.sh
+# installs the CLI/agent/GUI on top of the existing config
+# (installer.conf is created from the detected values, wg0.conf is
+# never touched, wg-quick is never restarted) and prints
+# `wireguard migrate` as the next step — the subcommand adopts the
+# existing peers into management. When installer.conf already
+# exists, install.sh detects that adopted install and installs the
+# CLI/agent/GUI on top of it instead of a fresh install
+# (finish_after_migrate). An installation that already has the CLI
+# installed is refused outright — updates go through update.sh
+# (see refuse_if_installed).
 # In remote (one-liner) mode the downloaded repo is extracted to
 # ./wireguard-installer in the directory where the one-liner runs —
 # never under /tmp — and it stays there, on success and on every
@@ -36,6 +38,68 @@
 # directory of that name without the marker is never touched.
 set -Eeuo pipefail
 umask 077
+
+# Progress reporting — numbered steps plus a heartbeat for long
+# commands, so a silent download / npm ci / frontend build never
+# looks like a crashed script. The output is plain text only, no
+# carriage returns, no ANSI escapes: it stays readable (and
+# grep-able) when the script is piped through a one-liner or
+# captured to a log. On a TTY the same lines are printed — a
+# heartbeat line is unambiguous in every mode, including when
+# stdout is redirected.
+# This file needs the helpers before its bootstrap (lib/ is not
+# downloaded yet); lib/common.sh and update.sh carry an identical
+# copy. Small duplication, consistent style.
+PROGRESS_TOTAL=0
+PROGRESS_STEP=0
+PROGRESS_START=0
+
+progress_begin() { # progress_begin <total>
+    PROGRESS_TOTAL="$1"
+    PROGRESS_STEP=0
+    PROGRESS_START="$(date +%s)"
+}
+
+progress_step() { # progress_step <label>
+    PROGRESS_STEP=$((PROGRESS_STEP + 1))
+    PROGRESS_START="$(date +%s)"
+    printf '[%s/%s] %s...\n' "$PROGRESS_STEP" "$PROGRESS_TOTAL" "$1"
+}
+
+progress_done() { # progress_done
+    local now elapsed
+    now="$(date +%s)"
+    elapsed=$((now - PROGRESS_START))
+    printf '[%s/%s] done (%ss)\n' "$PROGRESS_STEP" "$PROGRESS_TOTAL" "$elapsed"
+}
+
+_progress_heartbeat() { # _progress_heartbeat <label> <pid>
+    local label="$1" pid="$2" start now
+    start="$(date +%s)"
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 15
+        kill -0 "$pid" 2>/dev/null || break
+        now="$(date +%s)"
+        printf '%s... still running (%ss)\n' "$label" "$((now - start))"
+    done
+}
+
+# run_long <label> <cmd...>: run a long command with a heartbeat
+# line every 15s while it runs. Returns the command's exit status.
+# Keep the command's own output redirection INSIDE the command,
+# so the heartbeat still reaches the terminal.
+run_long() {
+    local label="$1" pid hb rc=0
+    shift
+    "$@" &
+    pid=$!
+    _progress_heartbeat "$label" "$pid" &
+    hb=$!
+    wait "$pid" || rc=$?
+    kill "$hb" 2>/dev/null || true
+    wait "$hb" 2>/dev/null || true
+    return "$rc"
+}
 
 # Remote one-liner bootstrap (same pattern as docker-watchdog):
 # this file is both the installer and its own bootstrap. Run from a
@@ -48,8 +112,8 @@ umask 077
 # The download + extraction are the only actions before the
 # existing-install checks in main() — they touch nothing outside
 # the current directory and the tarball temp dir. Order: download
-# -> reinstall refusal -> adopted-install detection -> peer guard
-# (hard abort) -> prompts/apt/writes.
+# -> reinstall refusal -> adopted-install detection -> peer
+# adoption (install on top, never abort) -> prompts/apt/writes.
 REPOSITORY="https://github.com/maralexofficial/wireguard-installer"
 REF="${WG_INSTALL_REF:-main}"
 ARCHIVE_URL="${WG_INSTALL_ARCHIVE_URL:-$REPOSITORY/archive/$REF.tar.gz}"
@@ -71,10 +135,6 @@ cleanup_temp_dir() {
 # (normal prompt flow); finish_after_migrate() reuses that answer
 # instead of asking again.
 GUI_ANSWERED=0
-# REMOTE_MODE=1 when this file was piped in (one-liner) and the repo
-# was downloaded into $PWD/wireguard-installer; 0 when run from a
-# local clone.
-REMOTE_MODE=0
 
 # A dry run changes nothing on the system (no apt, no sysctl, no
 # systemd; it only writes the chosen base and .dry-run records), so
@@ -102,7 +162,6 @@ else
     # extracted tree goes to ./wireguard-installer in the
     # directory where the one-liner runs, and stays there — on
     # success and on every abort path.
-    REMOTE_MODE=1
     command -v curl >/dev/null 2>&1 || { echo "ERROR: curl is required for remote installation."; exit 1; }
     command -v tar >/dev/null 2>&1 || { echo "ERROR: tar is required for remote installation."; exit 1; }
     [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ && "$REF" != *".."* ]] || { echo "ERROR: Invalid source ref: $REF"; exit 1; }
@@ -123,11 +182,11 @@ else
     TEMP_DIR="$(mktemp -d)"
     trap 'cleanup_temp_dir' EXIT
     mkdir -p "$TEMP_DIR/source"
-    curl --fail --silent --show-error --location "$ARCHIVE_URL" -o "$TEMP_DIR/wireguard-installer.tar.gz" \
+    run_long "Downloading wireguard-installer from GitHub ($REF)" curl --fail --silent --show-error --location "$ARCHIVE_URL" -o "$TEMP_DIR/wireguard-installer.tar.gz" \
         || { echo "ERROR: Could not download the repository archive from GitHub."; exit 1; }
     tar -xzf "$TEMP_DIR/wireguard-installer.tar.gz" --strip-components=1 -C "$TEMP_DIR/source" \
         || { echo "ERROR: Could not extract the downloaded repository archive."; exit 1; }
-    for _f in lib/common.sh lib/config.sh bin/wireguard agent/server.js scripts/migrate.sh install.sh VERSION; do
+    for _f in lib/common.sh lib/config.sh bin/wireguard agent/server.js install.sh VERSION; do
         [[ -f "$TEMP_DIR/source/$_f" ]] || { echo "ERROR: Downloaded archive is incomplete (missing $_f)."; exit 1; }
     done
     mv "$TEMP_DIR/source" "$_dest" \
@@ -136,7 +195,7 @@ else
     SCRIPT_DIR="$_dest"
 fi
 
-VERSION="$(cat "$SCRIPT_DIR/VERSION" 2>/dev/null || echo "0.2.1")"
+VERSION="$(cat "$SCRIPT_DIR/VERSION" 2>/dev/null || echo "0.2.2")"
 DRY_RUN="${WG_INSTALL_DRY_RUN:-0}"
 
 # shellcheck source=/dev/null
@@ -199,7 +258,7 @@ detect_public_ip() {
 # existing installation is updated with update.sh instead. Returns
 # 0 when no install exists (proceed), 1 on refusal. An
 # adopted-but-not-installed host (installer.conf exists, no CLI
-# yet — e.g. after a standalone scripts/migrate.sh run) is NOT
+# yet — e.g. after `wireguard migrate`, or after a dry run) is NOT
 # refused: install proceeds via finish_after_migrate().
 refuse_if_installed() {
     local base="$1" wg_bin legacy_bin found_bin
@@ -218,59 +277,88 @@ refuse_if_installed() {
     return 0
 }
 
-# abort_on_existing_peers <conf>: refuse to overwrite a WireGuard
-# config that already has peers (exit status 1, message on stdout).
-# It prints only the error itself — no migrate hint. The hint
-# lives in print_migrate_hint() and is printed only by the guard
-# abort, directly after these two lines. A config that is missing, empty, or interface-only is
-# fine: a fresh install may create it, and an interface-only
-# config keeps its PrivateKey (see the server-key block in main()).
-abort_on_existing_peers() {
-    local conf="$1"
-    if [[ -s "$conf" ]] && grep -q '^\[Peer\]' "$conf"; then
-        printf 'ERROR: Existing WireGuard configuration with peers detected: %s\n' "$conf"
-        printf 'install.sh will not overwrite it.\n'
-        return 1
+# adopt_existing_config <base> <if>: adopt an existing wg0.conf
+# with peers as the install base. The config is the truth: its
+# Address/ListenPort/PrivateKey are parsed (never regenerated,
+# never rewritten) and installer.conf is written from the detected
+# values. Only endpoint, DNS, IP forwarding and the GUI choice are
+# asked — answers already given (second guard: the prompt flow ran
+# first) or environment variables are reused instead of asking
+# again. wg0.conf is NEVER written here and wg-quick is NEVER
+# restarted — the tunnels keep running. The peers themselves are
+# adopted later with `wireguard migrate` (see adopt_finish).
+adopt_existing_config() {
+    local base="$1" iface="$2"
+    local conf="$base/$iface.conf"
+    local address listen_port server_private server_ip prefix network
+    address="$(parse_interface_value "$conf" "Address")"
+    listen_port="$(parse_interface_value "$conf" "ListenPort")"
+    server_private="$(parse_interface_value "$conf" "PrivateKey")"
+    if [[ -z "$address" || -z "$listen_port" || -z "$server_private" ]]; then
+        echo "ERROR: Cannot adopt $conf: Address, ListenPort and PrivateKey are required in [Interface]."
+        exit 1
     fi
-    return 0
+    server_ip="${address%%/*}"
+    prefix="${address##*/}"
+    network="$(cidr_network "$server_ip" "$prefix")"
+    WG_IF="$iface"
+    BASE="$base"
+    NETWORK_CIDR="$network/$prefix"
+    SERVER_IP="$server_ip"
+    LISTEN_PORT="$listen_port"
+    WG_CONF="$conf"
+    derive_paths
+    if [[ -z "${ENDPOINT:-}" ]]; then
+        local default_endpoint=""
+        local detected=""
+        detected="$(detect_public_ip)"
+        if [[ -n "$detected" ]]; then
+            default_endpoint="$detected:$LISTEN_PORT"
+            echo "Detected public IP: $detected"
+        fi
+        ENDPOINT="$(ask "Endpoint (public IP or DNS, with port)" "$default_endpoint" "WG_INSTALL_ENDPOINT")"
+    fi
+    if [[ -z "${CLIENT_DNS:-}" ]]; then
+        CLIENT_DNS="$(ask "DNS server for clients" "1.1.1.1" "WG_INSTALL_DNS")"
+    fi
+    if [[ -z "${IP_FORWARDING:-}" ]]; then
+        local default_forwarding="no"
+        grep -qi 'MASQUERADE' "$conf" && default_forwarding="yes"
+        IP_FORWARDING="$(ask_yes_no "Enable IP forwarding" "$default_forwarding" "WG_INSTALL_FORWARDING")"
+    fi
+    if [[ -z "${GUI_ENABLED:-}" ]]; then
+        GUI_ENABLED="$(ask_yes_no "Use the web GUI (the privileged agent will run)" "no" "WG_INSTALL_GUI")"
+        while [[ "$GUI_ENABLED" != "yes" && "$GUI_ENABLED" != "no" ]]; do
+            echo "Answer yes or no."
+            GUI_ENABLED="$(ask_yes_no "Use the web GUI (the privileged agent will run)" "no")"
+        done
+        GUI_ANSWERED=1
+    fi
+    # AGENT_BIND/AGENT_PORT are consumed by save_config() in
+    # lib/config.sh (called below).
+    # shellcheck disable=SC2034
+    AGENT_BIND="${WG_INSTALL_AGENT_BIND:-127.0.0.1}"
+    # shellcheck disable=SC2034
+    AGENT_PORT="${WG_INSTALL_AGENT_PORT:-51822}"
+    mkdir -p "$BASE" "$CLIENTS_DIR" "$EXPORTS_DIR" "$BACKUPS_DIR"
+    chmod 700 "$BASE" "$CLIENTS_DIR" "$EXPORTS_DIR" "$BACKUPS_DIR"
+    save_config "$BASE/installer.conf"
+    echo "Adopted existing WireGuard configuration: $conf (server $SERVER_IP, port $LISTEN_PORT, network $NETWORK_CIDR)."
+    echo "wg0.conf was not changed and WireGuard was not restarted."
 }
 
-# print_migrate_hint: where to migrate. Migration is a separate
-# step with its own one-liner; install.sh never migrates. In
-# remote mode the hint is the migrate one-liner (it downloads the
-# repo the same way install.sh does); in a local clone it is the
-# repo's scripts/migrate.sh, preview first with --dry-run. In
-# remote mode the kept download path is printed too: the tree
-# stays in $PWD/wireguard-installer on every abort path.
-print_migrate_hint() {
-    printf 'This host already runs WireGuard. Migrate it first:\n'
-    if [[ "$REMOTE_MODE" == "1" ]]; then
-        printf '  curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/scripts/migrate.sh | sudo bash\n'
-        printf 'Then run the install one-liner again.\n'
-        printf 'The downloaded repository is kept at: %s\n' "$SCRIPT_DIR"
-    else
-        printf '  scripts/migrate.sh --dry-run\n'
-        printf '  scripts/migrate.sh\n'
-        printf 'Then run install.sh again.\n'
-    fi
-}
-
-# guard_existing_peers <conf> <base> <if>: the guard call used by
-# main(). Returns 0 when the install may proceed (no peers in the
-# config), 1 when it must abort. A config with peers is a hard
-# abort, in every mode: no question, no automatic migration.
-# Migration is a separate step (scripts/migrate.sh, its own
-# one-liner); the abort message points at it. A config that is
-# missing, empty, or interface-only is fine: a fresh install may
-# create it, and an interface-only config keeps its PrivateKey
-# (see the server-key block in main()).
-guard_existing_peers() {
-    local conf="$1"
-    if abort_on_existing_peers "$conf"; then
-        return 0
-    fi
-    print_migrate_hint
-    return 1
+# adopt_finish <server_public>: shared tail of the adopt path —
+# install the CLI/agent/GUI on top of the adopted config, print
+# the summary, and point at `wireguard migrate` for the peer
+# adoption (the next step; the peers are still unmanaged).
+adopt_finish() {
+    local server_public="$1"
+    install_cli_agent_gui
+    print_summary "$server_public"
+    echo
+    echo "Next step: adopt the existing peers into management:"
+    echo "  wireguard migrate"
+    echo "  (preview first: wireguard migrate --dry-run)"
 }
 
 
@@ -382,17 +470,16 @@ print_summary() {
 }
 
 # finish_after_migrate <base> <if>: finish the installation on an
-# adopted install — a standalone scripts/migrate.sh run already
-# wrote installer.conf and migrated the config. The adopted
+# adopted install — `wireguard migrate` (or an earlier install.sh
+# adopt run) already wrote installer.conf. The adopted
 # installer.conf is authoritative: it is loaded, the fresh-install
 # steps (prompts, key generation, wg0.conf rewrite, sysctl) are
-# skipped — migration already handled the config — and only the
+# skipped — the config was already handled — and only the
 # GUI question is asked, unless it was already answered in the
 # prompt flow (second guard). Then the CLI, agent and GUI are
 # installed as usual and the summary is printed. Note: in dry-run
 # mode (WG_INSTALL_DRY_RUN=1) the installation stays a dry run
-# (CLI into $BASE/.dry-run, no apt, no sysctl, no systemd); the
-# migration itself already ran for real, separately.
+# (CLI into $BASE/.dry-run, no apt, no sysctl, no systemd).
 finish_after_migrate() {
     local base="$1" iface="$2" server_private server_public
     export WG_BASE="$base"
@@ -424,24 +511,48 @@ finish_after_migrate() {
 }
 
 main() {
-    # Guard FIRST, before any prompt, download, package install or
-    # write: never overwrite a running WireGuard config. The base
-    # and interface used here come from the environment (or the
+    # Checks FIRST, before any prompt, package install or write:
+    # never overwrite a running WireGuard config, and never
+    # re-install on top of an existing installation. The base and
+    # interface used here come from the environment (or the
     # defaults) because the prompts have not run yet; a different
     # base entered interactively later is re-checked after the base
-    # prompt (second call below, after derive_paths).
+    # prompt (second guard below).
     local guard_base="${WG_INSTALL_BASE:-/etc/wireguard}"
     local guard_if="${WG_INSTALL_IF:-wg0}"
     refuse_if_installed "$guard_base" || exit 1
     if [[ -f "$guard_base/installer.conf" ]]; then
-        # Adopted install (a standalone scripts/migrate.sh run
-        # wrote installer.conf): skip the peer guard and the
-        # fresh-install steps, install on top of it.
+        # Adopted install (installer.conf exists, e.g. after
+        # `wireguard migrate`): skip the fresh-install steps,
+        # install the CLI/agent/GUI on top of it.
+        progress_begin 2
+        progress_step "Adopted installation detected"
+        progress_done
+        progress_step "Installing CLI, agent and web GUI"
         finish_after_migrate "$guard_base" "$guard_if"
+        progress_done
         exit 0
     fi
-    guard_existing_peers "$guard_base/$guard_if.conf" "$guard_base" "$guard_if" || exit 1
+    if [[ -s "$guard_base/$guard_if.conf" ]] && grep -q '^\[Peer\]' "$guard_base/$guard_if.conf"; then
+        # Existing WireGuard config with peers: adopt it — install
+        # on top instead of aborting. wg0.conf is never touched
+        # and wg-quick is never restarted; the peers are adopted
+        # later with `wireguard migrate` (see adopt_finish).
+        progress_begin 2
+        progress_step "Adopting the existing WireGuard configuration"
+        adopt_existing_config "$guard_base" "$guard_if"
+        progress_done
+        progress_step "Installing CLI, agent and web GUI"
+        local server_private server_public
+        server_private="$(awk -F' = ' '/^PrivateKey/ { print $2; exit }' "$WG_CONF")"
+        server_public="$(printf '%s' "$server_private" | wg pubkey)"
+        adopt_finish "$server_public"
+        progress_done
+        exit 0
+    fi
 
+    progress_begin 3
+    progress_step "Asking configuration"
     echo "wireguard-installer $VERSION - interactive setup"
     echo
 
@@ -517,23 +628,42 @@ main() {
     refuse_if_installed "$BASE" || exit 1
     if [[ -f "$BASE/installer.conf" ]]; then
         # Adopted install at the interactively chosen base.
+        progress_done
+        progress_step "Installing CLI, agent and web GUI"
         finish_after_migrate "$BASE" "$WG_IF"
+        progress_done
         exit 0
     fi
-    guard_existing_peers "$WG_CONF" "$BASE" "$WG_IF" || exit 1
+    if [[ -s "$WG_CONF" ]] && grep -q '^\[Peer\]' "$WG_CONF"; then
+        # The user chose a different base with peers: same adopt
+        # path as the first guard (steps 2-3 of the fresh run).
+        progress_done
+        progress_step "Adopting the existing WireGuard configuration"
+        adopt_existing_config "$BASE" "$WG_IF"
+        progress_done
+        progress_step "Installing CLI, agent and web GUI"
+        local server_private server_public
+        server_private="$(awk -F' = ' '/^PrivateKey/ { print $2; exit }' "$WG_CONF")"
+        server_public="$(printf '%s' "$server_private" | wg pubkey)"
+        adopt_finish "$server_public"
+        progress_done
+        exit 0
+    fi
+    progress_done
 
+    progress_step "Installing WireGuard tools and writing the server configuration"
     echo
     echo "Installing WireGuard tools..."
     if [[ "$DRY_RUN" == "1" ]]; then
         echo "(dry run: skipping apt install)"
     elif command -v apt-get >/dev/null 2>&1; then
-        apt-get update -qq
+        run_long "Updating package lists" apt-get update -qq
         # sqlite3 is needed for GUI users (users.db) and the audit
         # log (audit.db) when the GUI is used.
         if [[ "$GUI_ENABLED" == "yes" ]]; then
-            apt-get install -y -qq wireguard wireguard-tools sqlite3
+            run_long "Installing WireGuard tools" apt-get install -y -qq wireguard wireguard-tools sqlite3
         else
-            apt-get install -y -qq wireguard wireguard-tools
+            run_long "Installing WireGuard tools" apt-get install -y -qq wireguard wireguard-tools
         fi
     else
         echo "No apt-get found; please install wireguard and wireguard-tools yourself."
@@ -584,8 +714,11 @@ EOF
             printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/99-wireguard-installer.conf
         fi
     fi
+    progress_done
 
+    progress_step "Installing CLI, agent and web GUI"
     install_cli_agent_gui
+    progress_done
     print_summary "$server_public"
 }
 

@@ -157,17 +157,17 @@ curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer
 > The one-liner downloads the repo tarball and extracts it to
 > `./wireguard-installer` in the directory where you run it (never
 > under `/tmp`), and the extracted tree stays there — on success
-> and on abort — so you always have a copy of the repo, including
-> `scripts/migrate.sh`. Re-running the one-liner replaces a
-> previous download; a directory of that name that is not from a
-> previous download is never touched.
+> and on abort — so you always have a copy of the repo. Re-running
+> the one-liner replaces a previous download; a directory of that
+> name that is not from a previous download is never touched.
 >
 > Already running WireGuard? `install.sh` is a first-time installer
-> only: it never overwrites a config with peers and never migrates.
-> If `<base>/wg0.conf` already contains a `[Peer]` section, the
-> installer aborts with exit 1 and points at the migrate one-liner
-> instead (remote mode) or `scripts/migrate.sh` (local clone). Migrate
-> first, then install — see
+> only: it never overwrites a config with peers. If
+> `<base>/wg0.conf` already contains a `[Peer]` section, the
+> installer ADOPTS the existing config instead of aborting — it
+> installs the CLI/agent/GUI on top of it (never touches
+> `wg0.conf`, never restarts WireGuard) and prints
+> `wireguard migrate` as the next step. See
 > [Migration](#migration-from-a-v1-installation) and
 > [docs/LIVE-TEST.md](docs/LIVE-TEST.md).
 
@@ -322,21 +322,21 @@ wireguard --help | wireguard --version
 ## Migration from a v1 installation
 
 **`install.sh` never overwrites a WireGuard config that already has
-peers and never migrates.** If `<base>/wg0.conf` exists and contains
-a `[Peer]` section, the installer aborts with exit 1 — in both guard
-positions (before the prompts and after the base path was entered) —
-and points at the migrate one-liner (remote mode) or
-`scripts/migrate.sh` (local clone). There is no combined
-migrate-and-install flow anymore: migration and installation are two
-separate steps with one job each.
+peers.** If `<base>/wg0.conf` exists and contains a `[Peer]`
+section, the installer adopts the existing config instead of
+aborting: it installs the CLI/agent/GUI on top of it (never touches
+`wg0.conf`, never restarts WireGuard) and prints `wireguard
+migrate` as the next step. Migration itself is a CLI subcommand —
+there is no standalone migrate script anymore.
 
-**Step 1 — migrate** (adopts the running installation):
+**Adopt the peers** (after install, or on an already-installed host):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/maralexofficial/wireguard-installer/main/scripts/migrate.sh | sudo bash
+wireguard migrate --dry-run   # print what would change, write nothing
+wireguard migrate --force     # adopt for real, without asking
 ```
 
-Or from a local clone: `sudo ./scripts/migrate.sh`. The script needs
+Or interactively: `sudo wireguard migrate`. The command needs
 root. When run interactively with no `--dry-run`/`--yes` flags, the
 dry-run preview runs first (prints only, changes nothing), then ONE
 question asks whether to migrate for real (default NO).
@@ -344,7 +344,7 @@ question asks whether to migrate for real (default NO).
 `--yes` migrates for real without asking. Without a terminal and
 without `--yes` it aborts safely. Other flags: `--force`, `--adopt`,
 `--check`, `--restart`. On success it prints the next step
-(install with the install one-liner).
+(verify the adopted clients with `wireguard list`).
 
 **Automatic peer adoption.** A peer whose public key matches an
 existing client directory is adopted automatically as a managed
@@ -361,11 +361,11 @@ The client directory is kept as-is (keys, `.conf`, extra
 is generated only if missing. Peers WITHOUT a matching client
 directory stay unmanaged and verbatim unless adopted via `--adopt
 <ip>=<name>` or interactively. After adoption `wireguard list` shows them
-as managed clients. `scripts/migrate.sh --force` on an
+as managed clients. `wireguard migrate --force` on an
 already-migrated install re-adopts peers that are still unmanaged
 — no re-install needed.
 
-`migrate.sh` runs as root, takes a full backup of the base
+`wireguard migrate` runs as root, takes a full backup of the base
 directory first (`<base>/backups/migration-<timestamp>/`),
 preserves the server private key, detects server IP / network /
 port from the existing `wg0.conf`, creates `installer.conf` and
