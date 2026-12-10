@@ -6,6 +6,10 @@
 //   - de and en have EXACTLY the same key set (a missing key in
 //     either fails the suite — a new string must be translated
 //     into both before it ships)
+//   - no single-brace {var} placeholders anywhere: i18next's
+//     default interpolation is {{var}}, so a lone {var} renders
+//     literally at runtime (live bug in 0.2.11: the password modal
+//     showed "Schritt (step) von 3" instead of "Schritt 1 von 3")
 //   - ru keys are a subset of en (no stale/unknown keys); missing
 //     ru keys are allowed — they fall back to English at runtime
 //     — but are reported, so the gap stays visible.
@@ -46,6 +50,16 @@ for (const ns of NAMESPACES) {
     for (const [key, value] of Object.entries(byLang[lang])) {
       if (typeof value !== 'string') fail(`${lang}/${ns}.json: ${key} is not a string`);
       else if (value.trim() === '') fail(`${lang}/${ns}.json: ${key} is empty`);
+      // Single-brace {var} is NOT an i18next placeholder: the app
+      // config (web/frontend/src/lib/i18n.ts) uses the default
+      // {{var}} interpolation, so {var} renders literally at runtime
+      // (live bug in 0.2.11: the password modal showed
+      // "Schritt (step) von 3"). The lookbehind/lookahead exclude
+      // genuine {{var}} placeholders, so only lone {var} fails.
+      if (typeof value === 'string') {
+        const singleBrace = value.match(/(?<!\{)\{[A-Za-z_][A-Za-z0-9_]*\}(?!\})/g);
+        if (singleBrace) fail(`${lang}/${ns}.json: ${key} uses single-brace placeholder(s) ${singleBrace.join(', ')} — use {{var}}`);
+      }
     }
   }
   if (!byLang.de || !byLang.en) continue;

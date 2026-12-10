@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.12] - 2026-12-10
+
+### i18n interpolation fix, client detail label, logo preview hint
+
+- **i18n placeholders fixed (live bug, Alex 2026-12-10, phone screenshot of the password modal):** the modal showed "Schritt (step) von 3" instead of "Schritt 1 von 3" — the app's i18n config uses i18next's default `{{var}}` placeholders, but four keys per language used single-brace `{var}`, which i18next renders literally. Fixed all 12 strings (de/en/ru): `security.sessions.revokeTitle` (`{device}`), `security.password.modal.stepOf` (`{step}` — the reported bug), `users.sessions.revoked` and `users.sessions.revokeTitle` (`{username}`). The suite now fails on any single-brace placeholder in any locale file (`tests/i18n-check.js`), so this class of bug cannot ship again.
+- **Client detail description (Alex 2026-12-10: "WireGuard-Peer — kein GUI-Benutzer. Sinnloser Text. Ersetzen durch WireGuard Peer User"):** `clients.detail.description` is now "WireGuard Peer User" in all three languages.
+- **Logo preview hint corrected:** `settings.appearance.previewHint` still said the "W" lettermark is shown when no logo URL is set — wrong since 0.2.11 retired the lettermark for the shield default logo. It now says the default logo (shield) is shown instead; `docs/CONFIGURATION.md` (`APP_LOGO_URL`) fixed the same way.
+
 ## [0.2.11] - 2026-12-10
 
 ### Account tabs and dedicated security page (sessions, password change)
