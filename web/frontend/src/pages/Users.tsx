@@ -187,10 +187,21 @@ export function UsersPage() {
     }
   }
 
+  // roleLabel: the trigger text for a role ("user — Dashboard +
+  // eigenes Konto"). The trigger must show this label, never the
+  // raw role code: a bare SelectValue falls back to the raw
+  // value when the popup is closed (Base UI only registers the
+  // items' labels while the popup is mounted) — the same defect
+  // the language switcher had.
+  function roleLabel(role: string | null | undefined): string {
+    if (!role) return "";
+    return `${role} — ${tc(`roleDescription.${role}`)}`;
+  }
+
   function roleItems() {
     return ROLES.map((role) => (
       <SelectItem key={role} value={role}>
-        {role} — {tc(`roleDescription.${role}`)}
+        {roleLabel(role)}
       </SelectItem>
     ));
   }
@@ -328,7 +339,7 @@ export function UsersPage() {
               <FieldLabel htmlFor="new-role">{t("create.role")}</FieldLabel>
               <Select value={newRole} onValueChange={(v) => setNewRole(v ?? "user")}>
                 <SelectTrigger id="new-role">
-                  <SelectValue />
+                  <SelectValue>{(value: string | null) => roleLabel(value ?? newRole)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>{roleItems()}</SelectContent>
               </Select>
@@ -437,7 +448,7 @@ export function UsersPage() {
               <FieldLabel htmlFor="edit-role">{t("edit.role")}</FieldLabel>
               <Select value={editRole} onValueChange={(v) => setEditRole(v ?? "user")}>
                 <SelectTrigger id="edit-role">
-                  <SelectValue />
+                  <SelectValue>{(value: string | null) => roleLabel(value ?? editRole)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>{roleItems()}</SelectContent>
               </Select>

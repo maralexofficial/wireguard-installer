@@ -20,8 +20,12 @@ fail() { FAIL=$((FAIL + 1)); FAILED_TESTS+=("$1"); printf '[FAIL] %s\n' "$1"; }
 # A checkout may lose the executable bit on the entry points (a GitHub
 # snapshot push writes every file as 0644, and a plain clone can too):
 # restore it so the suite also runs from a 0644 checkout (e.g. GitHub
-# Actions). Harmless when the bits are already set.
-chmod +x "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/bin/wireguard" \
+# Actions). Harmless when the bits are already set. `a+x`, not `+x`:
+# a bare `+x` is masked by the umask (007 here), so it would not
+# restore the other-execute bit the non-root installer tests need
+# on the mocks — the mocks are run as UID 1000, which is in no
+# group here, so they must be world-executable.
+chmod a+x "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/bin/wireguard" \
     "$ROOT/tests/run.sh" \
     "$ROOT/tests/mocks/"* 2>/dev/null || true
 
@@ -257,9 +261,18 @@ test_installer_nonroot_skip() {
         "$ROOT/scripts" "$ROOT/tests" "$ROOT/agent" "$ROOT/web" \
         "$ROOT/VERSION" "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$copy/"
     chmod -R a+rX "$copy"
+    # Mock state for the non-root user: the mock defaults to
+    # /tmp/wg-mock-state, which a root suite run leaves root-owned
+    # 700 — UID 1000 could not write its state there.
+    mkdir -p "$tmp/mock-state"
+    chmod 777 "$tmp/mock-state"
     # With the skip variable the dry-run install completes as UID 1000.
+    # The mocks come from the COPY ($copy/tests/mocks), not $ROOT:
+    # /home/hatch is 2770 root:nogroup here, so UID 1000 cannot
+    # traverse into the original tree at all.
     out="$(setpriv --reuid=1000 --regid=1000 --clear-groups env \
-        PATH="$ROOT/tests/mocks:/usr/bin:/bin" \
+        PATH="$copy/tests/mocks:/usr/bin:/bin" \
+        WG_MOCK_STATE="$tmp/mock-state" \
         WG_INSTALL_DRY_RUN=1 WG_INSTALL_IF=wg0 WG_INSTALL_CIDR=10.66.66.0/24 \
         WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820 \
         WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1 \
@@ -270,14 +283,15 @@ test_installer_nonroot_skip() {
     assert_file "$install_base/installer.conf" "installer: non-root dry run writes installer.conf"
     # Without the variable the same user is still refused at the root check.
     out="$(setpriv --reuid=1000 --regid=1000 --clear-groups env \
-        PATH="$ROOT/tests/mocks:/usr/bin:/bin" \
+        PATH="$copy/tests/mocks:/usr/bin:/bin" \
         bash "$copy/install.sh" < /dev/null 2>&1)"; rc=$?
     assert_contains "$out" "ERROR: Run as root." "installer: non-root without skip is refused"
     # A dry run changes nothing on the system, so it needs no root
     # either — this is the case the CI installer tests exercise
     # (they all run with WG_INSTALL_DRY_RUN=1 and no skip variable).
     out="$(setpriv --reuid=1000 --regid=1000 --clear-groups env \
-        PATH="$ROOT/tests/mocks:/usr/bin:/bin" \
+        PATH="$copy/tests/mocks:/usr/bin:/bin" \
+        WG_MOCK_STATE="$tmp/mock-state" \
         WG_INSTALL_DRY_RUN=1 WG_INSTALL_IF=wg0 WG_INSTALL_CIDR=10.66.66.0/24 \
         WG_INSTALL_SERVER_IP=10.66.66.1 WG_INSTALL_PORT=51820 \
         WG_INSTALL_ENDPOINT=203.0.113.10:51820 WG_INSTALL_DNS=1.1.1.1 \
@@ -1333,7 +1347,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.3" "cli: version is 0.2.3"
+    assert_contains "$out" "wireguard-installer 0.2.4" "cli: version is 0.2.4"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -2435,6 +2449,50 @@ test_i18n() {
     printf '%s\n' "$out" | grep '^\[PASS\]'
 }
 
+# test_language_switcher_label: the header language switcher must
+# show the language NAME (Deutsch / English / Русский), never the
+# raw ISO code ("de"). A bare <SelectValue /> falls back to the raw
+# value when the popup is closed (Base UI only registers the
+# items' labels while the popup is mounted), so the switcher —
+# and the role / SMTP selects with the same defect — resolve the
+# label with a render function. The mapping itself is checked
+# for real by tests/language-label-check.js.
+test_language_switcher_label() {
+    if ! command -v node >/dev/null 2>&1; then fail "language-label: node is not installed"; return 0; fi
+    local out
+    out="$(node "$ROOT/tests/language-label-check.js" 2>&1)" || { printf '%s\n' "$out"; fail "language-label: label check failed"; return 0; }
+    local count
+    count="$(printf '%s' "$out" | grep -c '^\[PASS\]')"
+    PASS=$((PASS + count))
+    printf '%s\n' "$out" | grep '^\[PASS\]'
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/LanguageSwitcher.tsx")" "languageLabel(value" "language switcher: trigger resolves the label via languageLabel()"
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/components/LanguageSwitcher.tsx")" "<SelectValue />" "language switcher: no bare SelectValue left"
+    assert_contains "$(cat "$ROOT/web/frontend/src/pages/Users.tsx")" "roleLabel(value" "users: role selects resolve the label via roleLabel()"
+    assert_contains "$(cat "$ROOT/web/frontend/src/pages/Settings.tsx")" "smtpSecureLabel(value" "settings: SMTP secure select resolves the label via smtpSecureLabel()"
+}
+
+# test_gravatar: the header avatar comes from Gravatar
+# (https://www.gravatar.com/avatar/<md5(lowercased, trimmed
+# e-mail)>?d=404&s=72) with the initials circle as the onError
+# fallback — the placeholder superadmin@local has no Gravatar
+# and must never show Gravatar's default silhouette. The MD5
+# and URL shape are checked for real by
+# tests/gravatar-check.js.
+test_gravatar() {
+    if ! command -v node >/dev/null 2>&1; then fail "gravatar: node is not installed"; return 0; fi
+    local out
+    out="$(node "$ROOT/tests/gravatar-check.js" 2>&1)" || { printf '%s\n' "$out"; fail "gravatar: hash/URL check failed"; return 0; }
+    local count
+    count="$(printf '%s' "$out" | grep -c '^\[PASS\]')"
+    PASS=$((PASS + count))
+    printf '%s\n' "$out" | grep '^\[PASS\]'
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/UserAvatar.tsx")" "gravatarUrl(email)" "avatar: UserAvatar loads the Gravatar image"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/UserAvatar.tsx")" "onError={() => setFailedEmail(email)}" "avatar: image error falls back to the initials circle"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/gravatar.ts")" "?d=404" "avatar: Gravatar URL 404s for unknown addresses (d=404)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" "<UserAvatar email={user?.email" "layout: header user menu uses the Gravatar avatar"
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" "const initials =" "layout: no separate initials avatar left in the header"
+}
+
 # test_cli_user_set_role: `wireguard user set-role` (CLI fallback for the
 # GUI role editor), `wireguard user set-email`, `wireguard user create-role` and
 # the last-superadmin guard on the CLI path.
@@ -3167,7 +3225,7 @@ test_smtp() {
 }
 
 main() {
-    chmod +x "$ROOT/tests/mocks/"* 2>/dev/null || true
+    chmod a+x "$ROOT/tests/mocks/"* 2>/dev/null || true
     test_syntax
     test_shellcheck
     test_node_check
@@ -3202,6 +3260,8 @@ main() {
     test_frontend_build
     test_i18n
     test_i18n_init_gate
+    test_language_switcher_label
+    test_gravatar
     test_gui_api
     test_cli_user_set_role
     test_migrate_dry_run

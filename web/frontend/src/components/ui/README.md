@@ -24,6 +24,24 @@ native `<select>`: a native select's popup is rendered by the OS
 in the device theme and ignores the page theme (on a phone in
 system dark mode the popup came out dark on a light page).
 
+A select trigger must resolve its label with a `SelectValue`
+render function (e.g. `(value) => languageLabel(value)`), never
+a bare `<SelectValue />`: Base UI only registers the items'
+labels while the popup is mounted, so a bare value falls back
+to the raw value ("de", "user", "starttls") when the popup is
+closed.
+
+Own components (not vendored): `Layout`, `DataTable`,
+`ConfirmDialog`, `Toast`, `StatCard`, `QrCode`,
+`LanguageSwitcher`, `UserAvatar`. `UserAvatar` loads the
+logged-in user's avatar from Gravatar
+(`https://www.gravatar.com/avatar/<md5>?d=404&s=72`, MD5 in
+`src/lib/gravatar.ts`, no new dependency) with the initials
+circle as the onError fallback, so addresses without a Gravatar
+(e.g. the placeholder superadmin@local) never show Gravatar's
+default silhouette. Loading the image sends the e-mail's MD5
+hash to gravatar.com.
+
 Everything else from the template — demo pages, charts, maps,
 calendar, kanban, i18n, the full icon set — was deliberately
 **not** vendored: it would add ~40 dependencies and hundreds of

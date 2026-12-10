@@ -14,21 +14,17 @@
 // The choice is persisted in localStorage ("wg-lang").
 //
 // Adding a language: create src/locales/<code>/ with one JSON
-// file per namespace, add it to SUPPORTED_LANGUAGES below —
-// nothing else changes. Missing keys fall back to English, and
-// in development a warning is logged (tests/i18n-check.js fails
-// the suite on missing keys in de/en).
+// file per namespace, add it to SUPPORTED_LANGUAGES in
+// ./languages.ts — nothing else changes. Missing keys fall back
+// to English, and in development a warning is logged
+// (tests/i18n-check.js fails the suite on missing keys in de/en).
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import type { BackendModule } from "i18next";
+import { SUPPORTED_LANGUAGES, type LanguageCode } from "./languages";
 
-export const SUPPORTED_LANGUAGES = [
-  { code: "de", label: "Deutsch" },
-  { code: "en", label: "English" },
-  { code: "ru", label: "Русский" },
-] as const;
-
-export type LanguageCode = (typeof SUPPORTED_LANGUAGES)[number]["code"];
+export { SUPPORTED_LANGUAGES } from "./languages";
+export type { LanguageCode } from "./languages";
 
 export const NAMESPACES = ["common", "auth", "dashboard", "clients", "server", "settings", "users", "account"] as const;
 

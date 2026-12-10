@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-10
+
+### Fixed — language switcher shows names, avatar comes from Gravatar
+
+- **Language switcher:** the header trigger showed the raw ISO
+  code ("de") instead of the language name. A bare
+  `<SelectValue />` falls back to the raw value when the popup
+  is closed, because Base UI only registers the items' labels
+  while the popup is mounted. The trigger now resolves the
+  label with a render function (`languageLabel()` in the new
+  `src/lib/languages.ts`): Deutsch / English / Русский. The
+  same defect is fixed the same way in the role selects (Users)
+  and the SMTP secure select (Settings), which showed the raw
+  "user" / "starttls" in their triggers; the yes/no selects
+  already show their item text and are unchanged.
+- **User avatar:** the header user menu showed an initials
+  circle ("SU"). It now loads the avatar from Gravatar
+  (`https://www.gravatar.com/avatar/<md5(lowercased, trimmed
+  e-mail)>?d=404&s=72`, MD5 in the new `src/lib/gravatar.ts`,
+  no new dependency). `?d=404` makes Gravatar answer 404 for
+  addresses without an avatar, so the initials circle stays as
+  the onError fallback — the placeholder superadmin@local never
+  shows Gravatar's default silhouette. Loading the image sends
+  the e-mail's MD5 hash to gravatar.com. The Account page shows
+  no avatar and is unchanged.
+
 ## [0.2.3] - 2026-12-10
 
 ### Fixed — GUI matches the TailAdmin template again

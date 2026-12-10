@@ -7,6 +7,7 @@ import { api } from "../lib/api";
 import { ToastViewport } from "./Toast";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { ScrollToTop } from "./ScrollToTop";
+import { UserAvatar } from "./UserAvatar";
 import { Button } from "./ui/button";
 import {
   DropdownMenu,
@@ -153,8 +154,6 @@ export function Layout() {
     navigate("/login");
   }
 
-  const initials = (user?.username ?? "?").slice(0, 2).toUpperCase();
-
   const sidebar = (
     <div className="flex h-full flex-col border-e border-gray-200 bg-white text-gray-900 dark:border-gray-800 dark:bg-gray-900">
       <div className="flex items-center gap-2 px-5 pt-5 pb-8">
@@ -250,9 +249,7 @@ export function Layout() {
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800">
-                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-500 text-xs font-semibold text-white">
-                  {initials}
-                </span>
+                <UserAvatar email={user?.email ?? ""} username={user?.username ?? "?"} />
                 <span className="hidden text-sm font-medium sm:block">{user?.username}</span>
                 <ChevronDownIcon className="size-4 text-gray-500 dark:text-gray-400" />
               </DropdownMenuTrigger>

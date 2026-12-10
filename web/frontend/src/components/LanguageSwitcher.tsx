@@ -6,8 +6,16 @@
 // Select (themed popup) like every other select in the GUI —
 // never a native <select>, whose popup is rendered by the OS in
 // the device theme and ignores the page theme.
+//
+// The trigger shows the language NAME (Deutsch / English /
+// Русский), never the raw code: SelectValue is given a render
+// function that resolves the label via languageLabel(). A bare
+// SelectValue falls back to the raw value ("de") when the
+// popup is closed, because Base UI only registers the items'
+// labels while the popup is mounted.
 import { useTranslation } from "react-i18next";
-import { SUPPORTED_LANGUAGES, changeLanguage, type LanguageCode } from "../lib/i18n";
+import { changeLanguage, type LanguageCode } from "../lib/i18n";
+import { SUPPORTED_LANGUAGES, languageLabel } from "../lib/languages";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
 export function LanguageSwitcher() {
@@ -15,7 +23,7 @@ export function LanguageSwitcher() {
   return (
     <Select value={i18n.language} onValueChange={(v) => void changeLanguage((v ?? i18n.language) as LanguageCode)}>
       <SelectTrigger aria-label={t("language")} className="w-28">
-        <SelectValue />
+        <SelectValue>{(value: string | null) => languageLabel(value ?? i18n.language)}</SelectValue>
       </SelectTrigger>
       <SelectContent>
         {SUPPORTED_LANGUAGES.map((lang) => (

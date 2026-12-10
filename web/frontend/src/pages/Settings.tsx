@@ -252,6 +252,15 @@ export function SettingsPage() {
     );
   }
 
+  // smtpSecureLabel: the trigger text for a TLS mode. A bare
+  // SelectValue falls back to the raw value ("starttls") when
+  // the popup is closed — same defect as the language switcher.
+  function smtpSecureLabel(mode: string | null | undefined): string {
+    if (mode === "none") return t("smtp.secureNone");
+    if (mode === "tls") return t("smtp.secureTls");
+    return t("smtp.secureStarttls");
+  }
+
   function smtpSecureField() {
     return (
       <Field>
@@ -262,7 +271,9 @@ export function SettingsPage() {
           disabled={!canEdit}
         >
           <SelectTrigger id="smtp-SMTP_SECURE">
-            <SelectValue />
+            <SelectValue>
+              {(value: string | null) => smtpSecureLabel(value ?? ((smtpForm.SMTP_SECURE as SmtpSecure) || "starttls"))}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="none">{t("smtp.secureNone")}</SelectItem>
