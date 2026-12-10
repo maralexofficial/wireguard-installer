@@ -13,7 +13,7 @@
 // Password changes live in routes/auth.js (password:update).
 const express = require('express');
 const { callAgent, AgentError } = require('../lib/agentClient');
-const { requireLogin, requirePermission, requirePasswordChanged, freshIdentity } = require('../lib/auth');
+const { requireLogin, requirePermission, freshIdentity } = require('../lib/auth');
 const { signSession, setSessionCookie, parseCookies } = require('../lib/session');
 const { revokeSessionHash } = require('../lib/revocations');
 const { listSessions, getSession, removeSession, touchSession, reissueSession, tokenPayload } = require('../lib/sessions');
@@ -23,18 +23,13 @@ const { validEmail, validName } = require('../lib/validate');
 function accountRouter(config, agentToken, sessionSecret) {
   const router = express.Router();
   router.use(requireLogin(sessionSecret, config));
-  // NOTE: requirePasswordChanged is applied per route below, not
-  // router-wide: the first-login page must be able to change the
-  // e-mail (PATCH /email) while must_change_password=1 — the
-  // initial address superadmin@local is a placeholder that has to
-  // go together with the password. Every other route stays gated.
 
   const forwardError = (res, e) => {
     if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
     return res.status(500).json({ error: 'internal', message: 'Internal error.' });
   };
 
-  router.get('/', requirePermission('account:read'), requirePasswordChanged, async (req, res) => {
+  router.get('/', requirePermission('account:read'), async (req, res) => {
     try {
       return res.json(await callAgent(config, agentToken, req.user, 'GET', '/api/v1/account'));
     } catch (e) {
@@ -42,7 +37,7 @@ function accountRouter(config, agentToken, sessionSecret) {
     }
   });
 
-  router.patch('/profile', requirePermission('profile:update'), requirePasswordChanged, async (req, res) => {
+  router.patch('/profile', requirePermission('profile:update'), async (req, res) => {
     const { display_name } = req.body || {};
     if (display_name !== undefined && display_name !== null && (typeof display_name !== 'string' || display_name.length > 64)) {
       return res.status(400).json({ error: 'invalid_request', message: 'Invalid display name (1-64 characters).' });
@@ -63,12 +58,11 @@ function accountRouter(config, agentToken, sessionSecret) {
     try {
       const data = await callAgent(config, agentToken, req.user, 'PATCH', '/api/v1/account/email', { email });
       // Re-issue the session with the agent-returned values: the
-      // old cookie still carries the previous e-mail (and the
-      // first-login gate state), so without this the gate would
-      // keep blocking every route after the change — the browser
-      // adopts the new cookie exactly like after a login. The
-      // session id is kept, so the session record follows this
-      // browser instead of starting a second session.
+      // old cookie still carries the previous e-mail, so without
+      // this the session would keep reporting the old address —
+      // the browser adopts the new cookie exactly like after a
+      // login. The session id is kept, so the session record
+      // follows this browser instead of starting a second session.
       const oldToken = parseCookies(req).wg_session;
       const newToken = signSession(sessionSecret, {
         ...req.user,
@@ -93,7 +87,7 @@ function accountRouter(config, agentToken, sessionSecret) {
   // without this the next agent call would be rejected. Other
   // sessions of the same user are NOT re-issued: their next agent
   // call fails closed and they have to log in again.
-  router.patch('/username', requirePermission('profile:update'), requirePasswordChanged, async (req, res) => {
+  router.patch('/username', requirePermission('profile:update'), async (req, res) => {
     const { username } = req.body || {};
     if (!validName(username)) {
       return res.status(400).json({ error: 'invalid_name', message: 'Invalid username (letters, digits, hyphen, underscore, 1-32 chars).' });
@@ -121,7 +115,7 @@ function accountRouter(config, agentToken, sessionSecret) {
   // sessions:read permission (Dual-Check part 2, see
   // lib/auth.js freshIdentity) — a stale session role must not
   // widen access.
-  router.get('/sessions', requirePermission('sessions:read'), requirePasswordChanged, async (req, res) => {
+  router.get('/sessions', requirePermission('sessions:read'), async (req, res) => {
     try {
       const fresh = await freshIdentity(config, agentToken, req.user);
       if (!hasPermission(fresh.permissions, 'sessions:read')) {
@@ -144,7 +138,7 @@ function accountRouter(config, agentToken, sessionSecret) {
   // already dead) and shows the logout toast on /login. A
   // missing id, or someone else's id, answers the same 404: no
   // session enumeration.
-  router.delete('/sessions/:id', requirePermission('sessions:revoke'), requirePasswordChanged, async (req, res) => {
+  router.delete('/sessions/:id', requirePermission('sessions:revoke'), async (req, res) => {
     const id = req.params.id;
     if (!/^[a-f0-9]{32}$/.test(id)) {
       return res.status(400).json({ error: 'invalid_request', message: 'Invalid session id.' });

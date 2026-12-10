@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, formatHandshake, type DashboardSummary } from "../lib/api";
-import { useAuth } from "../lib/auth";
+import { SECURITY_ALERT_DISMISSED_KEY, securityReminder, useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
+import { XIcon } from "../icons";
 import { PageHeader } from "../components/Layout";
 import { StatCard } from "../components/StatCard";
 import { DataTable } from "../components/DataTable";
-import { Alert, AlertDescription } from "../components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
@@ -40,10 +41,54 @@ export function DashboardPage() {
     };
   }, []);
 
+  // Security reminder (0.2.11, Alex 2026-12-10 — replaces the old
+  // forced first-login change): while the initial password and/or
+  // the placeholder e-mail are still active, a dismissible
+  // warning sits at the top of the dashboard. Dismiss hides it
+  // for this session only (keyed by username in sessionStorage,
+  // cleared on logout); the next login shows it again until the
+  // password and e-mail are fixed. It is built here (before the
+  // loading return) so it shows even while the dashboard data
+  // is still loading.
+  const reminder = securityReminder(user);
+  const [alertDismissed, setAlertDismissed] = useState(
+    () => sessionStorage.getItem(SECURITY_ALERT_DISMISSED_KEY) === user?.username,
+  );
+  const dismissAlert = () => {
+    if (user) sessionStorage.setItem(SECURITY_ALERT_DISMISSED_KEY, user.username);
+    setAlertDismissed(true);
+  };
+  const securityAlert = reminder && !alertDismissed && (
+    <Alert variant="warning" className="mb-4">
+      <AlertTitle>{t("securityAlert.title")}</AlertTitle>
+      <AlertDescription>
+        {t(`securityAlert.${reminder}`)}{" "}
+        {reminder !== "email" && (
+          <Link to="/security?tab=password" className="font-medium">
+            {t("securityAlert.changePassword")}
+          </Link>
+        )}
+        {reminder === "both" && " · "}
+        {reminder !== "password" && (
+          <Link to="/account?tab=email" className="font-medium">
+            {t("securityAlert.changeEmail")}
+          </Link>
+        )}
+      </AlertDescription>
+      <AlertAction>
+        <button type="button" onClick={dismissAlert} aria-label={t("securityAlert.dismiss")} title={t("securityAlert.dismiss")} className="rounded p-1 text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-100">
+          <XIcon className="size-4" />
+        </button>
+      </AlertAction>
+    </Alert>
+  );
   if (!summary) {
     return (
-      <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
-        <Spinner /> {tc("loading")}
+      <div>
+        {securityAlert}
+        <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
+          <Spinner /> {tc("loading")}
+        </div>
       </div>
     );
   }
@@ -59,6 +104,7 @@ export function DashboardPage() {
           endpoint: server.endpoint || "",
         })}
       />
+      {securityAlert}
       {error && (
         <Alert variant="destructive" className="mb-4">
           <AlertDescription>{error}</AlertDescription>

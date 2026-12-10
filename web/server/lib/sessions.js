@@ -35,8 +35,8 @@
 // file, not memory). Sessions started before 0.2.10 have no
 // record — their cookie carries no session id — and are not
 // listed; they expire within 8 hours of the update. A cookie
-// superseded by a re-issue (e-mail/username change, first-login
-// skip) is revoked at re-issue time, so it cannot outlive the
+// superseded by a re-issue (e-mail/username change) is revoked
+// at re-issue time, so it cannot outlive the
 // session it belonged to.
 //
 // last_seen_at is advisory, not a security signal: it is
@@ -131,8 +131,8 @@ function touchSession(config, token) {
 }
 
 // reissueSession(config, oldToken, newToken, req): a route
-// re-issued the session cookie (e-mail/username change,
-// first-login skip) — the new token keeps the same sid, but its
+// re-issued the session cookie (e-mail/username change) —
+// the new token keeps the same sid, but its
 // signature (and expiry) changed, so the record must follow it.
 // The OLD cookie is superseded: it is revoked here, so it cannot
 // outlive the session it belonged to. Without this, revoking the

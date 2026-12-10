@@ -131,33 +131,6 @@ function authRouter(config, agentToken, sessionSecret) {
     }
   });
 
-  // POST /api/auth/skip-first-login: the CONFIRMED skip of the
-  // first-login change page (Alex, 2026-12-09). Only reachable
-  // while a first-login change is pending (the agent enforces
-  // that); the agent audit-logs who skipped, when. After the
-  // skip the prompt never comes back — the session cookie is
-  // re-issued with the cleared gate values, because the old
-  // cookie still carries must_change_password=true and would
-  // keep blocking every route.
-  router.post('/skip-first-login', requireLogin(sessionSecret, config), requirePermission('password:update'), async (req, res) => {
-    try {
-      const data = await callAgent(config, agentToken, req.user, 'POST', '/api/v1/auth/skip-first-login', {});
-      const oldToken = parseCookies(req).wg_session;
-      // The cookie is re-issued with the cleared gate values —
-      // with the SAME session id, so the session record follows
-      // this browser instead of starting a second session.
-      const newToken = signSession(sessionSecret, {
-        ...req.user, user_id: req.user.uid, must_change_password: false, first_login_skipped: true,
-      }, undefined, req.user.sid);
-      setSessionCookie(res, newToken);
-      reissueSession(config, oldToken, newToken, req);
-      return res.json(data);
-    } catch (e) {
-      if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
-      return res.status(500).json({ error: 'internal', message: 'Internal error.' });
-    }
-  });
-
   // POST /api/auth/forgot-password-request {email}: forgot
   // password BY E-MAIL. The agent always answers the same
   // generic response ({request_received: true, smtp_configured})

@@ -26,7 +26,7 @@ import { SUPPORTED_LANGUAGES, type LanguageCode } from "./languages";
 export { SUPPORTED_LANGUAGES } from "./languages";
 export type { LanguageCode } from "./languages";
 
-export const NAMESPACES = ["common", "auth", "dashboard", "clients", "server", "settings", "users", "account"] as const;
+export const NAMESPACES = ["common", "auth", "dashboard", "clients", "server", "settings", "users", "account", "security"] as const;
 
 const STORAGE_KEY = "wg-lang";
 export const DEFAULT_LANGUAGE: LanguageCode = "en";

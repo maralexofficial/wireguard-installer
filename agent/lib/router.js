@@ -32,20 +32,18 @@
 //
 // Status codes: missing/wrong agent token -> 401; missing, forged,
 // expired or revoked identity -> 403; valid identity but the
-// database role lacks the permission -> 403; first-login change
-// pending -> 403 password_change_required (except change-password,
-// e-mail change and the confirmed skip-first-login — see below).
+// database role lacks the permission -> 403.
 //
-// First-login gate: after the first login with the example
-// credentials (superadmin/superadmin, superadmin@local) the user
-// must change the password AND the e-mail, OR explicitly confirm
-// the skip. The prompt comes exactly once (Alex, 2026-12-09): a
-// confirmed skip sets first_login_skipped=1 and the gate never
-// applies to that user again. The skip is audit-logged.
-//
-// First-login gate: a user with must_change_password=1 may only
-// call POST /api/v1/auth/change-password; every other route
-// answers 403 password_change_required.
+// No first-login force (Alex, 2026-12-10): a user with the
+// generated initial password and/or the placeholder e-mail
+// superadmin@local logs in normally and reaches every page —
+// the old forced change-password gate (403 + the confirmed
+// skip-first-login) was removed in 0.2.11. The GUI shows a
+// dismissible dashboard alert instead while the initial
+// password and/or the placeholder e-mail are still active.
+// must_change_password is still tracked (it clears on a password
+// change) and still reported in login/me responses, so the
+// frontend can decide when to warn.
 //
 // No direct agent call without a signed identity is accepted,
 // except /health (unauthenticated) and the entry points
@@ -163,7 +161,6 @@ const ROUTES = [
   { method: 'POST', pattern: /^\/api\/v1\/auth\/login$/, permission: null, identity: false, handler: 'login' },
   { method: 'GET', pattern: /^\/api\/v1\/auth\/me$/, permission: null, identity: true, handler: 'getMe' },
   { method: 'POST', pattern: /^\/api\/v1\/auth\/change-password$/, permission: 'password:update', identity: true, handler: 'changePassword' },
-  { method: 'POST', pattern: /^\/api\/v1\/auth\/skip-first-login$/, permission: 'password:update', identity: true, handler: 'skipFirstLogin' },
   { method: 'POST', pattern: /^\/api\/v1\/auth\/reset-password$/, permission: null, identity: false, handler: 'resetPassword' },
   { method: 'POST', pattern: /^\/api\/v1\/auth\/forgot-password-request$/, permission: null, identity: false, handler: 'forgotPasswordRequest' },
   { method: 'GET', pattern: /^\/api\/v1\/auth\/smtp-status$/, permission: null, identity: false, handler: (ctx) => ({ smtp_configured: mail.smtpConfigured(ctx.config) }) },
@@ -393,24 +390,6 @@ async function handleChangePassword(ctx, body) {
     throw new ApiError(400, 'invalid_request', e.message);
   }
   return { password_changed: true };
-}
-
-// handleSkipFirstLogin: the CONFIRMED skip of the first-login
-// change page (Alex's decision, 2026-12-09). The user confirmed
-// in the GUI that the initial password (superadmin/superadmin)
-// and the placeholder e-mail (superadmin@local) stay active.
-// That is their explicit decision — it is audit-logged here
-// (who skipped, when), and the prompt never comes back: the
-// first-login gate is lifted for this user for good. No
-// reminder loop exists anywhere.
-async function handleSkipFirstLogin(ctx) {
-  try {
-    const result = await users.skipFirstLogin(ctx.config, ctx.identity.username);
-    await audit(ctx.config, 'first-login-skipped', ctx.identity.username, 'initial password and placeholder e-mail deliberately kept', ctx.fingerprint);
-    return result;
-  } catch (e) {
-    throw new ApiError(400, 'invalid_request', e.message);
-  }
 }
 
 async function handleResetPassword(ctx, body) {
@@ -682,24 +661,6 @@ async function handle(req, res, config) {
     if (route.identity) {
       const identity = await verifyUserIdentity(config, req, ctx.fingerprint);
       ctx.identity = identity;
-      // First-login gate: a first-login change is pending while
-      // the initial password has not been changed OR the e-mail
-      // is still the placeholder superadmin@local — unless the
-      // user already confirmed the skip (first_login_skipped=1,
-      // Alex's decision: the prompt comes exactly once). While
-      // pending, only a password change, an e-mail change and
-      // the confirmed skip are allowed — everything else answers
-      // 403 password_change_required.
-      const needsFirstLogin = (identity.must_change_password
-        || identity.email === users.INITIAL_SUPERADMIN_EMAIL)
-        && !identity.first_login_skipped;
-      const isFirstLoginCompletion = pathname === '/api/v1/auth/change-password'
-        || pathname === '/api/v1/account/email'
-        || pathname === '/api/v1/auth/skip-first-login';
-      if (needsFirstLogin && !isFirstLoginCompletion) {
-        await audit(config, 'forbidden', identity.username, 'reason=password_change_required', ctx.fingerprint);
-        return sendError(res, 403, 'password_change_required', 'Change your password first.');
-      }
       if (route.permission) {
         const permissions = await users.userPermissions(config, identity.role);
         if (!hasPermission(permissions, route.permission)) {
@@ -713,7 +674,6 @@ async function handle(req, res, config) {
     let result;
     if (route.handler === 'login') result = await handleLogin(ctx, body);
     else if (route.handler === 'changePassword') result = await handleChangePassword(ctx, body);
-    else if (route.handler === 'skipFirstLogin') result = await handleSkipFirstLogin(ctx);
     else if (route.handler === 'resetPassword') result = await handleResetPassword(ctx, body);
     else if (route.handler === 'forgotPasswordRequest') result = await handleForgotPasswordRequest(ctx, body);
     else if (route.handler === 'setSmtpPassword') result = await handleSetSmtpPassword(ctx, body);

@@ -21,7 +21,7 @@
 // operator's own session.
 const express = require('express');
 const { agentHealth, callAgent, AgentError } = require('../lib/agentClient');
-const { requireLogin, requirePermission, requirePasswordChanged } = require('../lib/auth');
+const { requireLogin, requirePermission } = require('../lib/auth');
 const { parseConfigFile, DEFAULTS } = require('../lib/config');
 
 const PUBLIC_KEYS = [
@@ -35,7 +35,6 @@ const PUBLIC_KEYS = [
 function settingsRouter(config, agentToken, sessionSecret) {
   const router = express.Router();
   router.use(requireLogin(sessionSecret, config));
-  router.use(requirePasswordChanged);
 
   router.get('/', requirePermission('settings:read'), async (req, res) => {
     // Fresh read: installer.conf may have changed since the

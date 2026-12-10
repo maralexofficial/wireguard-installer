@@ -86,6 +86,23 @@ teardown_env() {
     export PATH="$ORIGINAL_PATH"
 }
 
+# ensure_superadmin: create the initial superadmin (if no users
+# exist yet) and leave its GENERATED initial password in
+# $SUPER_PASS. The password is random since 0.2.11 (Alex
+# 2026-12-10) — there is no default password anymore, so tests
+# must read it from the CLI output (the last line, "Initial
+# password (shown once ...)"), exactly like an operator would.
+# When users already exist, nothing is created and $SUPER_PASS
+# is left untouched.
+SUPER_PASS=""
+ensure_superadmin() {
+    local out
+    out="$(node "$ROOT/agent/user-cli.js" ensure-superadmin 2>&1)"
+    if [[ "$out" == *"Initial password (shown once"* ]]; then
+        SUPER_PASS="$(printf '%s' "$out" | tail -n 1)"
+    fi
+}
+
 wg_cli() {
     "$ROOT/bin/wireguard" "$@"
 }
@@ -1353,7 +1370,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.10" "cli: version is 0.2.10"
+    assert_contains "$out" "wireguard-installer 0.2.11" "cli: version is 0.2.11"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -1436,7 +1453,7 @@ test_agent_api() {
     token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
     assert_file "$BASE/agent-token.hash" "agent: token hash created"
     assert_file "$BASE/agent-identity-secret" "agent: identity secret created"
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     wg_cli user create dev --role developer --password 'DevPass123' --email 'dev@example.com' >/dev/null 2>&1
     wg_cli user create mgr --role manager --password 'MgrPass123' --email 'mgr@example.com' >/dev/null 2>&1
     wg_cli user create usr --role user --password 'UsrPass123' --email 'usr@example.com' >/dev/null 2>&1
@@ -1494,39 +1511,40 @@ test_agent_api() {
     out="$(api POST /api/v1/clients "$token" "$claimed_super" '{}')"; split "$out"
     assert_exit "$status" 403 "agent: claimed superadmin role in token ignored (403)"
 
-    # Superadmin with the initial password is gated until it changes.
+    # No first-login gate anymore (0.2.11, Alex 2026-12-10): the
+    # superadmin with the initial password reads clients like
+    # everyone else — the dashboard warns instead.
     out="$(api GET /api/v1/clients "$token" "$super_idt")"; split "$out"
-    assert_exit "$status" 403 "agent: must-change-password gate (403)"
-    assert_contains "$body" "password_change_required" "agent: gate reports password_change_required"
+    assert_exit "$status" 200 "agent: no first-login gate on clients (200)"
+    assert_not_contains "$body" "password_change_required" "agent: no password_change_required anymore"
 
     # Login: wrong password 401, right password 200, no session token.
     out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"wrong"}')"; split "$out"
     assert_exit "$status" 401 "agent: login with wrong password -> 401"
-    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"superadmin"}')"; split "$out"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"'"$SUPER_PASS"'"}')"; split "$out"
     assert_exit "$status" 200 "agent: login with initial password -> 200"
     assert_contains "$body" "user_id" "agent: login returns user_id"
     assert_not_contains "$body" "session_token" "agent: login returns no session token"
     assert_contains "$body" "must_change_password\":true" "agent: login reports must_change_password"
 
     # Change the password; the old identity token dies with it.
-    # The first-login gate is NOT lifted by the password change
-    # alone: the e-mail is still the placeholder superadmin@local,
-    # so clients stay blocked until the e-mail changes too.
+    # Clients stay readable throughout — the placeholder e-mail
+    # never blocks anything anymore; it only drives the dashboard
+    # warning.
     sleep 1
-    out="$(api POST /api/v1/auth/change-password "$token" "$super_idt" '{"current_password":"superadmin","new_password":"NewSuperPass1"}')"; split "$out"
+    out="$(api POST /api/v1/auth/change-password "$token" "$super_idt" '{"current_password":"'"$SUPER_PASS"'","new_password":"NewSuperPass1"}')"; split "$out"
     assert_exit "$status" 200 "agent: change-password -> 200"
     out="$(api GET /api/v1/clients "$token" "$super_idt")"; split "$out"
     assert_exit "$status" 403 "agent: identity issued before password change revoked (403)"
     assert_contains "$body" "identity_revoked" "agent: revoked identity reports identity_revoked"
     super_idt="$(sign "$super_id" superadmin superadmin)"
     out="$(api GET /api/v1/clients "$token" "$super_idt")"; split "$out"
-    assert_exit "$status" 403 "agent: gate still blocks with placeholder e-mail (403)"
-    assert_contains "$body" "password_change_required" "agent: placeholder e-mail keeps the gate (password_change_required)"
+    assert_exit "$status" 200 "agent: clients readable with placeholder e-mail (200)"
     out="$(api PATCH /api/v1/account/email "$token" "$super_idt" '{"email":"superadmin@example.com"}')"; split "$out"
     assert_exit "$status" 200 "agent: superadmin changes placeholder e-mail (200)"
     assert_contains "$body" "superadmin@example.com" "agent: e-mail change reports the new address"
     out="$(api GET /api/v1/clients "$token" "$super_idt")"; split "$out"
-    assert_exit "$status" 200 "agent: gate lifts after password + e-mail change (200)"
+    assert_exit "$status" 200 "agent: clients readable after password + e-mail change (200)"
     out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"NewSuperPass1"}')"; split "$out"
     assert_exit "$status" 200 "agent: login with new password -> 200"
 
@@ -1803,7 +1821,7 @@ FAKE_EOF
     }
     wg_cli agent token-create >/dev/null 2>&1
     token="$(cat "$BASE/agent-token")"
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     wg_cli user create dev --role developer --password 'DevPass123' --email 'dev@example.com' >/dev/null 2>&1
     dev_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='dev';")"
     dev_idt="$(sign "$dev_id" dev developer)"
@@ -1901,7 +1919,7 @@ test_permissions_model() {
 
     # Custom role as data: only server:restart, nothing else.
     token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     out="$(wg_cli user create-role operator --permissions server:restart --description 'Restart only' 2>&1)"
     assert_contains "$out" "Role created: operator" "permissions: custom role operator created"
     out="$(wg_cli user create-role operator --permissions server:restart 2>&1)"; rc=$?
@@ -1933,7 +1951,7 @@ test_permissions_model() {
     # Change the superadmin password first: the initial-password
     # gate would block every other call with the superadmin token.
     sleep 1
-    out="$(api POST /api/v1/auth/change-password "$token" "$super_idt" '{"current_password":"superadmin","new_password":"NewSuperPass1"}')"; split "$out"
+    out="$(api POST /api/v1/auth/change-password "$token" "$super_idt" '{"current_password":"'"$SUPER_PASS"'","new_password":"NewSuperPass1"}')"; split "$out"
     assert_exit "$status" 200 "permissions: superadmin changes initial password (200)"
     super_idt="$(sign "$super_id" superadmin superadmin)"
     # The custom role restarts the server — and nothing else.
@@ -2578,10 +2596,13 @@ test_responsive_action_buttons() {
 # zu voll"). The theme toggle and the language switcher moved to
 # /account (Appearance), where they apply immediately and persist
 # exactly as before. The login page keeps its own toggles — it
-# has no header.
+# has no header. (0.2.11: the own sessions moved from /account
+# to the dedicated /security page — see
+# test_account_tabs_security.)
 test_topbar_account() {
     local layout="$ROOT/web/frontend/src/components/Layout.tsx"
     local account="$ROOT/web/frontend/src/pages/Account.tsx"
+    local security="$ROOT/web/frontend/src/pages/Security.tsx"
     local login="$ROOT/web/frontend/src/pages/Login.tsx"
     assert_not_contains "$(cat "$layout")" "LanguageSwitcher" "topbar: no language switcher in the header"
     assert_not_contains "$(cat "$layout")" "useTheme" "topbar: no theme toggle in the header"
@@ -2589,10 +2610,97 @@ test_topbar_account() {
     assert_contains "$(cat "$account")" "<LanguageSwitcher />" "account: language switcher lives on the Account page"
     assert_contains "$(cat "$account")" "setMode" "account: theme select sets the mode directly"
     assert_contains "$(cat "$account")" 'appearance.theme.light' "account: theme select offers light/dark/auto"
-    assert_contains "$(cat "$account")" "<SessionList" "account: own sessions live on the Account page"
+    assert_contains "$(cat "$security")" "<SessionList" "security: own sessions live on the Security page now"
     assert_contains "$(cat "$login")" "<LanguageSwitcher />" "login: login page keeps its own language switcher"
     assert_contains "$(cat "$login")" "cycle}" "login: login page keeps its own theme toggle"
     assert_contains "$(cat "$ROOT/web/frontend/src/lib/theme.ts")" "setMode" "theme: hook exposes setMode for the Account select"
+}
+
+# test_account_tabs_security: /account has tabs (0.2.11, Alex:
+# "Das gehört noch alles zu account aber mit tabs!") and the
+# sessions list + password change moved to the dedicated
+# /security page, also with tabs (Sitzungen | Passwort |
+# Zwei-Faktor-Authentifizierung — 2FA is only a coming-soon
+# note in this version, no fake controls). The /users
+# expandable session rows (manager/admin view) stay.
+test_account_tabs_security() {
+    local account="$ROOT/web/frontend/src/pages/Account.tsx"
+    local security="$ROOT/web/frontend/src/pages/Security.tsx"
+    local app="$ROOT/web/frontend/src/App.tsx"
+    local layout="$ROOT/web/frontend/src/components/Layout.tsx"
+    local users="$ROOT/web/frontend/src/pages/Users.tsx"
+    assert_contains "$(cat "$account")" "Tabs" "account: uses the shared Tabs bar"
+    assert_contains "$(cat "$account")" 'tabs.profile' "account: Profil tab"
+    assert_contains "$(cat "$account")" 'tabs.email' "account: E-Mail tab"
+    assert_contains "$(cat "$account")" 'tabs.appearance' "account: Darstellung tab"
+    assert_not_contains "$(cat "$account")" "SessionList" "account: no sessions list anymore"
+    assert_not_contains "$(cat "$account")" "listOwnSessions" "account: no sessions fetching anymore"
+    assert_not_contains "$(cat "$account")" "change-password" "account: no password-change trigger anymore"
+    assert_contains "$(cat "$security")" "Tabs" "security: uses the shared Tabs bar"
+    assert_contains "$(cat "$security")" 'tabs.sessions' "security: Sitzungen tab"
+    assert_contains "$(cat "$security")" 'tabs.password' "security: Passwort tab"
+    assert_contains "$(cat "$security")" 'tabs.twoFactor' "security: Zwei-Faktor tab"
+    assert_contains "$(cat "$security")" "<SessionList" "security: sessions list lives here now"
+    assert_contains "$(cat "$security")" "listOwnSessions" "security: sessions are fetched here"
+    assert_contains "$(cat "$security")" "revokeOwnSession" "security: per-session logout lives here"
+    assert_contains "$(cat "$security")" "<ChangePasswordModal" "security: password button opens the stepped modal"
+    assert_not_contains "$(cat "$security")" 'navigate("/change-password")' "security: password button no longer navigates to the change page"
+    assert_contains "$(cat "$security")" "twoFactor.comingSoon" "security: 2FA tab is a coming-soon note only"
+    assert_not_contains "$(cat "$security")" "Switch" "security: no fake 2FA toggle"
+    assert_contains "$(cat "$app")" 'path="/security"' "app: /security route exists"
+    assert_contains "$(cat "$app")" "SecurityPage" "app: /security renders the Security page"
+    assert_contains "$(cat "$layout")" 'to: "/security"' "layout: sidebar links to /security"
+    assert_contains "$(cat "$layout")" "ShieldIcon" "layout: /security uses the shield icon"
+    assert_contains "$(cat "$layout")" "nav.security" "layout: /security nav label"
+    assert_contains "$(cat "$users")" "<SessionList" "users: manager session rows untouched"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/de/security.json")" "twoFactor" "i18n: security namespace exists (de)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/en/security.json")" "twoFactor" "i18n: security namespace exists (en)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/ru/security.json")" "twoFactor" "i18n: security namespace exists (ru)"
+}
+
+# test_change_password_modal: the Security Passwort tab opens a
+# stepped modal (0.2.11 amendment, Alex 2026-12-10: "in
+# sicherheit einen button .. der ein modal mit steps öffnet ..
+# erster step current password .. 2ter stepp neues pw .. 3stepp
+# neues password wiederholen!") — three steps, one field each,
+# validated per step with the same rules as the
+# /change-password page (current required, new min 8 chars,
+# repeat must match). On success the flow matches the page
+# exactly: changePassword API, logout, toast, redirect to
+# /login. The page itself stays as the voluntary change
+# route (no force anymore — the gate is gone, see below).
+test_change_password_modal() {
+    local modal="$ROOT/web/frontend/src/components/ChangePasswordModal.tsx"
+    local security="$ROOT/web/frontend/src/pages/Security.tsx"
+    local page="$ROOT/web/frontend/src/pages/ChangePassword.tsx"
+    local app="$ROOT/web/frontend/src/App.tsx"
+    assert_contains "$(cat "$modal")" "Dialog" "modal: renders a real dialog"
+    assert_contains "$(cat "$modal")" "step" "modal: has a step state"
+    assert_contains "$(cat "$modal")" 'tAuth("changePassword.current")' "modal: step 1 asks the current password"
+    assert_contains "$(cat "$modal")" 'tAuth("changePassword.new")' "modal: step 2 asks the new password"
+    assert_contains "$(cat "$modal")" 'tAuth("changePassword.repeat")' "modal: step 3 asks the repeat"
+    assert_contains "$(cat "$modal")" 'password.modal.currentRequired' "modal: step 1 validates the current password"
+    assert_contains "$(cat "$modal")" 'tAuth("changePassword.tooShort")' "modal: step 2 enforces min 8 chars like the page"
+    assert_contains "$(cat "$modal")" 'tAuth("changePassword.noMatch")' "modal: step 3 checks the repeat matches"
+    assert_contains "$(cat "$modal")" "api.changePassword(current, next)" "modal: calls the same change-password API as the page"
+    assert_contains "$(cat "$modal")" "await logout()" "modal: logs out after the change like the page"
+    assert_contains "$(cat "$modal")" 'tAuth("changePassword.success")' "modal: shows the password-changed toast"
+    assert_contains "$(cat "$modal")" 'navigate("/login"' "modal: redirects to /login after the change"
+    assert_contains "$(cat "$modal")" "password.modal.back" "modal: back navigation between steps"
+    assert_contains "$(cat "$modal")" "password.modal.next" "modal: next step button"
+    assert_contains "$(cat "$security")" "<ChangePasswordModal" "security: Passwort tab renders the modal"
+    assert_contains "$(cat "$security")" "passwordOpen" "security: modal open state"
+    assert_not_contains "$(cat "$security")" 'navigate("/change-password")' "security: no navigation to the change page anymore"
+    assert_not_contains "$(cat "$page")" "isFirstLoginPending" "page: /change-password has no first-login gate anymore"
+    assert_not_contains "$(cat "$page")" "ConfirmDialog" "page: /change-password has no skip dialog anymore"
+    assert_contains "$(cat "$page")" "needsEmail" "page: /change-password still offers the e-mail fix when placeholder"
+    assert_contains "$(cat "$app")" 'path="/change-password"' "app: /change-password route still exists"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/de/security.json")" "currentRequired" "i18n: modal strings exist (de)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/en/security.json")" "currentRequired" "i18n: modal strings exist (en)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/ru/security.json")" "currentRequired" "i18n: modal strings exist (ru)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/de/security.json")" "stepOf" "i18n: step indicator exists (de)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/en/security.json")" "stepOf" "i18n: step indicator exists (en)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/ru/security.json")" "stepOf" "i18n: step indicator exists (ru)"
 }
 
 # test_sessions: per-user GUI sessions (0.2.10). Every login
@@ -2696,7 +2804,7 @@ test_sessions() {
     if [[ "$(stat -c %a "$BASE/express-sessions.json")" == "600" ]]; then pass "sessions: registry file is mode 600"; else fail "sessions: registry file is mode 600"; fi
 
     wg_cli agent token-create >/dev/null 2>&1
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     wg_cli user create mgr --role manager --password 'MgrPass123' --email 'mgr@example.com' >/dev/null 2>&1
     wg_cli user create usr --role user --password 'UsrPass123' --email 'usr@example.com' >/dev/null 2>&1
     usr_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='usr';")"
@@ -3101,7 +3209,7 @@ test_client_history() {
     }
 
     token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     wg_cli user create mgr --role manager --password 'MgrPass123' --email 'mgr@example.com' >/dev/null 2>&1
     wg_cli user create usr --role user --password 'UsrPass123' --email 'usr@example.com' >/dev/null 2>&1
     mgr_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='mgr';")"
@@ -3257,16 +3365,18 @@ test_client_details_table() {
 # language. Code comments and docs/ are not in scope (they
 # are not shown to the user); this sweep covers the locale
 # files and the page/component sources. The first-login
-# security warnings are KEPT: they warn that the default
-# password and the placeholder e-mail are still active.
+# security warnings are GONE with the force (0.2.11): the
+# dashboard alert warns instead, and the skip keys
+# (skipConfirmDescription, skipped) were removed with the gate.
 test_placeholder_texts() {
     local hits
     hits="$(grep -rE 'wireguard (user|sync|create|reset-password)|installer\.conf|users\.db|wg0\.conf|install\.sh|/etc/wireguard|/etc/' "$ROOT/web/frontend/src/locales/" || true)"
     if [[ -z "$hits" ]]; then pass "placeholder: no CLI/file mentions in any locale"; else fail "placeholder: CLI/file mentions left in locales: $hits"; fi
     for lang in de en ru; do
         assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/auth.json")" "noSelfRegistration" "placeholder: noSelfRegistration key gone ($lang)"
-        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/auth.json")" "skipConfirmDescription" "placeholder: first-login skip warning kept ($lang)"
-        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/auth.json")" "skipped" "placeholder: first-login skipped warning kept ($lang)"
+        assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/auth.json")" "skipConfirmDescription" "placeholder: first-login skip key gone ($lang)"
+        assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/auth.json")" "skipped" "placeholder: first-login skipped key gone ($lang)"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/auth.json")" "emailHint" "placeholder: placeholder e-mail hint kept ($lang)"
     done
     assert_not_contains "$(cat "$ROOT/web/frontend/src/pages/Login.tsx")" "noSelfRegistration" "placeholder: login page does not render the note"
     assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/de/auth.json")" "wireguard user reset-password" "placeholder: forgot-password text has no command (de)"
@@ -3283,7 +3393,7 @@ test_cli_user_set_role() {
     setup_env
     printf 'GUI_ENABLED=yes\n' >> "$BASE/installer.conf"
     local out
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     out="$(wg_cli user create alice --role user --password 'AlicePass123' --email 'alice@example.com' 2>&1)"
     assert_contains "$out" "User created: alice" "cli: user create alice"
     out="$(wg_cli user set-role alice --role manager 2>&1)"
@@ -3370,7 +3480,7 @@ test_master_user_immunity() {
     }
 
     token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     wg_cli user create mgr --role manager --password 'MgrPass123' --email 'mgr@example.com' >/dev/null 2>&1
     wg_cli user create usr --role user --password 'UsrPass123' --email 'usr@example.com' >/dev/null 2>&1
     super_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='superadmin';")"
@@ -3417,12 +3527,11 @@ test_master_user_immunity() {
     out="$(api PATCH /api/v1/account/email "$token" "$super_idt" '{"email":"master@example.com"}')"; split "$out"
     assert_exit "$status" 200 "master: own e-mail change works (200)"
     # Rename the master himself: the flag follows the ROW, not
-    # the name — and the old name stops working. The first-login
-    # gate allows only the password + e-mail change while
-    # must_change_password=1, so the password goes first.
-    out="$(api POST /api/v1/auth/change-password "$token" "$super_idt" '{"current_password":"superadmin","new_password":"MasterPass123"}')"; split "$out"
+    # the name — and the old name stops working. The password
+    # change below uses the generated initial password.
+    out="$(api POST /api/v1/auth/change-password "$token" "$super_idt" '{"current_password":"'"$SUPER_PASS"'","new_password":"MasterPass123"}')"; split "$out"
     assert_exit "$status" 200 "master: first-login password change works (200)"
-    # A password change revokes identity tokens issued before it
+    assert_exit "$status" 200 "master: initial password change works (200)"
     # (router.js: identity_revoked) — re-sign, the way Express
     # signs a fresh token for every agent call.
     super_idt="$(sign "$super_id" superadmin superadmin)"
@@ -3430,7 +3539,7 @@ test_master_user_immunity() {
     assert_exit "$status" 200 "master: own rename works (200)"
     assert_contains "$body" '"username":"master"' "master: rename returns the new name"
     assert_exit "$(sqlite3 "$BASE/users.db" "SELECT is_master FROM users WHERE username='master';")" 1 "master: flag follows the renamed row"
-    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"superadmin"}')"; split "$out"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"'"$SUPER_PASS"'"}')"; split "$out"
     assert_exit "$status" 401 "master: old username no longer logs in (401)"
     out="$(api POST /api/v1/auth/login "$token" '' '{"username":"master","password":"MasterPass123"}')"; split "$out"
     assert_exit "$status" 200 "master: new username logs in (200)"
@@ -3458,7 +3567,7 @@ test_users_schema_migration() {
     setup_env
     printf 'GUI_ENABLED=yes\n' >> "$BASE/installer.conf"
     local out rc
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     # A second, legacy superadmin — inserted directly (createUser
     # refuses a second superadmin now): it reuses the stored
     # hash, so no secret ever passes through the shell.
@@ -3470,7 +3579,7 @@ test_users_schema_migration() {
     # Any users.js entry point runs the migration: ensure-superadmin
     # returns early here (users already exist) but ensureUsersDb
     # runs first.
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     assert_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "is_master" "migration: is_master column added"
     assert_exit "$(sqlite3 "$BASE/users.db" "SELECT is_master FROM users WHERE username='superadmin';")" 1 "migration: oldest superadmin becomes the master"
     assert_exit "$(sqlite3 "$BASE/users.db" "SELECT is_master FROM users WHERE username='legacy';")" 0 "migration: second superadmin is NOT the master"
@@ -3571,7 +3680,7 @@ test_gui_api() {
     assert_file "$BASE/agent-token.hash" "gui: token hash created"
     assert_file "$BASE/agent-token" "gui: plain agent token file for Express created"
     assert_file "$BASE/agent-identity-secret" "gui: identity secret created"
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     wg_cli user create dev --role developer --password 'DevPass123' --email 'dev@example.com' >/dev/null 2>&1
     wg_cli user create mgr --role manager --password 'MgrPass123' --email 'mgr@example.com' >/dev/null 2>&1
     wg_cli user create usr --role user --password 'UsrPass123' --email 'usr@example.com' >/dev/null 2>&1
@@ -3593,26 +3702,29 @@ test_gui_api() {
     out="$(gui POST /api/auth/login '' '{"username":"superadmin","password":"wrong"}')"; gui_split "$out"
     assert_exit "$status" 401 "gui: login with wrong password -> 401"
 
-    # Superadmin with the initial password: gated until it changes.
-    out="$(gui POST /api/auth/login '' '{"username":"superadmin","password":"superadmin"}')"; gui_split "$out"
+    # Superadmin with the initial password: NO gate anymore
+    # (0.2.11, Alex 2026-12-10) — login lands on the dashboard
+    # and clients are readable right away; the dashboard warns
+    # instead.
+    out="$(gui POST /api/auth/login '' '{"username":"superadmin","password":"'"$SUPER_PASS"'"}')"; gui_split "$out"
     assert_exit "$status" 200 "gui: login with initial password -> 200"
     assert_contains "$body" "must_change_password\":true" "gui: login reports must_change_password"
     super_cookie="$(gui_cookie "$out")"
     [[ -n "$super_cookie" ]] && pass "gui: login sets a session cookie" || fail "gui: login sets a session cookie"
     out="$(gui GET /api/clients "$super_cookie")"; gui_split "$out"
-    assert_exit "$status" 403 "gui: must-change-password gate on clients (403)"
-    assert_contains "$body" "password_change_required" "gui: gate reports password_change_required"
+    assert_exit "$status" 200 "gui: no first-login gate on clients (200)"
+    assert_not_contains "$body" "password_change_required" "gui: no password_change_required anymore"
     out="$(gui POST /api/auth/change-password "$super_cookie" '{"current_password":"wrong","new_password":"NewSuperPass1"}')"; gui_split "$out"
     assert_exit "$status" 401 "gui: change-password with wrong current password -> 401"
-    out="$(gui POST /api/auth/change-password "$super_cookie" '{"current_password":"superadmin","new_password":"NewSuperPass1"}')"; gui_split "$out"
+    out="$(gui POST /api/auth/change-password "$super_cookie" '{"current_password":"'"$SUPER_PASS"'","new_password":"NewSuperPass1"}')"; gui_split "$out"
     assert_exit "$status" 200 "gui: change-password -> 200"
     out="$(gui GET /api/auth/me "$super_cookie")"; gui_split "$out"
     assert_exit "$status" 401 "gui: session is cleared after password change (401)"
     gui_login superadmin NewSuperPass1 super_cookie || { stop_all_gui; teardown_env; return 0; }
-    # The first-login gate is NOT lifted by the password change
-    # alone: the e-mail is still the placeholder superadmin@local.
+    # The placeholder e-mail never blocks anything anymore — it
+    # only drives the dashboard warning until it is changed.
     out="$(gui GET /api/clients "$super_cookie")"; gui_split "$out"
-    assert_exit "$status" 403 "gui: gate still blocks with placeholder e-mail (403)"
+    assert_exit "$status" 200 "gui: clients readable with placeholder e-mail (200)"
     out="$(gui PATCH /api/account/email "$super_cookie" '{"email":"superadmin@example.com"}')"; gui_split "$out"
     assert_exit "$status" 200 "gui: superadmin changes placeholder e-mail (200)"
     # The e-mail change re-issues the session cookie (the old one
@@ -3620,7 +3732,7 @@ test_gui_api() {
     super_cookie="$(gui_cookie "$out")"
     [[ -n "$super_cookie" ]] && pass "gui: e-mail change re-issues the session cookie" || fail "gui: e-mail change re-issues the session cookie"
     out="$(gui GET /api/clients "$super_cookie")"; gui_split "$out"
-    assert_exit "$status" 200 "gui: gate lifts after password + e-mail change (200)"
+    assert_exit "$status" 200 "gui: clients readable after password + e-mail change (200)"
     out="$(gui GET /api/auth/me "$super_cookie")"; gui_split "$out"
     assert_exit "$status" 200 "gui: /api/auth/me with session -> 200"
     assert_contains "$body" "superadmin" "gui: me reports the superadmin user"
@@ -3921,21 +4033,21 @@ test_gui_api() {
     teardown_env
 }
 
-# test_first_login_skip: the confirmed skip of the first-login
-# change page (Alex, 2026-12-09). No modal: the forced
-# change-password page has a Skip button + confirm dialog; the
-# backend part tested here is: skip without identity -> 403,
-# skip with identity -> 200 + audit entry, gate lifted, next
-# login never shows the prompt again, a second skip -> 400.
-# Also: the initial-superadmin log line is written exactly once
-# (agent start), never again on restart.
-test_first_login_skip() {
-    if ! command -v node >/dev/null 2>&1; then fail "first-login skip: node is not installed"; return 0; fi
-    if ! command -v sqlite3 >/dev/null 2>&1; then fail "first-login skip: sqlite3 is not installed"; return 0; fi
+# test_initial_superadmin_password: the random initial password
+# (0.2.11, Alex 2026-12-10). Fresh users.db with no superadmin
+# -> ensure-superadmin generates a random password (two runs on
+# two fresh DBs differ), the hash verifies (login works), the
+# plaintext never lands in logs or files, the credentials are
+# printed once by the CLI, and an existing superadmin is never
+# regenerated (second call: no creation, old password still
+# works). update.sh never calls ensure-superadmin.
+test_initial_superadmin_password() {
+    if ! command -v node >/dev/null 2>&1; then fail "initial password: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "initial password: sqlite3 is not installed"; return 0; fi
     setup_env
     printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
     local port=51899
-    local token out status body super_id super_idt
+    local token out status body super_id super_idt pw1 pw2
     local agent_pid=""
 
     api() { node "$ROOT/tests/agent_http.js" "$port" "$1" "$2" "${3:-}" "${4:-}" "${5:-}"; }
@@ -3963,52 +4075,133 @@ test_first_login_skip() {
         fi
     }
 
-    token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
+    wg_cli agent token-create >/dev/null 2>&1
+    token="$(cat "$BASE/agent-token")"
+    # First creation: random password, printed once, no default.
     out="$(node "$ROOT/agent/user-cli.js" ensure-superadmin 2>&1)"
-    assert_contains "$out" "Initial superadmin login: superadmin / superadmin" "skip: ensure-superadmin prints the initial credentials"
-    assert_contains "$out" "superadmin@local" "skip: ensure-superadmin prints the placeholder e-mail"
+    assert_contains "$out" "Initial superadmin account created" "initial password: superadmin created on a fresh DB"
+    assert_contains "$out" "Initial password (shown once" "initial password: CLI shows the generated password once"
+    assert_not_contains "$out" "superadmin / superadmin" "initial password: no default password printed"
+    assert_not_contains "$out" "default password" "initial password: no default password mentioned"
+    pw1="$(printf '%s' "$out" | tail -n 1)"
+    [[ "${#pw1}" -ge 16 ]] && pass "initial password: generated password is at least 16 chars" || fail "initial password: generated password is at least 16 chars (got ${#pw1})"
+    # The hash verifies: login with the generated password works.
     super_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='superadmin';")"
     super_idt="$(sign "$super_id" superadmin superadmin)"
-    if ! start_agent; then fail "skip: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
-    # The one-time log line: present once after the first start.
-    assert_contains "$(cat "$TMP/agent.log")" "Initial superadmin login: superadmin / superadmin" "skip: agent log has the initial-credentials line"
-    [[ "$(grep -c 'Initial superadmin login' "$TMP/agent.log")" == "1" ]] \
-        && pass "skip: log line appears exactly once" \
-        || fail "skip: log line appears exactly once"
-    # Login works with the example credentials; the gate blocks.
-    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"superadmin"}')"; split "$out"
-    assert_exit "$status" 200 "skip: login with superadmin/superadmin works (200)"
-    assert_contains "$body" "must_change_password\":true" "skip: login reports must_change_password"
-    out="$(api GET /api/v1/clients "$token" "$super_idt")"; split "$out"
-    assert_exit "$status" 403 "skip: gate blocks before the skip (403)"
-    # Skip without identity: rejected. With identity: allowed.
-    out="$(api POST /api/v1/auth/skip-first-login "$token" '' '{}')"; split "$out"
-    assert_exit "$status" 403 "skip: skip without identity rejected (403)"
-    out="$(api POST /api/v1/auth/skip-first-login "$token" "$super_idt" '{}')"; split "$out"
-    assert_exit "$status" 200 "skip: confirmed skip works (200)"
-    assert_contains "$body" '"skipped":true' "skip: response confirms the skip"
-    assert_contains "$(cat "$TMP/agent.log")" "first-login-skipped" "skip: audit log records the skip"
-    # The gate is lifted: same identity, same login, no prompt.
-    out="$(api GET /api/v1/clients "$token" "$super_idt")"; split "$out"
-    assert_exit "$status" 200 "skip: gate lifts after the skip (200)"
-    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"superadmin"}')"; split "$out"
-    assert_exit "$status" 200 "skip: login still works after the skip (200)"
-    assert_contains "$body" "must_change_password\":false" "skip: next login reports no pending change"
-    assert_contains "$body" "first_login_skipped\":true" "skip: next login reports the skip"
-    # A second skip is rejected; the old password still works
-    # (deliberately kept — Alex's decision).
-    out="$(api POST /api/v1/auth/skip-first-login "$token" "$super_idt" '{}')"; split "$out"
-    assert_exit "$status" 400 "skip: second skip rejected (400)"
-    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"superadmin"}')"; split "$out"
-    assert_exit "$status" 200 "skip: initial password deliberately still works (200)"
-    # Restart: the log line is NOT written again.
-    stop_agent
-    if ! start_agent; then fail "skip: agent did not restart"; teardown_env; return 0; fi
-    [[ "$(grep -c 'Initial superadmin login' "$TMP/agent.log")" == "1" ]] \
-        && pass "skip: log line not repeated after restart" \
-        || fail "skip: log line not repeated after restart"
+    if ! start_agent; then fail "initial password: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"'"$pw1"'"}')"; split "$out"
+    assert_exit "$status" 200 "initial password: login with the generated password works (200)"
+    assert_contains "$body" "must_change_password\":true" "initial password: login reports must_change_password"
+    # The one-time log line: present once, names NO password.
+    assert_contains "$(cat "$TMP/agent.log")" "Initial superadmin still uses its generated initial password" "initial password: agent log has the reminder line"
+    assert_not_contains "$(cat "$TMP/agent.log")" "superadmin / superadmin" "initial password: agent log prints no password"
+    [[ "$(grep -c 'Initial superadmin still uses' "$TMP/agent.log")" == "1" ]] \
+        && pass "initial password: log line appears exactly once" \
+        || fail "initial password: log line appears exactly once"
+    # The plaintext never lands in any file under BASE or in the log.
+    if grep -rF -- "$pw1" "$BASE" "$TMP/agent.log" >/dev/null 2>&1; then
+        fail "initial password: plaintext password found in a file or log"
+    else
+        pass "initial password: plaintext password in no file or log"
+    fi
+    # Existing superadmin: no regeneration, old password still works.
+    out="$(node "$ROOT/agent/user-cli.js" ensure-superadmin 2>&1)"
+    assert_contains "$out" "Users already exist" "initial password: second call creates nothing"
+    assert_not_contains "$out" "Initial password (shown once" "initial password: second call shows no password"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"'"$pw1"'"}')"; split "$out"
+    assert_exit "$status" 200 "initial password: first password still works after the second call (200)"
     stop_agent
     teardown_env
+    # Second fresh DB: a DIFFERENT random password.
+    setup_env
+    out="$(node "$ROOT/agent/user-cli.js" ensure-superadmin 2>&1)"
+    pw2="$(printf '%s' "$out" | tail -n 1)"
+    if [[ "$pw1" != "$pw2" ]]; then
+        pass "initial password: two fresh installs get different passwords"
+    else
+        fail "initial password: two fresh installs get different passwords"
+    fi
+    teardown_env
+    # update.sh never touches the superadmin.
+    assert_not_contains "$(cat "$ROOT/update.sh")" "ensure-superadmin" "initial password: update.sh never creates a superadmin"
+}
+
+# test_security_reminder_alert: no first-login force anymore
+# (0.2.11, Alex 2026-12-10) — after login the dashboard shows a
+# dismissible warning alert while the initial password and/or
+# the placeholder e-mail are still active. The gate (agent,
+# Express, frontend) is gone entirely; the /change-password
+# page stays as the voluntary change route.
+test_security_reminder_alert() {
+    local dash="$ROOT/web/frontend/src/pages/Dashboard.tsx"
+    local auth="$ROOT/web/frontend/src/lib/auth.tsx"
+    local login="$ROOT/web/frontend/src/pages/Login.tsx"
+    local app="$ROOT/web/frontend/src/App.tsx"
+    local api="$ROOT/web/frontend/src/lib/api.ts"
+    local page="$ROOT/web/frontend/src/pages/ChangePassword.tsx"
+    local account="$ROOT/web/frontend/src/pages/Account.tsx"
+    local security="$ROOT/web/frontend/src/pages/Security.tsx"
+    # The reminder logic: three variants, dismiss for this session only.
+    assert_contains "$(cat "$auth")" "securityReminder" "alert: securityReminder helper exists"
+    assert_contains "$(cat "$auth")" "SECURITY_ALERT_DISMISSED_KEY" "alert: dismiss key exists"
+    assert_contains "$(cat "$auth")" "sessionStorage.removeItem(SECURITY_ALERT_DISMISSED_KEY)" "alert: logout clears the dismiss key"
+    assert_not_contains "$(cat "$auth")" "isFirstLoginPending" "alert: first-login gate helper gone"
+    # The dashboard shows it, with actions + dismiss.
+    assert_contains "$(cat "$dash")" "securityReminder(user)" "alert: dashboard computes the reminder"
+    assert_contains "$(cat "$dash")" 'variant="warning"' "alert: dashboard warning alert"
+    assert_contains "$(cat "$dash")" 'to="/security?tab=password"' "alert: action links to the password tab"
+    assert_contains "$(cat "$dash")" 'to="/account?tab=email"' "alert: action links to the e-mail tab"
+    assert_contains "$(cat "$dash")" "sessionStorage.setItem(SECURITY_ALERT_DISMISSED_KEY" "alert: dismiss stores the username for this session"
+    assert_contains "$(cat "$dash")" "securityAlert.dismiss" "alert: dismiss button has an accessible label"
+    # ?tab= deep links work on both pages.
+    assert_contains "$(cat "$account")" "useSearchParams" "alert: /account honours ?tab="
+    assert_contains "$(cat "$security")" "useSearchParams" "alert: /security honours ?tab="
+    # No forced redirect anywhere.
+    assert_not_contains "$(cat "$app")" "isFirstLoginPending" "alert: app has no first-login redirect"
+    assert_not_contains "$(cat "$app")" 'navigate("/change-password"' "alert: app never forces the change page"
+    assert_not_contains "$(cat "$login")" "isFirstLoginPending" "alert: login has no first-login redirect"
+    assert_contains "$(cat "$login")" 'navigate("/"' "alert: login always lands on the dashboard"
+    assert_not_contains "$(cat "$api")" "skipFirstLogin" "alert: skip API gone"
+    assert_not_contains "$(cat "$page")" "isFirstLoginPending" "alert: change page has no gate"
+    # The gate is gone on the backend too.
+    assert_not_contains "$(cat "$ROOT/agent/lib/router.js")" "password_change_required" "alert: agent has no gate error anymore"
+    assert_not_contains "$(cat "$ROOT/web/server/lib/auth.js")" "requirePasswordChanged" "alert: Express gate helper gone"
+    assert_not_contains "$(cat "$ROOT/web/server/routes/auth.js")" "skip-first-login" "alert: Express skip route gone"
+    # i18n for the alert text in all three languages.
+    for lang in de en ru; do
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/dashboard.json")" "securityAlert" "alert: dashboard strings exist ($lang)"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/dashboard.json")" "changePassword" "alert: password action exists ($lang)"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/dashboard.json")" "changeEmail" "alert: e-mail action exists ($lang)"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/dashboard.json")" "dismiss" "alert: dismiss string exists ($lang)"
+    done
+}
+
+# test_default_logo: the shield is the default logo (0.2.11,
+# Alex 2026-12-10, image image-3e37962b.png) — bundled in the
+# frontend, default when no custom URL is set, favicon too.
+test_default_logo() {
+    local logo="$ROOT/web/frontend/src/components/AppLogo.tsx"
+    local index="$ROOT/web/frontend/index.html"
+    local dist="$ROOT/web/frontend/dist/index.html"
+    assert_file "$ROOT/web/frontend/public/logo.png" "logo: bundled shield exists"
+    # The file is the PNG Alex sent (PNG magic bytes).
+    local magic
+    magic="$(head -c 8 "$ROOT/web/frontend/public/logo.png" | od -An -tx1 | tr -d ' \n')"
+    [[ "$magic" == "89504e470d0a1a0a" ]] && pass "logo: bundled file is a PNG" || fail "logo: bundled file is a PNG (magic $magic)"
+    assert_contains "$(cat "$index")" 'rel="icon"' "logo: favicon link in index.html"
+    assert_contains "$(cat "$index")" 'href="/logo.png"' "logo: favicon points at the bundled shield"
+    assert_contains "$(cat "$logo")" 'DEFAULT_LOGO = "/logo.png"' "logo: default logo is the bundled shield"
+    assert_contains "$(cat "$logo")" "logoUrl && !failed ? logoUrl : DEFAULT_LOGO" "logo: custom URL wins, shield is the fallback"
+    assert_not_contains "$(cat "$logo")" '"W"' "logo: no W lettermark anymore"
+    assert_not_contains "$(cat "$logo")" "<span" "logo: no lettermark element anymore (only the img)"
+    # The built output serves the favicon (test_frontend_build ran
+    # before this test and rebuilt dist/).
+    if [[ -f "$dist" ]]; then
+        assert_contains "$(cat "$dist")" "logo.png" "logo: built index.html references the shield favicon"
+        assert_file "$ROOT/web/frontend/dist/logo.png" "logo: built output contains the shield"
+    else
+        fail "logo: dist/index.html missing (frontend build did not run?)"
+    fi
 }
 
 # test_gui_revocations_unprivileged: the live change-password
@@ -4083,7 +4276,7 @@ test_gui_revocations_unprivileged() {
     }
 
     wg_cli agent token-create >/dev/null 2>&1
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     # The session secret must exist before the backend starts
     # (the installer pre-creates it; the backend creates it on
     # first start only when BASE is writable — it is not here).
@@ -4103,13 +4296,13 @@ test_gui_revocations_unprivileged() {
     # the secrets (owner r-x) but cannot create files in it.
     chmod 555 "$BASE"
     if ! start_gui; then fail "revocations: backend did not start (see $TMP/gui.log)"; stop_all; chmod 755 "$BASE"; teardown_env; return 0; fi
-    out="$(gui POST /api/auth/login '' '{"username":"superadmin","password":"superadmin"}')"; gui_split "$out"
+    out="$(gui POST /api/auth/login '' '{"username":"superadmin","password":"'"$SUPER_PASS"'"}')"; gui_split "$out"
     assert_exit "$status" 200 "revocations: login on a non-writable BASE (200)"
     super_cookie="$(gui_cookie "$out")"
     # This is the exact live failure: without the grant the
     # password change answers 500 AFTER the agent already
     # changed the password (revocations write fails).
-    out="$(gui POST /api/auth/change-password "$super_cookie" '{"current_password":"superadmin","new_password":"NewSuperPass1"}')"; gui_split "$out"
+    out="$(gui POST /api/auth/change-password "$super_cookie" '{"current_password":"'"$SUPER_PASS"'","new_password":"NewSuperPass1"}')"; gui_split "$out"
     assert_exit "$status" 200 "revocations: password change on a non-writable BASE (200)"
     assert_contains "$(cat "$BASE/express-session-revocations.json")" "superadmin" "revocations: password change wrote the revocations file"
     out="$(gui POST /api/auth/logout "$super_cookie")"; gui_split "$out"
@@ -4131,7 +4324,7 @@ test_email_required() {
     setup_env
     printf 'GUI_ENABLED=yes\n' >> "$BASE/installer.conf"
     local out rc
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     out="$(sqlite3 "$BASE/users.db" "SELECT email FROM users WHERE username='superadmin';")"
     assert_contains "$out" "superadmin@local" "email: initial superadmin has the placeholder e-mail"
     out="$(wg_cli user create noemail --role user --password 'NoMailPass123' 2>&1)"; rc=$?
@@ -4147,11 +4340,12 @@ test_email_required() {
     out="$(wg_cli user create dup --role user --password 'DupPass1234' --email 'Upper@Example.com' 2>&1)"; rc=$?
     assert_contains "$out" "already in use" "email: duplicate address (case-insensitive) rejected"
     [[ "$rc" != "0" ]] && pass "email: duplicate e-mail exits non-zero" || fail "email: duplicate e-mail exits non-zero"
-    # The initial credentials are documented where Alex asked.
+    # The initial credentials are documented where Alex asked:
+    # a RANDOM initial password, shown once — no default password.
     for f in "$ROOT/README.md" "$ROOT/docs/GUI.md" "$ROOT/docs/SECURITY.md"; do
-        grep -q 'superadmin / superadmin' "$f" \
-            && pass "email: $(basename "$f") documents the initial login" \
-            || fail "email: $(basename "$f") documents the initial login"
+        grep -qi 'random initial password' "$f" \
+            && pass "email: $(basename "$f") documents the random initial password" \
+            || fail "email: $(basename "$f") documents the random initial password"
         grep -q 'superadmin@local' "$f" \
             && pass "email: $(basename "$f") documents the placeholder e-mail" \
             || fail "email: $(basename "$f") documents the placeholder e-mail"
@@ -4198,13 +4392,13 @@ test_smtp() {
     }
 
     token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
-    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    ensure_superadmin
     wg_cli user create usr --role user --password 'UsrPass123' --email 'usr@example.com' >/dev/null 2>&1
     super_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='superadmin';")"
     super_idt="$(sign "$super_id" superadmin superadmin)"
     if ! start_agent; then fail "smtp: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
     # First-login gate: password + placeholder e-mail change.
-    out="$(api POST /api/v1/auth/change-password "$token" "$super_idt" '{"current_password":"superadmin","new_password":"NewSuperPass1"}')"; split "$out"
+    out="$(api POST /api/v1/auth/change-password "$token" "$super_idt" '{"current_password":"'"$SUPER_PASS"'","new_password":"NewSuperPass1"}')"; split "$out"
     assert_exit "$status" 200 "smtp: superadmin changes initial password (200)"
     super_idt="$(sign "$super_id" superadmin superadmin)"
     out="$(api PATCH /api/v1/account/email "$token" "$super_idt" '{"email":"superadmin@example.com"}')"; split "$out"
@@ -4342,10 +4536,11 @@ main() {
     test_agent_resolves_real_wg
     test_agent_server_status_shadowed_path
     test_permissions_model
-    test_first_login_skip
+    test_initial_superadmin_password
     test_email_required
     test_smtp
     test_frontend_build
+    test_default_logo
     test_i18n
     test_i18n_init_gate
     test_language_switcher_label
@@ -4354,6 +4549,9 @@ main() {
     test_sessions_lib
     test_responsive_action_buttons
     test_topbar_account
+    test_account_tabs_security
+    test_change_password_modal
+    test_security_reminder_alert
     test_sessions
     test_toast_viewport_root
     test_logparse

@@ -10,9 +10,9 @@
 //
 // The sid (0.2.10) is the session's stable id: one browser is
 // one session. It is generated at login and KEPT when a route
-// re-issues the cookie (e-mail/username change, first-login
-// skip), so the session registry (lib/sessions.js) can follow a
-// re-issued cookie to the same record. Cookies issued before
+// re-issues the cookie (e-mail/username change), so the
+// session registry (lib/sessions.js) can follow a re-issued
+// cookie to the same record. Cookies issued before
 // 0.2.10 carry no sid — they keep working, they just have no
 // registry record and are not listed (they expire within 8h).
 //

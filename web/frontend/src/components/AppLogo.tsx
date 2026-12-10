@@ -1,11 +1,18 @@
-// AppLogo: the app logo image with lettermark fallback. When
-// APP_LOGO_URL is set (Settings -> Appearance) and the image
-// loads, the image is shown; when the URL is empty or the image
-// fails to load, the existing "W" lettermark is shown exactly
-// as before. The failed state is tracked per URL, so changing
-// the URL retries the image. Used in the sidebar/header logo
-// (Layout) and on the branded panel of the login page.
+// AppLogo: the app logo image. The bundled shield
+// (public/logo.png, copied to dist/ by Vite) is the DEFAULT logo
+// (Alex, 2026-12-10): when APP_LOGO_URL is empty/unset, the
+// shield is shown. When a custom URL is set (Settings ->
+// Appearance) and the image loads, it wins; when the custom
+// image fails to load, the shield is shown instead — there is no
+// lettermark fallback anymore. The failed state is tracked per
+// URL, so changing the URL retries the image. Used in the
+// sidebar/header logo (Layout) and on the branded panel of the
+// login page. The same file is the favicon (see index.html).
 import { useEffect, useState } from "react";
+
+// DEFAULT_LOGO: the bundled shield, served from the built GUI
+// itself (relative path — no host, no URL, works on any install).
+export const DEFAULT_LOGO = "/logo.png";
 
 export function AppLogo({
   logoUrl,
@@ -23,19 +30,15 @@ export function AppLogo({
 
   const box =
     size === "lg" ? "h-14 w-14 rounded-2xl text-3xl" : "h-9 w-9 rounded-lg text-lg";
-  if (logoUrl && !failed) {
-    return (
-      <img
-        src={logoUrl}
-        alt={alt}
-        onError={() => setFailed(true)}
-        className={`${box} object-contain`}
-      />
-    );
-  }
+  // Custom URL wins while it loads; anything else (empty URL or
+  // failed load) shows the bundled shield.
+  const src = logoUrl && !failed ? logoUrl : DEFAULT_LOGO;
   return (
-    <span className={`flex ${box} items-center justify-center bg-brand-500 font-bold text-white`}>
-      W
-    </span>
+    <img
+      src={src}
+      alt={alt}
+      onError={() => setFailed(true)}
+      className={`${box} object-contain`}
+    />
   );
 }

@@ -22,6 +22,7 @@ import {
   GearIcon,
   LayoutGridIcon,
   LogOutIcon,
+  ShieldIcon,
   UserCircleIcon,
   UserIcon,
   UsersIcon,
@@ -54,7 +55,10 @@ const NAV_GROUPS: { labelKey: string; items: NavItem[] }[] = [
   },
   {
     labelKey: "navGroup.account",
-    items: [{ to: "/account", labelKey: "nav.account", end: false, permission: "account:read", icon: UserIcon }],
+    items: [
+      { to: "/account", labelKey: "nav.account", end: false, permission: "account:read", icon: UserIcon },
+      { to: "/security", labelKey: "nav.security", end: false, permission: "account:read", icon: ShieldIcon },
+    ],
   },
 ];
 

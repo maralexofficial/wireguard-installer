@@ -1,6 +1,6 @@
 import { Navigate, Route, Routes, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
-import { AuthProvider, isFirstLoginPending, useAuth } from "./lib/auth";
+import { AuthProvider, useAuth } from "./lib/auth";
 import { can } from "./lib/permissions";
 import { ToastProvider, ToastViewport } from "./components/Toast";
 import { Layout } from "./components/Layout";
@@ -14,15 +14,18 @@ import { ServerPage } from "./pages/Server";
 import { SettingsPage } from "./pages/Settings";
 import { UsersPage } from "./pages/Users";
 import { AccountPage } from "./pages/Account";
+import { SecurityPage } from "./pages/Security";
 import { Spinner } from "./components/ui/spinner";
 import type { ReactNode } from "react";
 
-// RequireAuth: no session -> /login. A user with a pending
-// first-login change (initial password still active, or the
-// placeholder e-mail superadmin@local — unless explicitly
-// skipped) is forced to /change-password and cannot reach any
-// other page until it is done — the same gate the agent enforces
-// server-side. See isFirstLoginPending in lib/auth.tsx.
+// RequireAuth: no session -> /login. There is NO first-login
+// force anymore (Alex, 2026-12-10): a user with the initial
+// password and/or the placeholder e-mail logs in normally and
+// reaches every page. The old forced redirect to
+// /change-password (plus the server-side gate) was removed in
+// 0.2.11; the dashboard shows a dismissible warning alert
+// instead while the initial password and/or the placeholder
+// e-mail are still active.
 function RequireAuth({ children }: { children: ReactNode }) {
   const { t } = useTranslation("common");
   const { user, loading } = useAuth();
@@ -35,9 +38,6 @@ function RequireAuth({ children }: { children: ReactNode }) {
     );
   }
   if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
-  if (isFirstLoginPending(user) && location.pathname !== "/change-password") {
-    return <Navigate to="/change-password" replace />;
-  }
   return <>{children}</>;
 }
 
@@ -135,6 +135,14 @@ export function App() {
               element={
                 <RequirePermission permission="account:read">
                   <AccountPage />
+                </RequirePermission>
+              }
+            />
+            <Route
+              path="/security"
+              element={
+                <RequirePermission permission="account:read">
+                  <SecurityPage />
                 </RequirePermission>
               }
             />

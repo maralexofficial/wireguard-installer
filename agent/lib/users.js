@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS users (
   last_login_at TEXT,
   email TEXT NOT NULL UNIQUE,
   display_name TEXT,
+  -- first_login_skipped is legacy (0.2.11): the confirmed skip
+  -- of the old forced first-login change is gone, so nothing
+  -- writes this column anymore. It stays in the schema so
+  -- existing users.db files need no migration.
   first_login_skipped INTEGER NOT NULL DEFAULT 0,
   is_master INTEGER NOT NULL DEFAULT 0
 );
@@ -334,6 +338,15 @@ async function countUsers(config) {
   return Number.parseInt(out.trim(), 10) || 0;
 }
 
+// generatePassword(): a strong random password (0.2.11): 12 bytes
+// from the CSPRNG, base64url-encoded = 16 characters from a safe
+// alphabet (letters, digits, '-' and '_', no characters that need
+// shell quoting). Used for the generated `create` password and
+// for the initial superadmin password — never a default password.
+function generatePassword() {
+  return crypto.randomBytes(12).toString('base64url');
+}
+
 // createUser(config, username, role, password, opts): creates a
 // user. Returns { username, role, generatedPassword } — the
 // password is returned only when it was generated (never stored
@@ -353,7 +366,7 @@ async function createUser(config, username, role, password, opts) {
   let generatedPassword = null;
   let plain = password;
   if (!plain) {
-    plain = crypto.randomBytes(12).toString('base64url');
+    plain = generatePassword();
     generatedPassword = plain;
   }
   if (plain.length < MIN_PASSWORD_LENGTH) {
@@ -560,74 +573,57 @@ async function setPassword(config, username, newPassword, mustChange) {
   // before this change (the agent checks token iat against it).
 }
 
-// skipFirstLogin(config, username): the confirmed skip of the
-// first-login change page (Alex's decision, 2026-12-09). The
-// user explicitly confirmed that the initial password and the
-// placeholder e-mail superadmin@local stay active — that is
-// their decision, and the router audit-logs it. The prompt then
-// never comes back: first_login_skipped=1, and the first-login
-// gate (must_change_password OR placeholder e-mail) is lifted
-// for this user for good. Only possible while a first-login
-// change is actually pending; otherwise it throws.
-async function skipFirstLogin(config, username) {
-  const user = await getUser(config, username);
-  if (!user) throw new Error(`User not found: ${username}`);
-  const pending = (user.must_change_password || user.email === INITIAL_SUPERADMIN_EMAIL)
-    && !user.first_login_skipped;
-  if (!pending) throw new Error('No first-login change is pending.');
-  const now = dbDate(new Date());
-  await sqlite3(usersDbPath(config),
-    `UPDATE users SET must_change_password = 0, first_login_skipped = 1, updated_at = '${now}' WHERE username = '${sqlEscape(username)}';`);
-  return { skipped: true, username };
-}
-
 // --- initial superadmin ----------------------------------------------------
 // ensureSuperadmin(config): create the initial superadmin account
-// the first time the GUI is enabled, with the documented default
-// password and must_change_password=1. The credentials are FIXED
-// EXAMPLE DATA (Alex, 2026-12-09), not random and not asked for:
-//   username: superadmin / password: superadmin
+// the first time the GUI is enabled, with a RANDOM initial
+// password (Alex, 2026-12-10 — no documented default password
+// anymore) and must_change_password=<redacted>
+//   username: superadmin / password: generated once, shown once
 //   e-mail: superadmin@local (placeholder, NOT a real address)
-// They are documented in README.md, docs/GUI.md and
-// docs/SECURITY.md, and MUST be changed on first login — unless the
-// user explicitly confirms the skip (once, audit-logged as
-// first-login-skipped); after a skip the default password stays
-// active and the gate never applies again. Until the change or the
-// confirmed skip, the agent refuses every action except a password
-// change and an e-mail change (see the first-login gate in
-// agent/lib/router.js), and the forced change-password page
-// asks for both. `superadmin@local` is the ONE documented
-// exception to the e-mail rule: it is inserted directly, never
-// through validateEmail (which rightly rejects it — no dot in
-// the domain), and `wireguard user create` / the GUI still require a
-// real address for every other user. Returns { created: true } when it created
-// the account, false when users already exist.
+// The password is generated here (CSPRNG, see generatePassword),
+// hashed into users.db, and returned to the caller — the caller
+// (user-cli.js ensure-superadmin, install.sh) prints it ONCE at
+// the end of the run. It is never written to a log, the journal,
+// the audit log or any file. Only when NO users exist at all —
+// an existing superadmin is never regenerated, never overwritten,
+// never touched (existing installs are unaffected). The dashboard
+// warns after login while the initial password and/or the
+// placeholder e-mail are still active (see the security reminder
+// in web/frontend/src/lib/auth.tsx); there is no forced change
+// anymore. `superadmin@local` is the ONE documented exception
+// to the e-mail rule: it is inserted directly, never through
+// validateEmail (which rightly rejects it — no dot in the
+// domain), and `wireguard user create` / the GUI still require a
+// real address for every other user. Returns { created: true,
+// username, email, password } when it created the account,
+// { created: false } when users already exist.
 const INITIAL_SUPERADMIN_USER = 'superadmin';
-const INITIAL_SUPERADMIN_PASSWORD = 'superadmin';
 const INITIAL_SUPERADMIN_EMAIL = 'superadmin@local';
 
 async function ensureSuperadmin(config) {
   await ensureUsersDb(config);
   if ((await countUsers(config)) > 0) return { created: false };
-  const hash = hashPassword(INITIAL_SUPERADMIN_PASSWORD);
+  const password = generatePassword();
+  const hash = hashPassword(password);
   const now = dbDate(new Date());
   await sqlite3(usersDbPath(config),
     `INSERT INTO users (username, password_hash, role, must_change_password, created_at, updated_at, email, is_master) VALUES ('superadmin', '${sqlEscape(hash)}', 'superadmin', 1, '${now}', '${now}', '${INITIAL_SUPERADMIN_EMAIL}', 1);`);
-  return { created: true, username: 'superadmin', email: INITIAL_SUPERADMIN_EMAIL };
+  return { created: true, username: 'superadmin', email: INITIAL_SUPERADMIN_EMAIL, password };
 }
 
 // INITIAL_SUPERADMIN_NOTICE_FILE: marker so the one-time
 // first-start log line (see below) is written exactly once.
 // maybeLogInitialSuperadmin(config): if the initial superadmin
-// still has its example credentials (must_change_password=1 and
-// e-mail superadmin@local) and the marker file does not exist yet,
-// write the notice to stderr (the agent log / journalctl) and
-// create the marker. Best effort and never throwing — logging
-// must never break a login or a start. Called at agent startup
-// and on the initial superadmin's first login: whichever happens
-// first after the account was created. The credentials are public
-// example data (documented in the README), so writing them to the
-// log is intended — no token or secret is ever logged next to them.
+// still has its generated initial password
+// (must_change_password=1 and e-mail superadmin@local) and the
+// marker file does not exist yet, write a reminder to stderr
+// (the agent log / journalctl) and create the marker. The
+// reminder names NO password — the generated password is shown
+// once by the installer and must never land in a log. Best
+// effort and never throwing — logging must never break a login
+// or a start. Called at agent startup and on the initial
+// superadmin's first login: whichever happens first after the
+// account was created.
 const INITIAL_SUPERADMIN_NOTICE_FILE = '.initial-superadmin-notice';
 
 async function maybeLogInitialSuperadmin(config) {
@@ -637,9 +633,9 @@ async function maybeLogInitialSuperadmin(config) {
     const marker = path.join(config.BASE, INITIAL_SUPERADMIN_NOTICE_FILE);
     if (fs.existsSync(marker)) return false;
     process.stderr.write(
-      'Initial superadmin login: superadmin / superadmin (e-mail: superadmin@local) — change on first login.\n',
+      'Initial superadmin still uses its generated initial password (e-mail: superadmin@local) — change the password promptly.\n',
     );
-    fs.writeFileSync(marker, 'Initial superadmin credentials were logged once. Change them on first login.\n', { mode: 0o600 });
+    fs.writeFileSync(marker, 'Initial superadmin reminder was logged once. Change the password promptly.\n', { mode: 0o600 });
     return true;
   } catch (e) {
     return false;
@@ -752,7 +748,6 @@ module.exports = {
   renameUser,
   recordLoginAt,
   setPassword,
-  skipFirstLogin,
   ensureSuperadmin,
   INITIAL_SUPERADMIN_USER,
   INITIAL_SUPERADMIN_EMAIL,

@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
-import { useAuth, isFirstLoginPending } from "../lib/auth";
+import { useAuth } from "../lib/auth";
 import { api, ApiError } from "../lib/api";
 import { useTheme } from "../lib/theme";
 import { Alert, AlertDescription } from "../components/ui/alert";
@@ -70,12 +70,8 @@ export function LoginPage() {
     setError(null);
     setBusy(true);
     try {
-      const user = await login(username, password);
-      if (isFirstLoginPending(user)) {
-        navigate("/change-password", { replace: true });
-      } else {
-        navigate("/", { replace: true });
-      }
+      await login(username, password);
+      navigate("/", { replace: true });
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {
         setError(t("login.tooManyAttempts"));

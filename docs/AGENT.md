@@ -179,26 +179,24 @@ username within 10 minutes → 429.
 
 ### Initial superadmin
 
-Username `superadmin`, initial password `superadmin`, e-mail
-`superadmin@local`, created on first GUI activation (`wireguard gui on`
-/ install with GUI on) when no users exist yet. These are fixed
-**example data** — the password is hashed, never stored or logged
-in plaintext, and `superadmin@local` is a placeholder, not a real
-address. Both MUST be changed on first login.
+Username `superadmin`, e-mail `superadmin@local`, and a RANDOM
+initial password, created on first GUI activation (`wireguard gui on`
+/ install with GUI on) when no users exist yet. The password is
+generated in the agent (`generatePassword()` in `agent/lib/users.js`:
+12 CSPRNG bytes, base64url = 16 chars), hashed (scrypt, never stored
+or logged in plaintext), and shown ONCE — by the CLI at creation
+time and by the installer in its final summary. There is no
+documented default password. `superadmin@local` is a placeholder,
+not a real address. Both should be changed promptly.
 
-> **WARNING: change the default password and e-mail
-> immediately.** The account has `must_change_password=1` and
-> the placeholder e-mail: until the password AND the e-mail are
-> changed, the agent refuses every action except a password
-> change (`POST /api/v1/auth/change-password`) and an e-mail
-> change (`PATCH /api/v1/account/email`), answering **403
-> `password_change_required`**. The change page can be skipped,
-> but only with an explicit confirmation
-> (`POST /api/v1/auth/skip-first-login`, audit-logged as
-> `first-login-skipped`); after a confirmed skip the page never
-> comes back and the initial password stays deliberately active.
-> The credentials are printed once in the agent/GUI log at the
-> first GUI start and never again (marker file
+> **WARNING: change the initial password and e-mail
+> promptly.** The account has `must_change_password=1` and
+> the placeholder e-mail — there is no forced change anymore
+> (0.2.11, Alex 2026-12-10): the user logs in normally and
+> reaches every page, and the dashboard shows a dismissible
+> warning alert until the password and the e-mail are fixed.
+> The agent logs a reminder once at the first GUI start
+> (no password in the log; marker file
 > `<base>/.initial-superadmin-notice`).
 
 ### Forgot password
@@ -236,7 +234,6 @@ agent token **and** a signed identity with the listed permission.
 | `GET /health` | — | `{ status: "ok", version }`. No auth. |
 | `POST /api/v1/auth/login` | — | `{ username, password }` → `{ user_id, username, role, must_change_password }`. No token is returned; Express signs the identity token. Wrong credentials → 401. |
 | `POST /api/v1/auth/change-password` | `password:update` | `{ current_password, new_password }` → `{ password_changed: true }`. Own account only. One of the two routes allowed while a first-login change is pending (the other is `PATCH /api/v1/account/email`). |
-| `POST /api/v1/auth/skip-first-login` | `password:update` | `{}` → `{ skipped: true }`. The CONFIRMED skip of the first-login change page; audit-logged as `first-login-skipped`. Only while a change is pending, otherwise 400. |
 | `POST /api/v1/auth/forgot-password-request` | — | `{ email }` → `{ request_received: true, smtp_configured }`. Same response for known/unknown addresses (no enumeration). When SMTP is configured and the address belongs to a user, a one-time reset token is created and mailed. Rate-limited: 5 per address per 10 minutes. |
 | `GET /api/v1/auth/smtp-status` | — | `{ configured, password_set, host, port, from, secure, user }` — never the password. Agent token only. |
 | `GET /api/v1/auth/me` | — (identity only, no permission) | The caller's fresh user + fresh permissions from `users.db` → `{ user_id, username, role, email, must_change_password, permissions }`. The role inside the token is never trusted — the answer is the real role. Express calls it on every GUI sessions request (`GET /api/account/sessions`, `GET /api/users/:username/sessions`, `DELETE .../sessions/:id`) and enforces the scope on that answer (own sessions, or anyone's with `users:read`); it does not authorize by itself. 0.2.10. |
@@ -381,7 +378,6 @@ instead of listening without authentication.
 | `403 invalid_identity` | Missing, malformed or forged identity token, unknown uid, or username mismatch. Express must sign with the current shared secret. |
 | `403 identity_expired` | Token older than 15 minutes. Sign a fresh one. |
 | `403 identity_revoked` | Password changed after the token was issued. Sign a fresh one after login. |
-| `403 password_change_required` | First login with the initial password. Change it via `POST /api/v1/auth/change-password`. |
 | `403 forbidden` | The database role lacks the permission for this action (check `wireguard user list` and the role matrix above). |
 | `503 identity_unavailable` | The identity secret file is missing/unreadable. Check `<base>/agent-identity-secret` (mode 600) or re-create it with `wireguard agent token-create --force` / `wireguard gui on`. |
 | Connection refused | The agent is not running — expected when the GUI is off. `wireguard gui on` to start it; `wireguard agent status` shows the state. |

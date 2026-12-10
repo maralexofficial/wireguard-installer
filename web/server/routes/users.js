@@ -15,7 +15,7 @@
 //   POST /:name/reset-token  users:reset-password
 const express = require('express');
 const { callAgent, AgentError } = require('../lib/agentClient');
-const { requireLogin, requirePermission, requirePasswordChanged, freshIdentity } = require('../lib/auth');
+const { requireLogin, requirePermission, freshIdentity } = require('../lib/auth');
 const { signSession, setSessionCookie, parseCookies } = require('../lib/session');
 const { revokeSessionHash } = require('../lib/revocations');
 const { listSessions, getSession, removeSession, touchSession, reissueSession, tokenPayload } = require('../lib/sessions');
@@ -25,7 +25,6 @@ const { validName, validEmail, isNonEmptyString } = require('../lib/validate');
 function usersRouter(config, agentToken, sessionSecret) {
   const router = express.Router();
   router.use(requireLogin(sessionSecret, config));
-  router.use(requirePasswordChanged);
 
   const forwardError = (res, e) => {
     if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });

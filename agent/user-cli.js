@@ -147,14 +147,12 @@ async function main() {
     } else if (command === 'ensure-superadmin') {
       const result = await users.ensureSuperadmin(config);
       if (result.created) {
-        // Fixed example credentials (Alex, 2026-12-09) — printed
-        // here at creation time, and once in the agent log at
-        // first start/login (see maybeLogInitialSuperadmin).
+        // Random initial password (0.2.11, Alex 2026-12-10) —
+        // generated in ensureSuperadmin, printed here exactly
+        // ONCE. It is never logged or stored anywhere else.
         console.log(`Initial superadmin account created (username: superadmin, e-mail: ${result.email}).`);
-        console.log('Initial superadmin login: superadmin / superadmin (e-mail: superadmin@local) — change on first login.');
-        console.log('WARNING: The default password is "superadmin". It MUST be changed on first login;');
-        console.log('it can be skipped once, only with explicit confirmation (audit-logged),');
-        console.log('and then the default password stays active at your own risk.');
+        console.log('Initial password (shown once — save it now, it cannot be shown again):');
+        console.log(result.password);
       } else {
         console.log('Users already exist; no superadmin created.');
       }

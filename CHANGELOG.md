@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.11] - 2026-12-10
+
+### Account tabs and dedicated security page (sessions, password change)
+
+Alex (2026-12-10, screenshots of `/account`): "Das gehört noch alles zu account aber mit tabs! .. Sitzungen ist Sicherheit für den User .. eine eigene seite .. auch mit tabs .. dort wird es auch noch 2 Faktor Authentifizierung geben!" and "also der password ändern button der das modal öffnet kann in Sicherheit mit rein meine ich".
+
+- **Account tabs:** `/account` is split into tabs (Profil | E-Mail | Darstellung) with the shared `Tabs` bar — same content as before, only reorganised.
+- **Dedicated Security page (`/security`):** own route + sidebar entry (shield icon) under "Konto", also with tabs — Sitzungen | Passwort | Zwei-Faktor-Authentifizierung. The own-sessions list (same `SessionList`, per-session logout) and the password-change trigger moved here from `/account`; the `/users` expandable session rows (manager/admin view) stay. The password button opens a stepped modal (0.2.11 amendment, Alex: "in sicherheit einen button .. der ein modal mit steps öffnet .. erster step current password .. 2ter stepp neues pw .. 3stepp neues password wiederholen!") — step 1 current password, step 2 new password, step 3 repeat, validated per step with the same rules as the `/change-password` page (current required, new min 8 chars, repeat must match), back/next navigation; on success the flow matches the page exactly (change API, logout, toast on the login page, redirect to `/login`). The `/change-password` page itself stays as the voluntary change route.
+- **API-token plan cancelled:** the 0.2.11 token backend (personal API tokens, hash-only storage) was built locally and verified, then dropped on Alex's decision (2026-12-10: "Cookie-Login reicht, kein Token-Backend") — the app uses plain cookie login instead. The token code was reverted to the pushed 0.2.10 state before this version was built (tarball restore, verified whole-tree); nothing token-related ships in 0.2.11, and the 0.2.11 number is reused because it was never published.
+
+- **First-login force removed, dashboard alert instead (0.2.11 amendment, Alex 2026-12-10: "den firstlogin zwang entfernen wir und blenden nach dem login nur einen alert ein der anzeigt das es besser wäre das passwort umgehend zu andern"):** no forced redirect to `/change-password` anymore — the agent gate, the Express `requirePasswordChanged` middleware and the frontend redirect are all gone, including the confirmed skip flow (`POST /api/v1/auth/skip-first-login`, audit event `first-login-skipped`) and the `skip*` keys in `auth.json`. A user with `must_change_password=1` and/or the placeholder e-mail `superadmin@local` logs in normally and lands on the dashboard, where a dismissible warning alert (`securityAlert.*` in `dashboard.json`, `securityReminder()` in `lib/auth.tsx`) says the password (and e-mail, when it applies) should be changed promptly, with actions to the password change (Security page, Passwort tab — the stepped modal, via `/security?tab=password`) and to the e-mail tab (`/account?tab=email`). Dismiss hides the alert for the current session only (sessionStorage, cleared on logout); it reappears on the next login until the password and e-mail are fixed. `must_change_password` still clears on a password change; the e-mail condition clears on an e-mail change. `?tab=` deep links work on both `/account` and `/security`.
+- **Random initial superadmin password (0.2.11 amendment, Alex 2026-12-10, quoting the honest note that the default password stayed active):** fresh installs get a random initial password instead of the documented `superadmin`/`superadmin` — generated in `ensureSuperadmin` (CSPRNG, `crypto.randomBytes(12).toString('base64url')` = 16 chars), hashed into `users.db`, shown ONCE by the CLI and once in the installer's final summary (the exit handler prints it if the install aborts after the account was created, so a failed install never strands the account). Only when NO users exist yet — an existing superadmin is never regenerated, never overwritten, never touched; existing installs and `update.sh` are unaffected. The plaintext never lands in a log, the journal, the audit log or any file; the agent logs a reminder once at first start with no password in it. The documented default password is gone everywhere (README, docs, CLI help, first-login texts). `must_change_password=1` stays set, so the new dashboard alert fires until the password is changed.
+- **Shield as default logo + favicon (0.2.11 amendment, Alex 2026-12-10: "Das hier muss das standart logo sein! .. bis man es ändert .. auch für favicon etc..!"):** the shield Alex sent (`web/frontend/public/logo.png`, 512x512 PNG) is bundled into the frontend and is the default logo (`DEFAULT_LOGO` in `AppLogo.tsx`) — shown whenever `APP_LOGO_URL` is empty/unset, and as the fallback when a custom image fails to load (the "W" lettermark is retired). A custom `APP_LOGO_URL` still wins as before. The same file is the favicon (`<link rel="icon">` in `index.html`). No hardcoded host/URL anywhere — the default works on any install.
+
 ## [0.2.10] - 2026-12-10
 
 ### Responsive icon action buttons, per-user sessions with revoke, theme and language moved to account
@@ -164,7 +178,7 @@ commands, internal file names, server paths).
   "no self-registration" note is gone entirely; the
   forgot-password, settings and users texts were reworded to
   say the same thing without the command or file name. The
-  first-login security warnings (default password and
+  first-login security warnings (initial password and
   placeholder e-mail still active) are kept.
 
 ## [0.2.6] - 2026-12-10
@@ -804,12 +818,12 @@ a black wall.
   yet, so the schema was rewritten directly (same rule as the
   roles rewrite).
 - Initial superadmin is the one documented exception: fixed
-  example data username `superadmin`, password `superadmin`,
-  e-mail `superadmin@local` (placeholder, not a real address),
-  created by `ensure-superadmin` on first GUI activation. The
-  credentials are documented in the README, `docs/GUI.md` and
-  `docs/SECURITY.md`, and printed once in the agent/GUI log at
-  the first GUI start (marker file
+  example data (username `superadmin`, e-mail `superadmin@local`
+  (placeholder, not a real address), and the then-documented
+  initial password), created by `ensure-superadmin` on first GUI
+  activation. The credentials are documented in the README,
+  `docs/GUI.md` and `docs/SECURITY.md`, and printed once in the
+  agent/GUI log at the first GUI start (marker file
   `<base>/.initial-superadmin-notice`, never repeated).
 - First-login change page (`/change-password`, no modal): shown
   once, after the first login with the example credentials,

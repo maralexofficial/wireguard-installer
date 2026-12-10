@@ -3,20 +3,34 @@ import { api, ApiError, type UserInfo } from "./api";
 
 // PLACEHOLDER_EMAIL: the initial superadmin's placeholder address
 // (see agent/lib/users.js). It is not a real mailbox — a user
-// still on it has not finished the first-login setup.
+// still on it gets a dashboard warning (see securityReminder
+// below) until they set a real address.
 export const PLACEHOLDER_EMAIL = "superadmin@local";
 
-// isFirstLoginPending: the first-login gate, in one place so the
-// route guard (App.tsx), the login redirect (Login.tsx) and the
-// change page itself (ChangePassword.tsx) cannot drift apart. The
-// gate is pending while the initial password is still active OR
-// the e-mail is still the placeholder — unless the user
-// explicitly skipped it (first_login_skipped), which lifts the
-// gate for good.
-export function isFirstLoginPending(user: UserInfo | null): boolean {
-  if (!user) return false;
-  if (user.first_login_skipped) return false;
-  return user.must_change_password || user.email === PLACEHOLDER_EMAIL;
+// SECURITY_ALERT_DISMISSED_KEY: sessionStorage key for the
+// dismissed security reminder (see Dashboard.tsx). The value
+// is the username it was dismissed for, so switching users
+// shows the alert again; logout clears it, so the next login
+// shows the alert again until the password and e-mail are fixed.
+export const SECURITY_ALERT_DISMISSED_KEY = "wg-security-alert-dismissed";
+
+// securityReminder: the dashboard warning (0.2.11, Alex
+// 2026-12-10 — replaces the old forced first-login change).
+// Returns what still needs fixing: the initial password is
+// still active ("password"), the e-mail is still the placeholder
+// ("email"), both ("both"), or nothing (null — no warning).
+// must_change_password clears on a password change; the e-mail
+// condition clears on an e-mail change.
+export type SecurityReminder = "password" | "email" | "both";
+
+export function securityReminder(user: UserInfo | null): SecurityReminder | null {
+  if (!user) return null;
+  const password = user.must_change_password;
+  const email = user.email === PLACEHOLDER_EMAIL;
+  if (password && email) return "both";
+  if (password) return "password";
+  if (email) return "email";
+  return null;
 }
 
 interface AuthState {
@@ -60,6 +74,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // Even if the logout call fails, the local session is gone.
     }
+    // The dismissed security reminder comes back on the next
+    // login: a new login must see the warning again until the
+    // password and e-mail are fixed.
+    sessionStorage.removeItem(SECURITY_ALERT_DISMISSED_KEY);
     setUser(null);
   }, []);
 

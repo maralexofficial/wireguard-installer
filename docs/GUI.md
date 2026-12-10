@@ -198,7 +198,7 @@ in Express, not the agent):
   in their cookie, so they are not listed and expire within 8
   hours of the update.
 - **Re-issue keeps one session:** an e-mail/username change
-  or a first-login skip re-issues the cookie with the same
+  re-issues the cookie with the same
   session id, so the record follows the browser instead of
   starting a second session — and the superseded cookie is
   revoked at re-issue time, so it cannot outlive the session
@@ -239,38 +239,37 @@ create files in BASE itself.
 
 ### First login and forgot password
 
-- **Initial superadmin credentials (example data):**
-  username `superadmin`, password `superadmin`, e-mail
-  `superadmin@local`. These are fixed example data, not random
-  values and not asked for by the installer — and they MUST be
-  changed on first login. `superadmin@local` is a placeholder,
-  not a real address. The credentials are also printed once in
-  the agent/GUI log at the first GUI start
-  ("Initial superadmin login: superadmin / superadmin — change
-  on first login"), and never again in the log.
-- After the first login with those credentials the UI shows a
-  **change page** (`/change-password`, no modal of any kind):
-  it asks for a new password AND a real e-mail (the placeholder
-  has to go together with the password). Until both are changed,
-  the backend (and the agent) refuse every action except a
-  password change and an e-mail change (`403
-  password_change_required`); the UI routes the user to
-  `/change-password` and nowhere else. The page comes only
-  once: it is shown while `must_change_password=1` OR the
-  e-mail is still `superadmin@local`, unless the user already
-  confirmed the skip (see below).
-- **Skip, only with confirmation.** The change page has a
-  "Skip" button. Tapping it shows a confirmation dialog with a
-  clear warning (the initial password `superadmin`/`superadmin`
-  and the placeholder e-mail `superadmin@local` stay active —
-  that is insecure). Only after an explicit confirmation does
-  the user reach the dashboard, and the page never comes back:
-  the skip resolves the `must_change_password` lock, the
-  initial password stays deliberately active (the operator's
-  decision), and the agent audit-logs who skipped, when
-  (`first-login-skipped`). Cancelling the dialog keeps the user
-  on the change page. There is no other modal and no reminder
-  loop.
+- **Initial superadmin credentials (random, shown once):**
+  username `superadmin`, e-mail `superadmin@local`, and a
+  RANDOM initial password (CSPRNG, 16 chars) generated on
+  first GUI activation — there is no documented default
+  password. The installer shows the credentials once, at the
+  end of the install (final summary; on abort, the exit
+  handler prints them instead). Only when no users exist yet;
+  an existing superadmin is never regenerated. `superadmin@local`
+  is a placeholder, not a real address. The agent logs a
+  reminder once at the first GUI start (no password in the
+  log), and never again.
+- **No forced change anymore (0.2.11, Alex 2026-12-10).**
+  After the first login the user lands on the dashboard like
+  everyone else — no forced redirect to `/change-password`, no
+  gate, no skip flow. Instead the dashboard shows a dismissible
+  warning alert (`securityAlert.*` in `dashboard.json`) while
+  the initial password (`must_change_password=1`) and/or the
+  placeholder e-mail are still active: it links to the
+  password change (Security page, Passwort tab — the stepped
+  modal) and, when the e-mail applies, to the e-mail tab on
+  `/account`. Dismiss hides it for the current session only
+  (sessionStorage, cleared on logout); the next login shows it
+  again until the password and the e-mail are fixed.
+  `must_change_password` clears on a password change; the
+  e-mail condition clears on an e-mail change.
+- **The `/change-password` page stays** as the voluntary
+  password-change route (reachable from the Security page and
+  from the dashboard alert). It still asks for a real e-mail
+  while the account has the placeholder address, so both can
+  be fixed in one go — e-mail first, then password, because a
+  password change revokes the session.
 - **E-mail is required for every user.** `users.email` is NOT
   NULL + unique (case-insensitive: stored lower-cased). Every
   creation path requires a valid e-mail: `wireguard user create`
@@ -345,16 +344,17 @@ there is no actor).
 
 ### Own account (`/account`, every role)
 
-`/account` is the one page every logged-in user sees: their
-username, role, created date and last login, plus forms for
-their username (`profile:update` — validated like on creation,
-unique across users; the session cookie is re-issued with the
-new name), their display name (`profile:update`), their e-mail
-(`email:update`, validated, unique across users) and a link to
-change their password (`password:update`, on
-`/change-password`). The routes act on the session user only —
-there is no way to address another user's account here. A
-`user` role can change nothing except this page.
+`/account` is the one page every logged-in user sees, split
+into tabs (Profil | E-Mail | Darstellung, shared `Tabs` bar,
+0.2.11): their username, role, created date and last login,
+plus forms for their username (`profile:update` — validated
+like on creation, unique across users; the session cookie is
+re-issued with the new name), their display name
+(`profile:update`), their e-mail (`email:update`, validated,
+unique across users). The routes act on the session user only
+— there is no way to address another user's account here. A
+`user` role can change nothing except this page and
+`/security`.
 
 **Appearance (0.2.10).** The theme toggle (Hell / Dunkel /
 Automatisch) and the language switcher moved from the topbar
@@ -366,13 +366,40 @@ the language reuses the existing `LanguageSwitcher`. Both
 apply immediately and persist exactly as before
 (`localStorage` `wg-theme` / `wg-lang`). The login page keeps
 its own theme toggle + language switcher — it sits outside
-`Layout` and has no topbar.
+`Layout` and has no topbar. Since 0.2.11 the Appearance
+section lives in the Darstellung tab.
 
-**Sessions (0.2.10).** `/account` also lists the caller's own
-GUI sessions (same `SessionList` as on `/users`, with the
-"Diese Sitzung" badge and a per-row "Abmelden"); revoking
-the current session logs the user out. See "GUI sessions"
-above.
+### Security page (`/security`, every role)
+
+Own route + sidebar entry (shield icon, vendored Lucide
+path) under "Konto", for every logged-in user (route guard:
+`account:read`, same as `/account`). Tabs (0.2.11, shared
+`Tabs` bar): Sitzungen | Passwort |
+Zwei-Faktor-Authentifizierung.
+
+- **Sitzungen:** the caller's own GUI sessions — the same
+  `SessionList` as on `/users`, with the "Diese Sitzung"
+  badge and a per-row "Abmelden"; revoking the current
+  session logs the user out. Moved here from `/account`
+  (0.2.11); the `/users` expandable rows stay. See "GUI
+  sessions" above.
+- **Passwort:** a button that opens a stepped modal (0.2.11
+  amendment, Alex: "in sicherheit einen button .. der ein
+  modal mit steps öffnet .. erster step current password ..
+  2ter stepp neues pw .. 3stepp neues password wiederholen!"):
+  step 1 current password, step 2 new password, step 3 repeat
+  — validated per step with the same rules as the change page
+  (current required, new min 8 chars, repeat must match),
+  back/next navigation between steps. On success the flow
+  matches the page exactly (change API, logout, toast,
+  redirect to `/login`). The `/change-password` page itself
+  is unchanged — it stays as the voluntary change route (the
+  first-login force was removed in 0.2.11; the dashboard warns
+  instead); the modal is only a second entry point for voluntary
+  changes from `/security`.
+- **Zwei-Faktor-Authentifizierung:** not built yet — the tab
+  holds only a clearly-marked "in Vorbereitung" note. No
+  fake controls; 2FA will be built here later.
 
 ### Settings (`/settings`, superadmin writes)
 
@@ -396,7 +423,7 @@ and `docs/CONFIGURATION.md` for the key list.
 | Setting | What it does | Takes effect |
 |---|---|---|
 | `APP_TITLE` | Display name in the GUI header/title | Immediately (frontend re-reads `/api/settings`) |
-| `APP_LOGO_URL` | URL of a logo image, shown in the sidebar header and on the login page (empty = the “W” lettermark); the image also falls back to the lettermark when it fails to load | Immediately (frontend re-reads `/api/settings`) |
+| `APP_LOGO_URL` | URL of a logo image, shown in the sidebar header and on the login page (empty = the bundled shield logo); a failing image falls back to the shield too | Immediately (frontend re-reads `/api/settings`) |
 | `APP_URL` | Public URL the GUI is reachable at; basis for links shown to users | Immediately |
 | `ENDPOINT` | Public endpoint for clients (`host:port`) | Immediately (the CLI reads `installer.conf` fresh on every run) |
 | `CLIENT_DNS` | DNS server in client profiles | Immediately, for newly created profiles |
@@ -428,9 +455,11 @@ real SMTP error (without leaking credentials).
 The **Appearance** tab (0.2.6) holds `APP_LOGO_URL`: a URL
 pointing at a logo image, validated like `APP_URL` (http(s)
 only, empty = no logo), with a live preview next to the field
-— the image when it loads, the “W” lettermark when the field
-is empty or the image fails to load. The logo is used wherever
-the lettermark appears today: the sidebar/header logo and the
+— the image when it loads, the bundled shield logo
+(`web/frontend/public/logo.png`, 0.2.11) when the field is empty
+or the image fails to load. The shield is also the favicon
+(`<link rel="icon">` in `index.html`). The logo is used wherever
+the logo appears today: the sidebar/header logo and the
 branded panel on the login page. The setting loads from the
 settings API (no new endpoint for logged-in use); the public
 `GET /api/branding` endpoint (no session) returns the title
@@ -529,13 +558,14 @@ visible.
 |---|---|---|
 | `/login` | Login form — TailAdmin-style split sign-in (0.2.6): form on the left on a plain background (no card), dark-navy branded panel with grid pattern on the right, theme toggle on the page. Deliberately no Google/X buttons, no Sign Up link, no "Back to dashboard" link and no "Keep me logged in" checkbox (see below). | — |
 | `/forgot-password` | Reset by e-mail when SMTP is configured (generic "check your inbox" response); CLI-token form as fallback when SMTP is not configured. | — |
-| `/change-password` | Forced first-login change page (password + e-mail away from `superadmin@local`), shown once; skip only with a confirmed dialog. | logged in |
+| `/change-password` | Voluntary password-change page (password + e-mail away from `superadmin@local` while the placeholder is still set); also reachable from the Security page (stepped modal). | logged in |
 | `/` | Dashboard: server state, client count, connected clients, doctor issues (summary endpoint). | `dashboard:read` |
 | `/clients` | Client table: search, pagination, add, revoke (confirm), export. Row actions (Details / Revoke) are icon-only on a phone and icon + text on a wider screen (shared `ActionButton`, 0.2.10). | `clients:read` / `create` / `delete` / `export` |
 | `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. Connection history (0.2.7): sessions, total connected time, last connections and a traffic graph (7/30/90 days). The details card is a real table since 0.2.9 (Eigenschaft \| Wert, same DataTable as the Server Details — the public key cell wraps with break-all instead of nowrap, it is one long token). | `clients:read` / `delete` / `export` |
 | `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). Details renders as a real table since 0.2.9 (Eigenschaft \| Wert header, horizontally scrollable on mobile, values whitespace-nowrap so the endpoint never wraps letter by letter; the agent-bind note is a second line inside its value cell). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
 | `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. Each row expands to that user's GUI sessions (0.2.10, `sessions:read` / `revoke`). | `users:read` / `create` / `update` / `delete` / `reset-password` |
-| `/account` | Own account: display name, e-mail, password change. Appearance (theme + language, moved from the topbar in 0.2.10) and own GUI sessions with per-session logout. Every role. | `account:read` / `profile:update` / `email:update` / `password:update` / `sessions:read` / `sessions:revoke` |
+| `/account` | Own account in tabs (Profil \| E-Mail \| Darstellung, 0.2.11): username, display name, e-mail. Appearance (theme + language, moved from the topbar in 0.2.10, Darstellung tab since 0.2.11). Every role. | `account:read` / `profile:update` / `email:update` |
+| `/security` | Own security in tabs (Sitzungen \| Passwort \| Zwei-Faktor-Authentifizierung, 0.2.11): own GUI sessions with per-session logout, password-change button (opens the stepped modal), 2FA tab is a coming-soon note only. Every role. | `account:read` / `password:update` / `sessions:read` / `sessions:revoke` |
 | `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance. The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. Language switcher. | `settings:read` / `settings:write` |
 
 Destructive actions (revoke, server restart, user delete) need
@@ -631,9 +661,9 @@ internal file names (`installer.conf`, `users.db`,
 "no self-registration" note at all, and the forgot-password,
 settings and users texts were reworded to say the same thing
 without the command or file name. The first-login security
-warnings (default password and placeholder e-mail still
-active) are kept — they are a real security notice, not
-placeholder copy. Code comments and `docs/` may still mention
+warnings are gone with the force (0.2.11): the dashboard alert
+warns instead, and the skip keys were removed from `auth.json`
+with the gate. Code comments and `docs/` may still mention
 commands and files; they are not shown to the user.
 
 **0.2.10 responsive action buttons and topbar cleanup.**
@@ -648,6 +678,24 @@ the Clients table (Details / Revoke) and the session lists
 (Abmelden). The topbar holds only the hamburger, the title
 and the avatar user menu: the theme toggle and the language
 switcher moved to `/account` (Appearance section, see above).
+
+**0.2.11 account tabs and security page.** `/account` is
+split into tabs (Profil | E-Mail | Darstellung) with the
+shared `Tabs` bar — same content, only reorganised. The
+own-sessions list and the password-change trigger moved to
+the dedicated `/security` page (own route + shield-icon
+sidebar entry under "Konto", route guard `account:read`),
+also with tabs: Sitzungen (same `SessionList`, per-session
+logout), Passwort (button opens a stepped modal — step 1
+current password, step 2 new password, step 3 repeat; same
+rules and same success flow as the `/change-password` page,
+which stays untouched for the first-login gate),
+Zwei-Faktor-Authentifizierung (coming-soon
+note only — 2FA is not built yet, no fake controls). The
+`/users` expandable session rows are untouched. New i18n
+namespace `security.json` (de/en/ru) and `tabs.*` keys in
+`account.json`; `sessions.*` + `password.*` moved out of
+`account.json`.
 The login page keeps its own toggles — it sits outside
 `Layout` and has no topbar.
 
@@ -698,7 +746,6 @@ for auth (except the auth entry points). Error shape:
 | `POST /api/auth/forgot-password` | — | `{username, reset_token, new_password}` (CLI token, single use). |
 | `POST /api/auth/forgot-password-request` | — | `{email}` → generic `{request_received, smtp_configured}` — same response for known/unknown addresses. When SMTP is configured and the address belongs to a user, a one-time reset token is mailed (same token as the CLI flow). Rate-limited: 5 per address per 10 minutes. |
 | `GET /api/auth/smtp-configured` | — | `{smtp_configured}` — whether the GUI can send reset e-mails. |
-| `POST /api/auth/skip-first-login` | `password:update` | Confirmed skip of the first-login change page → `{skipped: true}` + audit entry; re-issues the session with the cleared gate. Only while a change is pending. |
 | `GET /api/clients` | `clients:read` | Registry + live `wg show` data. No private keys. |
 | `POST /api/clients` | `clients:create` | `{name?, publicKey?}`. |
 | `DELETE /api/clients/:name?confirm=YES` | `clients:delete` | Confirm is a query parameter (see note below). |

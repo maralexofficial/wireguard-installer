@@ -7,13 +7,12 @@
 // Restart requires {"confirm":"YES"}; the agent enforces the same.
 const express = require('express');
 const { callAgent, AgentError } = require('../lib/agentClient');
-const { requireLogin, requirePermission, requirePasswordChanged } = require('../lib/auth');
+const { requireLogin, requirePermission } = require('../lib/auth');
 const { requireConfirm } = require('../lib/validate');
 
 function serverRouter(config, agentToken, sessionSecret) {
   const router = express.Router();
   router.use(requireLogin(sessionSecret, config));
-  router.use(requirePasswordChanged);
 
   const forwardError = (res, e) => {
     if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });

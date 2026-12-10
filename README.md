@@ -127,18 +127,19 @@ Security, in short (full reference: [docs/AGENT.md](docs/AGENT.md)):
   everything). A WireGuard peer is NOT a user; new users only
   via `wireguard user create` (root, GUI on) — no self-registration.
   Full model: [docs/SECURITY.md](docs/SECURITY.md).
-- Initial superadmin: username `superadmin`, password `superadmin`,
-  e-mail `superadmin@local`. These are **example data, not real
-  credentials** — they MUST be changed on first login: after
-  the first login the GUI shows a change page (new password +
-  a real e-mail, since `superadmin@local` is only a placeholder)
-  and blocks everything else until the change is done. The
-  page can be skipped, but only with an explicit confirmation
-  (the skip is audit-logged); after a confirmed skip the page
-  never comes back. The credentials are also printed once in
-  the agent/GUI log at the first GUI start ("Initial superadmin
-  login: superadmin / superadmin — change on first login"), and
-  never again. The initial superadmin is also the **master user**:
+- Initial superadmin: username `superadmin`, e-mail
+  `superadmin@local`, and a **random initial password** generated
+  on first GUI activation (CSPRNG, 16 chars — see
+  [docs/SECURITY.md](docs/SECURITY.md)). There is NO documented
+  default password. The installer shows the credentials **once**,
+  at the end of the install (final summary; if the install aborts
+  after the account was created, the exit handler prints them
+  instead) — save them then, they cannot be shown again. Only
+  when NO users exist yet; an existing superadmin is never
+  regenerated. After login the dashboard warns while the initial
+  password and/or the placeholder e-mail are still active
+  (`superadmin@local` is only a placeholder, not a real address)
+  — change both promptly. The initial superadmin is also the **master user**:
   exactly one superadmin exists (marked by the `is_master` flag,
   not by id or username — see [docs/SECURITY.md](docs/SECURITY.md)),
   and the master cannot be deleted, cannot have his role changed,

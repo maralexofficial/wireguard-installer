@@ -66,24 +66,4 @@ async function freshIdentity(config, agentToken, reqUser) {
   };
 }
 
-// requirePasswordChanged: first-login gate. A first-login change
-// is pending while the initial password has not been changed OR
-// the e-mail is still the placeholder superadmin@local — unless
-// the user already confirmed the skip (first_login_skipped=1:
-// the prompt comes exactly once, Alex 2026-12-09). While pending
-// every API route except the change-password, e-mail and
-// skip-first-login routes answers 403 password_change_required
-// — same as the agent does. Those three routes do NOT use this
-// middleware (change-password and skip live in routes/auth.js,
-// the e-mail route in routes/account.js), so they stay reachable.
-const { INITIAL_SUPERADMIN_EMAIL } = require('../../../agent/lib/users');
-
-function requirePasswordChanged(req, res, next) {
-  if (req.user && !req.user.first_login_skipped
-    && (req.user.must_change_password || req.user.email === INITIAL_SUPERADMIN_EMAIL)) {
-    return res.status(403).json({ error: 'password_change_required', message: 'Change your password first.' });
-  }
-  return next();
-}
-
-module.exports = { requireLogin, requirePermission, requirePasswordChanged, freshIdentity, AgentError };
+module.exports = { requireLogin, requirePermission, freshIdentity, AgentError };

@@ -240,10 +240,9 @@ agent_restart() { _agent_service restart; }
 
 # gui_on: enable the GUI: set GUI_ENABLED=yes, enable+start the
 # agent, create a token if none exists (printed once), and create
-# the initial superadmin account (username "superadmin", default
-# password, must be changed on first login) if no users exist yet.
-# The superadmin uses fixed example credentials (superadmin /
-# superadmin, superadmin@local) — see agent/lib/users.js.
+# the initial superadmin account (username "superadmin", RANDOM
+# initial password shown once by the CLI, must be changed
+# promptly) if no users exist yet. See agent/lib/users.js.
 gui_on() {
     set_config_key GUI_ENABLED yes
     GUI_ENABLED="yes"

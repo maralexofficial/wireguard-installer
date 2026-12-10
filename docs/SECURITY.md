@@ -187,22 +187,24 @@ compromised.
   `wireguard user create-role <role> --permissions <p1,p2,...>`
   registers a role; the agent enforces its permissions from the
   database immediately.
-- **Initial superadmin (example data):** username `superadmin`,
-  initial password `superadmin`, e-mail `superadmin@local`.
-  These are fixed example data, documented in the README and
-  here, and MUST be changed on first login. The account is
-  created on first GUI activation, the password is hashed, and
-  `must_change_password=1` — the agent refuses everything
-  except a password change and an e-mail change until both are
-  done. The first-login change page can be skipped, but only
-  with an explicit confirmation (the skip is audit-logged as
-  `first-login-skipped`, with who skipped and when); after a
-  confirmed skip the page never comes back and the initial
-  password stays deliberately active. The credentials are
-  printed once in the agent/GUI log at the first GUI start
-  ("Initial superadmin login: superadmin / superadmin — change
-  on first login") and never again; no token or secret is
-  printed next to them.
+- **Initial superadmin (random password, shown once):**
+  username `superadmin`, e-mail `superadmin@local`, and a
+  RANDOM initial password. The password is generated with the
+  CSPRNG (`crypto.randomBytes(12).toString('base64url')` —
+  16 characters from a safe alphabet: letters, digits, `-`,
+  `_`) in `ensureSuperadmin` (`agent/lib/users.js`), hashed
+  with scrypt into `users.db`, and returned to the caller —
+  the CLI prints it once, and the installer shows it once in
+  its final summary. It is never written to a log, the
+  journal, the audit log or any file. Only when NO users exist
+  yet — an existing superadmin is never regenerated, never
+  overwritten, never touched (existing installs and
+  `update.sh` are unaffected). The account is created on
+  first GUI activation with `must_change_password=1`. There is
+  no forced change anymore (0.2.11): the user logs in normally
+  and the dashboard warns until the password and the e-mail
+  are changed. The agent logs a reminder once at the first GUI
+  start (no password in the log) and never again.
 - **Master user (0.2.5, "quasi masteruser", Alex 2026-12-10):**
   there is exactly ONE superadmin — the initial superadmin,
   marked by `is_master INTEGER NOT NULL DEFAULT 0` on `users`,

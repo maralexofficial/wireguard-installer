@@ -9,7 +9,6 @@ export interface UserInfo {
   role: string;
   email: string;
   must_change_password: boolean;
-  first_login_skipped: boolean;
 }
 
 export interface Client {
@@ -199,12 +198,6 @@ export const api = {
       body: JSON.stringify({ email }),
     }),
   smtpConfigured: () => request<{ smtp_configured: boolean }>("/api/auth/smtp-configured"),
-  skipFirstLogin: () =>
-    request<{ skipped: boolean; username: string }>("/api/auth/skip-first-login", {
-      method: "POST",
-      body: JSON.stringify({}),
-    }),
-
   account: () => request<Account>("/api/account"),
   updateProfile: (display_name: string | null) =>
     request<{ username: string; email: string; display_name: string | null }>("/api/account/profile", {
