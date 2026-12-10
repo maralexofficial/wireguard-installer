@@ -232,9 +232,16 @@ async function serverStatus(ctx) {
 }
 
 async function serverShow(ctx) {
+  const { config } = ctx;
   const result = await runCli(['server', 'show', '--json']);
   if (result.code !== 0) cliFailed(result, 'Server details');
-  return parseCliJson(result.stdout, 'Server details');
+  const data = parseCliJson(result.stdout, 'Server details');
+  // The GUI Server page shows the agent's own bind address and
+  // version next to the CLI values (0.2.8): the CLI does not
+  // emit them, and the agent is authoritative for both. The
+  // dashboard summary picks only the fields it needs, so the
+  // extra fields are ignored there.
+  return { ...data, agent_bind: config.AGENT_BIND, agent_version: config.VERSION };
 }
 
 async function serverAction(ctx, action, body) {

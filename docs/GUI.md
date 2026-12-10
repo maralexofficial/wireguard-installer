@@ -289,12 +289,16 @@ there is no way to address another user's account here. A
 
 Settings are editable in the GUI — the alternative to editing
 `installer.conf` by hand. The page is split into tabs
-(General, Network, Server, E-Mail, Appearance, Overview),
-one section visible at a time — the same fields, hints,
-validation, save buttons and read-only overview as before,
-only the presentation changed (0.2.6: the stacked cards made
-the page feel overloaded). Express never writes the file
-itself; `POST /api/settings` goes to the agent, which
+(General, Network, Server, E-Mail, Appearance), one section
+visible at a time — the same fields, hints, validation and
+save buttons as before, only the presentation changed (0.2.6:
+the stacked cards made the page feel overloaded). The
+Overview tab is gone (0.2.8): its read-only config duplicated
+the Server page Details card, so its three unique rows (agent
+bind address, GUI enabled, agent version) moved there — the
+rest is not repeated anywhere. The restart note sits as a
+footnote below the tabs, visible on every tab. Express never
+writes the file itself; `POST /api/settings` goes to the agent, which
 validates every value, writes `installer.conf` atomically
 (backup in `<base>/backups/` first), applies IP forwarding
 live, and reports what needs a restart. See the table below
@@ -440,10 +444,10 @@ visible.
 | `/` | Dashboard: server state, client count, connected clients, doctor issues (summary endpoint). | `dashboard:read` |
 | `/clients` | Client table: search, pagination, add, revoke (confirm), export. | `clients:read` / `create` / `delete` / `export` |
 | `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. Connection history (0.2.7): sessions, total connected time, last connections and a traffic graph (7/30/90 days). | `clients:read` / `delete` / `export` |
-| `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
+| `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
 | `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. | `users:read` / `create` / `update` / `delete` / `reset-password` |
 | `/account` | Own account: display name, e-mail, password change. Every role. | `account:read` / `profile:update` / `email:update` / `password:update` |
-| `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance, Overview + read-only values. Language switcher. | `settings:read` / `settings:write` |
+| `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance. The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. Language switcher. | `settings:read` / `settings:write` |
 
 Destructive actions (revoke, server restart, user delete) need
 an explicit confirm in the UI (type `YES`, like the CLI) and

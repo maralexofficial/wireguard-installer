@@ -1353,7 +1353,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.7" "cli: version is 0.2.7"
+    assert_contains "$out" "wireguard-installer 0.2.8" "cli: version is 0.2.8"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -2556,12 +2556,23 @@ test_logparse() {
 # field with a live preview; the logo is used in the sidebar
 # header and on the login page, with the "W" lettermark as the
 # fallback when the URL is empty or the image fails to load.
+# The Overview tab is gone (0.2.8): its read-only config
+# duplicated the Server page Details card — its three unique
+# rows moved there (see test_server_details_agent_rows). The
+# restart note survives as a footnote below the tabs (it
+# applies to all settings), and the save button belongs to the
+# editable tabs only — no read-only tab renders it anymore.
 test_settings_tabs() {
     local page="$ROOT/web/frontend/src/pages/Settings.tsx"
     assert_contains "$(cat "$page")" "<Tabs " "settings: tab bar rendered"
-    for tab in general network server smtp appearance overview; do
+    for tab in general network server smtp appearance; do
         assert_contains "$(cat "$page")" "id: \"$tab\"" "settings: tab $tab exists"
     done
+    assert_not_contains "$(cat "$page")" '"overview"' "settings: no Overview tab left"
+    assert_not_contains "$(cat "$page")" 'activeTab === "overview"' "settings: no Overview tab content left"
+    assert_not_contains "$(cat "$page")" 'readRow(' "settings: read-only overview rows removed"
+    assert_not_contains "$(cat "$page")" 't("configTitle")' "settings: overview card title removed"
+    assert_contains "$(cat "$page")" 't("readOnlyNote")' "settings: restart note kept as a footnote below the tabs"
     assert_contains "$(cat "$page")" "APP_LOGO_URL" "settings: logo URL field present"
     assert_contains "$(cat "$page")" "<AppLogo logoUrl={form.APP_LOGO_URL" "settings: logo preview present"
     assert_contains "$(cat "$page")" '"APP_LOGO_URL",' "settings: logo URL saved with the form"
@@ -2593,6 +2604,49 @@ test_server_tabs_logs() {
     assert_contains "$(cat "$page")" "t(\"logMessage\")" "server: logs table has a Meldung column"
     assert_contains "$(cat "$ROOT/web/frontend/src/lib/api.ts")" "serverStatus: ()" "api: serverStatus helper still exists for the CLI path"
     assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/de/server.json")" '"status"' "i18n: server status key removed"
+}
+
+# test_server_details_agent_rows: the Server page Details tab
+# shows the three unique rows from the removed Settings
+# Overview tab (0.2.8) — agent bind address, GUI enabled,
+# agent version — and NOTHING else from it. Interface, server
+# IP, network, listen port, endpoint and base path already
+# lived in Details, so each must appear exactly once (no
+# blind copy, no duplicates). The agent adds its bind address
+# and version to the server-show response itself (the CLI
+# does not emit them); the GUI derives "reachable" from the
+# successful server-show call, so no unreachable branch
+# exists on this page.
+test_server_details_agent_rows() {
+    local page="$ROOT/web/frontend/src/pages/Server.tsx"
+    assert_contains "$(cat "$page")" 't("agentBind")' "server details: agent bind address row present"
+    assert_contains "$(cat "$page")" 't("guiEnabled")' "server details: GUI enabled row present"
+    assert_contains "$(cat "$page")" 't("agentTitle")' "server details: agent row present"
+    assert_contains "$(cat "$page")" 't("agentReachable")' "server details: agent reachable badge present"
+    assert_contains "$(cat "$page")" "show.agent_bind" "server details: agent bind address from server-show"
+    assert_contains "$(cat "$page")" "show.gui_enabled" "server details: GUI enabled from server-show"
+    assert_contains "$(cat "$page")" "show.agent_version" "server details: agent version from server-show"
+    assert_contains "$(cat "$ROOT/agent/lib/handlers.js")" "agent_bind: config.AGENT_BIND" "agent: server-show adds the agent bind address"
+    assert_contains "$(cat "$ROOT/agent/lib/handlers.js")" "agent_version: config.VERSION" "agent: server-show adds the agent version"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/api.ts")" "agent_bind: string;" "api: ServerShow carries agent_bind"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/api.ts")" "agent_version: string;" "api: ServerShow carries agent_version"
+    local key n
+    for key in interface serverIp network listenPort endpoint basePath; do
+        n="$(grep -c "t(\"$key\")" "$page" || true)"
+        if [[ "$n" == "1" ]]; then pass "server details: $key appears exactly once"; else fail "server details: $key appears $n times (expected 1)"; fi
+    done
+    for lang in de en ru; do
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/server.json")" '"agentBind"' "i18n: $lang server.json has agentBind"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/server.json")" '"agentBindLocked"' "i18n: $lang server.json has agentBindLocked"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/server.json")" '"guiEnabled"' "i18n: $lang server.json has guiEnabled"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/server.json")" '"agentTitle"' "i18n: $lang server.json has agentTitle"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/server.json")" '"agentReachable"' "i18n: $lang server.json has agentReachable"
+        assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/settings.json")" '"overview"' "i18n: $lang settings.json has no Overview tab"
+        assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/settings.json")" '"configTitle"' "i18n: $lang settings.json has no overview card title"
+    done
+    local submit_n
+    submit_n="$(grep -c 'type="submit"' "$ROOT/web/frontend/src/pages/Settings.tsx" || true)"
+    if [[ "$submit_n" == "1" ]]; then pass "settings: exactly one save button, under the editable tabs only"; else fail "settings: save button appears $submit_n times (expected 1)"; fi
 }
 
 # test_login_split: the login page follows the TailAdmin
@@ -3918,6 +3972,7 @@ main() {
     test_placeholder_texts
     test_settings_tabs
     test_server_tabs_logs
+    test_server_details_agent_rows
     test_login_split
     test_modal_tailadmin
     test_gui_api

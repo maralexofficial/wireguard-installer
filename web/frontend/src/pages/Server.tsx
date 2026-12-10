@@ -11,6 +11,7 @@ import { parseLogLine } from "../lib/logparse";
 import { TableBody, TableCell, TableHeader, TableRow } from "../components/ui/table";
 import { useToast } from "../components/Toast";
 import { Alert, AlertDescription } from "../components/ui/alert";
+import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Spinner } from "../components/ui/spinner";
@@ -156,6 +157,25 @@ export function ServerPage() {
                 <DetailRow label={t("ipForwarding")}>{show.ip_forwarding}</DetailRow>
                 <DetailRow label={t("managedClients")}>{show.managed_clients}</DetailRow>
                 <DetailRow label={t("basePath")}>{show.base_path}</DetailRow>
+                {/* Agent rows (0.2.8, moved from the Settings
+                    Overview tab): only the rows the Details card
+                    did NOT already have. Interface, server IP,
+                    network, listen port, endpoint and base path
+                    already live here — they are NOT repeated.
+                    The agent is reachable by definition when
+                    this card rendered (server-show answered), so
+                    the badge never needs an unreachable state. */}
+                <DetailRow label={t("agentBind")}>
+                  {show.agent_bind}
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("agentBindLocked")}</p>
+                </DetailRow>
+                <DetailRow label={t("guiEnabled")}>{show.gui_enabled}</DetailRow>
+                <DetailRow label={t("agentTitle")}>
+                  <Badge variant="light" color="success">
+                    {t("agentReachable")}
+                    {show.agent_version ? ` (${show.agent_version})` : ""}
+                  </Badge>
+                </DetailRow>
               </dl>
             </CardContent>
           </Card>

@@ -37,6 +37,10 @@ export interface ServerShow {
   config: string;
   managed_clients: number;
   state: string;
+  // Added by the agent (0.2.8), not by the CLI: the agent's own
+  // bind address and its version, shown on the Server page.
+  agent_bind: string;
+  agent_version: string;
 }
 
 export interface GuiUser {

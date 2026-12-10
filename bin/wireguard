@@ -10,7 +10,7 @@ if [[ -f "$VERSION_FILE" ]]; then
 elif [[ -f /usr/local/lib/wireguard-installer/VERSION ]]; then
     VERSION="$(cat /usr/local/lib/wireguard-installer/VERSION)"
 else
-    VERSION="0.2.7"
+    VERSION="0.2.8"
 fi
 
 # Resolve the lib directory: next to this script in a checkout, or in

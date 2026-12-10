@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.8] - 2026-12-10
+
+### Move read-only server config from settings overview to server details, no duplicates
+
+The Settings "Overview" tab showed a read-only config card
+that mostly duplicated the Server page Details card (interface,
+server IP, network, listen port, endpoint, base path). The tab
+is gone; only its three unique rows moved to the Server page,
+checked row by row — nothing is shown twice.
+
+- **Settings:** the "Overview" tab is removed (tabs are now
+  General, Network, Server, E-Mail, Appearance). The
+  restart note ("settings are stored on the server, values
+  marked as needing a restart take effect after Apply
+  restart") applied to all settings, so it moved out of the
+  tab and now sits as a footnote below the tabs, visible on
+  every tab. The save button belongs to the editable tabs
+  only — no read-only tab renders it under content it cannot
+  save anymore.
+- **Server Details:** three new rows at the end of the list,
+  after the base path — agent bind address (127.0.0.1, with
+  the note that it is always localhost-only and cannot be
+  changed in the GUI), GUI enabled, and the agent (reachable
+  badge with its version). Interface, server IP, network,
+  listen port, endpoint and base path are NOT repeated — they
+  already lived in Details. The agent adds its bind address
+  and version to the server-show response itself (the CLI
+  does not emit them); the badge needs no unreachable state,
+  because the Details card only renders when server-show
+  answered, which means the agent is reachable.
+- **Also fixed:** the Settings "Server" tab description
+  wrongly claimed its values were read-only — the tab is
+  editable, the clause is dropped.
+
 ## [0.2.7] - 2026-12-10
 
 ### Client connection history with stats and traffic graph, remove placeholder texts from the GUI

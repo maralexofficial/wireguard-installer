@@ -83,8 +83,11 @@ export function SettingsPage() {
   // felt overloaded. The E-Mail tab only exists for superadmins
   // (settings:write); everyone else never sees it. The active tab
   // is clamped to a visible one, so a hidden tab can never be
-  // selected.
-  type SettingsTab = "general" | "network" | "server" | "smtp" | "appearance" | "overview";
+  // selected. The Overview tab is gone (0.2.8): its read-only
+  // config duplicated the Server page Details card, so its three
+  // unique rows (agent bind address, GUI enabled, agent version)
+  // moved there — the rest is not repeated anywhere.
+  type SettingsTab = "general" | "network" | "server" | "smtp" | "appearance";
   const [tab, setTab] = useState<SettingsTab>("general");
   const ALL_TABS: { id: SettingsTab; label: string }[] = [
     { id: "general", label: t("tabs.general") },
@@ -92,7 +95,6 @@ export function SettingsPage() {
     { id: "server", label: t("tabs.server") },
     { id: "smtp", label: t("tabs.smtp") },
     { id: "appearance", label: t("tabs.appearance") },
-    { id: "overview", label: t("tabs.overview") },
   ];
   const visibleTabs = ALL_TABS.filter((entry) => entry.id !== "smtp" || canEdit);
   const activeTab = visibleTabs.some((entry) => entry.id === tab) ? tab : "general";
@@ -308,18 +310,6 @@ export function SettingsPage() {
     );
   }
 
-  function readRow(label: string, value: string, note?: string) {
-    return (
-      <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-gray-100 py-2.5 last:border-0 sm:flex-nowrap dark:border-gray-800">
-        <dt className="w-36 shrink-0 text-sm font-medium text-gray-500 dark:text-gray-400">{label}</dt>
-        <dd className="min-w-0 text-sm break-words text-gray-900 dark:text-white">
-          {value || "—"}
-          {note && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{note}</p>}
-        </dd>
-      </div>
-    );
-  }
-
   return (
     <div>
       <PageHeader title={t("title")} description={t("description")} />
@@ -480,37 +470,6 @@ export function SettingsPage() {
               </CardContent>
             </Card>
           )}
-          {activeTab === "overview" && (
-            <Card>
-              <CardHeader>
-                <CardTitle>{t("configTitle")}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <dl>
-                  {readRow(t("wgIf"), settings.settings.WG_IF)}
-                  {readRow(t("networkCidr"), settings.settings.NETWORK_CIDR)}
-                  {readRow(t("serverIp"), settings.settings.SERVER_IP)}
-                  {readRow(t("listenPort"), settings.settings.LISTEN_PORT)}
-                  {readRow(t("endpoint"), settings.settings.ENDPOINT)}
-                  {readRow(t("agentBind"), settings.settings.AGENT_BIND, t("agentBindLocked"))}
-                  {readRow(t("basePath"), settings.settings.BASE, t("basePathNote"))}
-                  {readRow(t("guiEnabled"), settings.settings.GUI_ENABLED)}
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 py-2.5 sm:flex-nowrap">
-                    <dt className="w-36 shrink-0 text-sm font-medium text-gray-500 dark:text-gray-400">{t("agentTitle")}</dt>
-                    <dd className="min-w-0 text-sm text-gray-900 dark:text-white">
-                      <Badge variant="light" color={settings.agent.reachable ? "success" : "error"}>
-                        {settings.agent.reachable
-                          ? `${t("agentReachable")}${settings.agent.version ? ` (${settings.agent.version})` : ""}`
-                          : t("agentUnreachable")}
-                      </Badge>
-                    </dd>
-                  </div>
-                </dl>
-                <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{t("readOnlyNote")}</p>
-              </CardContent>
-            </Card>
-          )}
-
           {canEdit && (
             <div className="flex flex-wrap gap-2">
               <Button type="submit" disabled={saveBusy}>
@@ -523,6 +482,13 @@ export function SettingsPage() {
               )}
             </div>
           )}
+          {/* General footnote (0.2.8): the restart note applies
+              to ALL settings, so it moved out of the removed
+              Overview tab and sits below the tabs — visible on
+              every tab. The save button above it belongs to the
+              editable tabs only; there is no read-only tab left
+              that would render it under content it cannot save. */}
+          <p className="text-xs text-gray-500 dark:text-gray-400">{t("readOnlyNote")}</p>
         </form>
       )}
 
