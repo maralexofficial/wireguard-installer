@@ -240,6 +240,10 @@ export const api = {
     request<{ deleted: string }>(`/api/users/${encodeURIComponent(username)}`, { method: "DELETE" }),
 
   settings: () => request<Settings>("/api/settings"),
+  // Branding for the login page (no session yet): the app title
+  // and logo URL. Public endpoint — no secrets, only display
+  // values, re-read from installer.conf on every request.
+  branding: () => request<{ app_title: string; app_logo_url: string }>("/api/branding"),
   updateSettings: (settings: Record<string, string>) =>
     request<SettingsUpdateResult>("/api/settings", { method: "POST", body: JSON.stringify({ settings }) }),
   // The SMTP password lives in <base>/smtp-password (mode 600),

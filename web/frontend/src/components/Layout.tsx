@@ -3,8 +3,10 @@ import { Link, NavLink, Outlet, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
+import { useTheme } from "../lib/theme";
 import { api } from "../lib/api";
 import { useToast } from "./Toast";
+import { AppLogo } from "./AppLogo";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { ScrollToTop } from "./ScrollToTop";
 import { UserAvatar } from "./UserAvatar";
@@ -61,52 +63,6 @@ const NAV_GROUPS: { labelKey: string; items: NavItem[] }[] = [
   },
 ];
 
-type ThemeMode = "light" | "dark" | "auto";
-
-function applyTheme(dark: boolean) {
-  document.documentElement.classList.toggle("dark", dark);
-  document.documentElement.setAttribute("data-color-scheme", dark ? "dark" : "light");
-}
-
-// Theme: light / dark / auto. "auto" follows the operating system's
-// prefers-color-scheme and listens for changes. The choice persists
-// in localStorage under "wg-theme" (kept from the earlier
-// light/dark-only toggle, so existing stored values still work).
-// The resolved theme drives the `.dark` class and the
-// `data-color-scheme` attribute, like TailAdmin's ThemeProvider.
-function useTheme() {
-  const [mode, setMode] = useState<ThemeMode>(() => {
-    if (typeof window === "undefined") return "light";
-    const saved = window.localStorage.getItem("wg-theme");
-    return saved === "dark" || saved === "light" || saved === "auto" ? saved : "light";
-  });
-  const [dark, setDark] = useState(false);
-
-  useEffect(() => {
-    window.localStorage.setItem("wg-theme", mode);
-    if (mode !== "auto") {
-      const isDark = mode === "dark";
-      setDark(isDark);
-      applyTheme(isDark);
-      return;
-    }
-    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const handleChange = () => {
-      setDark(mediaQuery.matches);
-      applyTheme(mediaQuery.matches);
-    };
-    handleChange();
-    mediaQuery.addEventListener("change", handleChange);
-    return () => {
-      mediaQuery.removeEventListener("change", handleChange);
-    };
-  }, [mode]);
-
-  // The header button cycles light -> dark -> auto.
-  const cycle = () => setMode((m) => (m === "light" ? "dark" : m === "dark" ? "auto" : "light"));
-  return { mode, dark, cycle };
-}
-
 // Layout: TailAdmin-style sidebar + header. On phones the sidebar
 // is a slide-over drawer (hamburger in the header); on desktop it
 // is a fixed sidebar. The main content is a single column that
@@ -131,6 +87,7 @@ export function Layout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const { mode, dark, cycle } = useTheme();
   const [appTitle, setAppTitle] = useState(t("appName"));
+  const [appLogoUrl, setAppLogoUrl] = useState("");
 
   useEffect(() => {
     let alive = true;
@@ -141,6 +98,7 @@ export function Layout() {
           setAppTitle(s.settings.APP_TITLE);
           document.title = s.settings.APP_TITLE;
         }
+        if (alive) setAppLogoUrl(s.settings.APP_LOGO_URL ?? "");
       })
       .catch(() => {
         // The default title stays; settings are re-read on the
@@ -162,7 +120,7 @@ export function Layout() {
   const sidebar = (
     <div className="flex h-full flex-col border-e border-gray-200 bg-white text-gray-900 dark:border-gray-800 dark:bg-gray-900">
       <div className="flex items-center gap-2 px-5 pt-5 pb-8">
-        <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-500 text-lg font-bold text-white">W</span>
+        <AppLogo logoUrl={appLogoUrl} alt={appTitle} />
         <span className="text-base font-semibold text-gray-900 dark:text-white">{appTitle}</span>
       </div>
       <nav className="custom-scrollbar flex-1 overflow-y-auto px-3">

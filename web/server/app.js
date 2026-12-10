@@ -11,6 +11,7 @@ const { clientsRouter } = require('./routes/clients');
 const { serverRouter } = require('./routes/server');
 const { usersRouter } = require('./routes/users');
 const { settingsRouter } = require('./routes/settings');
+const { parseConfigFile, DEFAULTS } = require('./lib/config');
 
 function createApp(config, agentToken, sessionSecret) {
   const app = express();
@@ -25,6 +26,20 @@ function createApp(config, agentToken, sessionSecret) {
   // Health for the systemd unit / load balancer: no auth, no
   // secrets, just "the backend is up".
   app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+
+  // Branding for the login page (no session yet): the app title
+  // and logo URL. Public — it carries no secrets, only the
+  // display name and the logo. Re-read from installer.conf on
+  // every request, so a settings change shows without a backend
+  // restart (the logo URL is validated as an http(s) URL by the
+  // agent when it is saved; an empty value means "no logo").
+  app.get('/api/branding', (req, res) => {
+    const file = parseConfigFile(config.CONFIG_FILE);
+    return res.json({
+      app_title: file.APP_TITLE || DEFAULTS.APP_TITLE || 'WireGuard Installer',
+      app_logo_url: file.APP_LOGO_URL || '',
+    });
+  });
 
   app.use('/api/auth', authRouter(config, agentToken, sessionSecret));
   app.use('/api/account', accountRouter(config, agentToken, sessionSecret));

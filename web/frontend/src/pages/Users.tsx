@@ -329,7 +329,7 @@ export function UsersPage() {
           setAddOpen(open);
         }}
       >
-        <DialogContent>
+        <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t("create.title")}</DialogTitle>
             <DialogDescription>{t("create.description")}</DialogDescription>
@@ -340,8 +340,9 @@ export function UsersPage() {
             </Alert>
           )}
           <form onSubmit={onAddUser} className="flex flex-col gap-4">
-            <Field>
-              <FieldLabel htmlFor="new-username">{t("create.username")}</FieldLabel>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="new-username">{t("create.username")}</FieldLabel>
               <Input id="new-username" value={newUsername} onChange={(e) => setNewUsername(e.target.value)} autoComplete="off" required />
             </Field>
             <Field>
@@ -376,6 +377,7 @@ export function UsersPage() {
                 placeholder={autoGenerate ? t("create.passwordGeneratedPlaceholder") : undefined}
               />
             </Field>
+            </div>
             <label className="flex cursor-pointer items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
               <input
                 type="checkbox"
@@ -409,12 +411,17 @@ export function UsersPage() {
             <DialogTitle>{t("create.generatedTitle", { username: generatedFor?.username ?? "" })}</DialogTitle>
             <DialogDescription>{t("create.generatedDescription")}</DialogDescription>
           </DialogHeader>
-          <Alert>
-            <AlertDescription>
-              <code className="font-mono break-all">{generatedFor?.password}</code>
-            </AlertDescription>
-          </Alert>
-          <p className="text-sm font-medium text-amber-600 dark:text-amber-400">{t("create.generatedWarning")}</p>
+          {/* The password + warning are their own section below a
+              divider, TailAdmin-style: the one-time password is
+              the content of this dialog, not just another row. */}
+          <div className="border-t border-gray-200 pt-4 dark:border-gray-800">
+            <Alert>
+              <AlertDescription>
+                <code className="font-mono break-all">{generatedFor?.password}</code>
+              </AlertDescription>
+            </Alert>
+            <p className="mt-3 text-sm font-medium text-amber-600 dark:text-amber-400">{t("create.generatedWarning")}</p>
+          </div>
           <DialogFooter>
             <Button
               variant="outline"
@@ -442,7 +449,7 @@ export function UsersPage() {
           if (!open) setEditUser(null);
         }}
       >
-        <DialogContent>
+        <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t("edit.title", { username: editUser?.username ?? "" })}</DialogTitle>
             <DialogDescription>{t("edit.description")}</DialogDescription>
@@ -453,8 +460,9 @@ export function UsersPage() {
             </Alert>
           )}
           <form onSubmit={onEditRole} className="flex flex-col gap-4">
-            <Field>
-              <FieldLabel htmlFor="edit-role">{t("edit.role")}</FieldLabel>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="edit-role">{t("edit.role")}</FieldLabel>
               <Select value={editRole} onValueChange={(v) => setEditRole(v ?? "user")}>
                 <SelectTrigger id="edit-role">
                   <SelectValue>{(value: string | null) => roleLabel(value ?? editRole)}</SelectValue>
@@ -473,6 +481,7 @@ export function UsersPage() {
                 required
               />
             </Field>
+            </div>
             <DialogFooter>
               <Button variant="outline" type="button" onClick={() => setEditUser(null)}>
                 {tc("cancel")}

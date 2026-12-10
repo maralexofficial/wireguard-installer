@@ -1353,7 +1353,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.5" "cli: version is 0.2.5"
+    assert_contains "$out" "wireguard-installer 0.2.6" "cli: version is 0.2.6"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -2537,6 +2537,111 @@ test_toast_viewport_root() {
     assert_not_contains "$(cat "$login")" "toast.success" "toast: login success gets no toast"
 }
 
+# test_logparse: journalctl short-format lines become table rows
+# (Zeit | Quelle | Meldung), one row per line — checked for real
+# by tests/logparse-check.js.
+test_logparse() {
+    if ! command -v node >/dev/null 2>&1; then fail "logparse: node is not installed"; return 0; fi
+    local out
+    out="$(node "$ROOT/tests/logparse-check.js" 2>&1)" || { printf '%s\n' "$out"; fail "logparse: parse check failed"; return 0; }
+    local count
+    count="$(printf '%s' "$out" | grep -c '^\[PASS\]')"
+    PASS=$((PASS + count))
+    printf '%s\n' "$out" | grep '^\[PASS\]'
+}
+
+# test_settings_tabs: the Settings page shows one section at a
+# time behind TailAdmin-style underline tabs (0.2.6) instead of
+# five stacked cards. The Appearance tab holds the APP_LOGO_URL
+# field with a live preview; the logo is used in the sidebar
+# header and on the login page, with the "W" lettermark as the
+# fallback when the URL is empty or the image fails to load.
+test_settings_tabs() {
+    local page="$ROOT/web/frontend/src/pages/Settings.tsx"
+    assert_contains "$(cat "$page")" "<Tabs " "settings: tab bar rendered"
+    for tab in general network server smtp appearance overview; do
+        assert_contains "$(cat "$page")" "id: \"$tab\"" "settings: tab $tab exists"
+    done
+    assert_contains "$(cat "$page")" "APP_LOGO_URL" "settings: logo URL field present"
+    assert_contains "$(cat "$page")" "<AppLogo logoUrl={form.APP_LOGO_URL" "settings: logo preview present"
+    assert_contains "$(cat "$page")" '"APP_LOGO_URL",' "settings: logo URL saved with the form"
+    assert_not_contains "$(cat "$page")" "grid gap-4 lg:grid-cols-2" "settings: no stacked card grid left"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" "<AppLogo logoUrl={appLogoUrl}" "layout: sidebar uses the logo with lettermark fallback"
+    assert_contains "$(cat "$ROOT/web/frontend/src/pages/Login.tsx")" "<AppLogo logoUrl={appLogoUrl} size=\"lg\"" "login: branded panel uses the logo"
+    assert_contains "$(cat "$ROOT/agent/lib/settings.js")" "APP_LOGO_URL: {" "agent: APP_LOGO_URL is an editable setting"
+    assert_contains "$(cat "$ROOT/web/server/app.js")" "app.get('/api/branding'" "server: public branding endpoint exists"
+}
+
+# test_server_tabs_logs: the Server page shows Details | Logs
+# tabs (0.2.6); the raw `wg show` Status card is gone (it
+# duplicated the Details card and the Clients page), and the
+# Logs are a real table — one row per journal line (Zeit |
+# Quelle | Meldung) — instead of a monospace <pre> block. The
+# server-show API endpoint still returns the data (the CLI
+# uses it); only the frontend stopped rendering the card.
+test_server_tabs_logs() {
+    local page="$ROOT/web/frontend/src/pages/Server.tsx"
+    assert_contains "$(cat "$page")" "<Tabs" "server: tab bar rendered"
+    assert_contains "$(cat "$page")" 'id: "details"' "server: Details tab exists"
+    assert_contains "$(cat "$page")" 'id: "logs"' "server: Logs tab exists"
+    assert_not_contains "$(cat "$page")" 't("status")' "server: no Status card rendered"
+    assert_not_contains "$(cat "$page")" "api.serverStatus()" "server: Status card fetch removed"
+    assert_contains "$(cat "$page")" "parseLogLine(line)" "server: log lines are parsed into table rows"
+    assert_contains "$(cat "$page")" "<DataTable labelledBy={t(\"logs\")}" "server: logs render as a table"
+    assert_contains "$(cat "$page")" "t(\"logTime\")" "server: logs table has a Zeit column"
+    assert_contains "$(cat "$page")" "t(\"logSource\")" "server: logs table has a Quelle column"
+    assert_contains "$(cat "$page")" "t(\"logMessage\")" "server: logs table has a Meldung column"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/api.ts")" "serverStatus: ()" "api: serverStatus helper still exists for the CLI path"
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/de/server.json")" '"status"' "i18n: server status key removed"
+}
+
+# test_login_split: the login page follows the TailAdmin
+# sign-in (0.2.6) — split screen, form on the left on a plain
+# background (no card), dark-navy branded panel with the grid
+# pattern on the right, theme toggle on the page. Deliberately
+# NOT copied: Google/X buttons, a Sign Up link, a "Back to
+# dashboard" link, and a "Keep me logged in" checkbox (that
+# would need a real longer session lifetime — a security
+# decision that has not been approved — so no decorative
+# checkbox that does nothing).
+test_login_split() {
+    local login="$ROOT/web/frontend/src/pages/Login.tsx"
+    assert_contains "$(cat "$login")" "lg:w-1/2" "login: split layout (form half)"
+    assert_contains "$(cat "$login")" "bg-indigo-950" "login: dark-navy branded panel"
+    assert_contains "$(cat "$login")" "hidden w-1/2" "login: branded panel hidden below lg"
+    assert_not_contains "$(cat "$login")" "<Card" "login: no card around the form"
+    assert_contains "$(cat "$login")" "useTheme()" "login: theme toggle present"
+    assert_contains "$(cat "$login")" ".branding()" "login: branding loaded from the public endpoint"
+    assert_contains "$(cat "$login")" 't("login.tagline")' "login: branded panel has a tagline"
+    assert_not_contains "$(cat "$login")" "Google" "login: no Google sign-in button"
+    assert_not_contains "$(cat "$login")" "Sign Up" "login: no sign-up link"
+    assert_not_contains "$(cat "$login")" "Back to dashboard" "login: no back-to-dashboard link"
+    assert_not_contains "$(cat "$login")" "Keep me logged in" "login: no decorative remember-me checkbox"
+    assert_not_contains "$(cat "$login")" "toast.success" "login: login success gets no toast"
+}
+
+# test_modal_tailadmin: modals follow the TailAdmin pattern
+# (0.2.6) — form modals are wide (~max-w-2xl) with paired
+# fields in a two-column grid, the generated-password dialog
+# has its own divider section, the overlay is a light frosted
+# scrim (not a black wall), and the ConfirmDialog YES gate
+# reads as a deliberate muted-red gate, not a broken button.
+# The YES gate behavior itself is unchanged.
+test_modal_tailadmin() {
+    local dialog="$ROOT/web/frontend/src/components/ui/dialog.tsx"
+    assert_contains "$(cat "$dialog")" "bg-black/30" "modal: overlay scrim is light, not a black wall"
+    assert_contains "$(cat "$dialog")" "backdrop-blur-md" "modal: overlay blur is strong (frosted glass)"
+    assert_not_contains "$(cat "$dialog")" "backdrop-blur-xs" "modal: 2px overlay blur is gone"
+    assert_not_contains "$(cat "$dialog")" "bg-black/50" "modal: heavy overlay scrim is gone"
+    local users="$ROOT/web/frontend/src/pages/Users.tsx"
+    assert_contains "$(cat "$users")" '<DialogContent className="sm:max-w-2xl">' "modal: add-user dialog is wide"
+    assert_contains "$(cat "$users")" 'grid gap-4 sm:grid-cols-2' "modal: add-user fields pair up in two columns"
+    assert_contains "$(cat "$users")" 'border-t border-gray-200 pt-4' "modal: generated-password dialog has its own divider section"
+    assert_contains "$(cat "$ROOT/web/frontend/src/pages/Clients.tsx")" '<DialogContent className="sm:max-w-2xl">' "modal: add-client dialog is wide"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/ConfirmDialog.tsx")" "disabled:bg-red-300" "modal: YES-gate button reads as a deliberate gate"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/ConfirmDialog.tsx")" 'typed.trim().toUpperCase() === "YES"' "modal: YES gate still enforced"
+}
+
 # test_cli_user_set_role: `wireguard user set-role` (CLI fallback for the
 # GUI role editor), `wireguard user set-email`, `wireguard user create-role` and
 # the last-superadmin guard on the CLI path.
@@ -3069,6 +3174,15 @@ test_gui_api() {
     assert_exit "$status" 400 "gui: invalid APP_URL rejected (400)"
     out="$(gui POST /api/settings "$super_cookie" '{"settings":{"APP_URL":"ftp://example.com"}}')"; gui_split "$out"
     assert_exit "$status" 400 "gui: non-http APP_URL rejected (400)"
+    out="$(gui POST /api/settings "$super_cookie" '{"settings":{"APP_LOGO_URL":"not a url"}}')"; gui_split "$out"
+    assert_exit "$status" 400 "gui: invalid APP_LOGO_URL rejected (400)"
+    out="$(gui POST /api/settings "$super_cookie" '{"settings":{"APP_LOGO_URL":"ftp://example.com/logo.png"}}')"; gui_split "$out"
+    assert_exit "$status" 400 "gui: non-http APP_LOGO_URL rejected (400)"
+    out="$(gui POST /api/settings "$super_cookie" '{"settings":{"APP_LOGO_URL":"https://example.com/logo.png"}}')"; gui_split "$out"
+    assert_exit "$status" 200 "gui: valid APP_LOGO_URL saved (200)"
+    out="$(gui GET /api/branding)"; gui_split "$out"
+    assert_exit "$status" 200 "gui: branding endpoint is public (200)"
+    assert_contains "$body" "logo.png" "gui: branding returns the logo URL"
     out="$(gui POST /api/settings "$super_cookie" '{"settings":{"GUI_PORT":"51820"}}')"; gui_split "$out"
     assert_exit "$status" 400 "gui: GUI_PORT 51820 rejected (400)"
     out="$(gui POST /api/settings "$super_cookie" '{"settings":{"GUI_BIND":"0.0.0.0"}}')"; gui_split "$out"
@@ -3597,6 +3711,11 @@ main() {
     test_language_switcher_label
     test_gravatar
     test_toast_viewport_root
+    test_logparse
+    test_settings_tabs
+    test_server_tabs_logs
+    test_login_split
+    test_modal_tailadmin
     test_gui_api
     test_cli_user_set_role
     test_master_user_immunity

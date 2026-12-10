@@ -288,9 +288,13 @@ there is no way to address another user's account here. A
 ### Settings (`/settings`, superadmin writes)
 
 Settings are editable in the GUI — the alternative to editing
-`installer.conf` by hand. Sections: General/App, Network,
-Server, plus read-only configuration. Express never writes the
-file itself; `POST /api/settings` goes to the agent, which
+`installer.conf` by hand. The page is split into tabs
+(General, Network, Server, E-Mail, Appearance, Overview),
+one section visible at a time — the same fields, hints,
+validation, save buttons and read-only overview as before,
+only the presentation changed (0.2.6: the stacked cards made
+the page feel overloaded). Express never writes the file
+itself; `POST /api/settings` goes to the agent, which
 validates every value, writes `installer.conf` atomically
 (backup in `<base>/backups/` first), applies IP forwarding
 live, and reports what needs a restart. See the table below
@@ -299,6 +303,7 @@ and `docs/CONFIGURATION.md` for the key list.
 | Setting | What it does | Takes effect |
 |---|---|---|
 | `APP_TITLE` | Display name in the GUI header/title | Immediately (frontend re-reads `/api/settings`) |
+| `APP_LOGO_URL` | URL of a logo image, shown in the sidebar header and on the login page (empty = the “W” lettermark); the image also falls back to the lettermark when it fails to load | Immediately (frontend re-reads `/api/settings`) |
 | `APP_URL` | Public URL the GUI is reachable at; basis for links shown to users | Immediately |
 | `ENDPOINT` | Public endpoint for clients (`host:port`) | Immediately (the CLI reads `installer.conf` fresh on every run) |
 | `CLIENT_DNS` | DNS server in client profiles | Immediately, for newly created profiles |
@@ -326,6 +331,20 @@ masked/absent, never the value, and it is never logged.
 per 10 minutes, audit-logged) sends a test mail to the
 superadmin's own e-mail and reports success/failure with the
 real SMTP error (without leaking credentials).
+
+The **Appearance** tab (0.2.6) holds `APP_LOGO_URL`: a URL
+pointing at a logo image, validated like `APP_URL` (http(s)
+only, empty = no logo), with a live preview next to the field
+— the image when it loads, the “W” lettermark when the field
+is empty or the image fails to load. The logo is used wherever
+the lettermark appears today: the sidebar/header logo and the
+branded panel on the login page. The setting loads from the
+settings API (no new endpoint for logged-in use); the public
+`GET /api/branding` endpoint (no session) returns the title
+and logo URL for the login page. There is no file-upload flow
+yet — that would need multipart handling, file storage and
+serving; follow-up candidates are a file upload, a favicon
+URL and a server-side default theme.
 
 The save response carries `restart_required: {gui, agent,
 interface}` plus `applied` / `apply_failed` lists. When
@@ -415,16 +434,16 @@ visible.
 
 | Route | What it shows / does | Permission |
 |---|---|---|
-| `/login` | Login form. | — |
+| `/login` | Login form — TailAdmin-style split sign-in (0.2.6): form on the left on a plain background (no card), dark-navy branded panel with grid pattern on the right, theme toggle on the page. Deliberately no Google/X buttons, no Sign Up link, no "Back to dashboard" link and no "Keep me logged in" checkbox (see below). | — |
 | `/forgot-password` | Reset by e-mail when SMTP is configured (generic "check your inbox" response); CLI-token form as fallback when SMTP is not configured. | — |
 | `/change-password` | Forced first-login change page (password + e-mail away from `superadmin@local`), shown once; skip only with a confirmed dialog. | logged in |
 | `/` | Dashboard: server state, client count, connected clients, doctor issues (summary endpoint). | `dashboard:read` |
 | `/clients` | Client table: search, pagination, add, revoke (confirm), export. | `clients:read` / `create` / `delete` / `export` |
 | `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. | `clients:read` / `delete` / `export` |
-| `/server` | Server details, start/stop/restart (restart needs confirm), sync, logs, doctor. | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
+| `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
 | `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. | `users:read` / `create` / `update` / `delete` / `reset-password` |
 | `/account` | Own account: display name, e-mail, password change. Every role. | `account:read` / `profile:update` / `email:update` / `password:update` |
-| `/settings` | Server configuration, now editable (superadmin): App, network, server + SMTP sections + read-only values. Language switcher. | `settings:read` / `settings:write` |
+| `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance, Overview + read-only values. Language switcher. | `settings:read` / `settings:write` |
 
 Destructive actions (revoke, server restart, user delete) need
 an explicit confirm in the UI (type `YES`, like the CLI) and
@@ -460,6 +479,30 @@ components (`Layout`, `DataTable`, `ConfirmDialog`, `Toast`,
 `StatCard`, `QrCode`) and pages use the vendored primitives and
 never duplicate them.
 
+**0.2.6 frontend polish.** The Settings and Server pages use
+a shared `Tabs` component (TailAdmin-style underline tabs,
+active state brand-500 text/border, horizontally scrollable on
+phones). The login page follows the TailAdmin sign-in demo:
+split screen, form on the left on a plain background, dark-navy
+branded panel with a grid pattern on the right (hidden below
+the `lg` breakpoint). Deliberately **not** copied from the
+demo: Google/X sign-in buttons (no OAuth here), a "Sign Up"
+link (no self-registration — new users are created by the
+server operator), a "Back to dashboard" link (there is no
+dashboard before login), and a "Keep me logged in" checkbox —
+that would need a real longer session lifetime, a security
+decision that has not been approved, so no decorative checkbox
+that does nothing. Modals follow the TailAdmin modal pattern:
+wide form dialogs (`sm:max-w-2xl`), paired fields in a
+two-column grid, a divider section where a modal has a second
+block, and a light frosted overlay — one documented deviation
+from the vendored dialog primitive: the overlay is
+`bg-black/30` + `backdrop-blur-md` (`dark:bg-black/40`)
+instead of the upstream `bg-black/50` + `backdrop-blur-xs`
+(`dark:bg-black/70`), because over a dark page the upstream
+overlay reads as a solid black wall (see
+`src/components/ui/README.md`).
+
 ## Mobile-first (binding rule)
 
 Alex uses the GUI on his phone. Tables **stay tables** on
@@ -485,7 +528,11 @@ through `CardContent` and `Card` (both flex items with
 `min-width: auto`) and forced the grid item — and the page —
 wider. Fix: `min-w-0` on the vendored `Card` and `CardContent`
 (see `web/frontend/src/components/ui/README.md`); the `<pre>`
-now scrolls inside the card.
+now scrolls inside the card. The Status card itself was
+removed in 0.2.6 — its raw dump duplicated the Details card
+and the Clients page — and the Logs are now a real table (one
+row per journal line), which scrolls inside its container like
+every other table.
 
 ## API (Express backend)
 

@@ -5,6 +5,10 @@ import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { Tabs } from "../components/Tabs";
+import { DataTable, EmptyRow } from "../components/DataTable";
+import { parseLogLine } from "../lib/logparse";
+import { TableBody, TableCell, TableHeader, TableRow } from "../components/ui/table";
 import { useToast } from "../components/Toast";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
@@ -26,7 +30,6 @@ export function ServerPage() {
   const { user } = useAuth();
   const toast = useToast();
   const [show, setShow] = useState<ServerShow | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const [doctor, setDoctor] = useState<{ ok: boolean; issues: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -35,9 +38,8 @@ export function ServerPage() {
 
   const load = useCallback(async () => {
     try {
-      const [s, st, l, d] = await Promise.all([api.serverShow(), api.serverStatus(), api.serverLogs(100), api.serverDoctor()]);
+      const [s, l, d] = await Promise.all([api.serverShow(), api.serverLogs(100), api.serverDoctor()]);
       setShow(s);
-      setStatus(st.status);
       setLogs(l.lines);
       setDoctor(d);
     } catch (e) {
@@ -78,6 +80,13 @@ export function ServerPage() {
   const canRestart = can(user?.role, "server:restart");
   const canSync = can(user?.role, "server:sync");
 
+  // Tabs: Details | Logs (0.2.6). The raw `wg show` Status card
+  // is gone — it duplicated the Details card and the per-peer
+  // handshake/transfer on the Clients page. The server-show API
+  // endpoint still returns the data (the CLI uses it); only the
+  // frontend stopped rendering the card.
+  const [tab, setTab] = useState<"details" | "logs">("details");
+
   return (
     <div>
       <PageHeader
@@ -116,12 +125,21 @@ export function ServerPage() {
           <AlertDescription>{doctor.issues.join(" ") || t("doctorIssues")}</AlertDescription>
         </Alert>
       )}
-      {!show ? (
-        <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
-          <Spinner /> {tc("loading")}
-        </div>
-      ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
+      <Tabs
+        tabs={[
+          { id: "details", label: t("details") },
+          { id: "logs", label: t("logs") },
+        ]}
+        active={tab}
+        onChange={(id) => setTab(id as "details" | "logs")}
+        label={t("title")}
+      />
+      {tab === "details" &&
+        (!show ? (
+          <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
+            <Spinner /> {tc("loading")}
+          </div>
+        ) : (
           <Card>
             <CardHeader>
               <CardTitle>{t("details")}</CardTitle>
@@ -141,33 +159,53 @@ export function ServerPage() {
               </dl>
             </CardContent>
           </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle>{t("status")}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <pre className="overflow-x-auto rounded-lg bg-gray-100 p-3 text-xs leading-relaxed whitespace-pre dark:bg-gray-900">
-                {status ?? "—"}
-              </pre>
-            </CardContent>
-          </Card>
-        </div>
-      )}
-      <Card className="mt-4">
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle>{t("logs")}</CardTitle>
+        ))}
+      {tab === "logs" && (
+        <>
+          <div className="mb-4 flex justify-end">
             <Button variant="outline" size="sm" onClick={load}>
               {tc("refresh")}
             </Button>
           </div>
-        </CardHeader>
-        <CardContent>
-          <pre className="max-h-96 overflow-auto rounded-lg bg-gray-100 p-3 text-xs leading-relaxed whitespace-pre dark:bg-gray-900">
-            {logs.length ? logs.join("\n") : t("noLogs")}
-          </pre>
-        </CardContent>
-      </Card>
+          <DataTable labelledBy={t("logs")}>
+            <TableHeader>
+              <TableRow className="border-b border-gray-200 dark:border-gray-800">
+                <TableCell isHeader className="min-w-32 px-4 py-3 text-left font-medium text-gray-500">
+                  {t("logTime")}
+                </TableCell>
+                <TableCell isHeader className="min-w-40 px-4 py-3 text-left font-medium text-gray-500">
+                  {t("logSource")}
+                </TableCell>
+                <TableCell isHeader className="min-w-96 px-4 py-3 text-left font-medium text-gray-500">
+                  {t("logMessage")}
+                </TableCell>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {logs.length === 0 ? (
+                <EmptyRow colSpan={3}>{t("noLogs")}</EmptyRow>
+              ) : (
+                logs.map((line, i) => {
+                  const parsed = parseLogLine(line);
+                  return (
+                    <TableRow key={i} className="border-b border-gray-100 dark:border-gray-800">
+                      <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                        {parsed.time || "—"}
+                      </TableCell>
+                      <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                        {parsed.source || "—"}
+                      </TableCell>
+                      <TableCell className="min-w-96 px-4 py-2.5 align-top break-words text-gray-900 dark:text-white">
+                        {parsed.message}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
+            </TableBody>
+          </DataTable>
+        </>
+      )}
       <ConfirmDialog
         open={restartOpen}
         onOpenChange={setRestartOpen}

@@ -60,6 +60,15 @@ export function ConfirmDialog({
           <Button
             variant="destructive"
             disabled={!canConfirm}
+            // The disabled state is the "waiting for YES" gate,
+            // not a broken button: the vendored destructive
+            // disabled colors (dark: red-950 bg, red-400 text)
+            // read as a muddy smudge on the dark dialog, so this
+            // button overrides them with a muted but clearly red
+            // button and readable text. The gate itself is
+            // unchanged — the button stays disabled until YES is
+            // typed.
+            className="disabled:bg-red-300 disabled:text-red-900 dark:disabled:bg-red-500/60 dark:disabled:text-white/80"
             onClick={async () => {
               await onConfirm();
               setTyped("");

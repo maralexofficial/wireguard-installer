@@ -18,6 +18,11 @@
 //                  /api/settings); no restart.
 //   APP_URL        public URL the GUI is reachable at (basis for
 //                  links shown to users). Effective immediately.
+//   APP_LOGO_URL   logo image URL shown instead of the "W"
+//                  lettermark (sidebar/header logo and the login
+//                  page). Empty = no logo. Effective immediately
+//                  (the frontend re-reads it on every load);
+//                  a broken URL falls back to the lettermark.
 //   TRUST_PROXY    yes/no: trust X-Forwarded-* headers from a
 //                  reverse proxy. Needs a GUI backend restart
 //                  (Express reads it at startup). No nginx config
@@ -124,6 +129,10 @@ const EDITABLE = {
     restart: 'none',
   },
   APP_URL: {
+    validate: (v) => (validAppUrl(v) ? null : 'must be empty or a valid http(s) URL without credentials'),
+    restart: 'none',
+  },
+  APP_LOGO_URL: {
     validate: (v) => (validAppUrl(v) ? null : 'must be empty or a valid http(s) URL without credentials'),
     restart: 'none',
   },

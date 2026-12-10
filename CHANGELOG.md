@@ -4,6 +4,86 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.6] - 2026-12-10
+
+### Frontend polish — Settings tabs, Appearance, Server tabs, split login, logs as a table, TailAdmin modals
+
+Frontend-only release, no behavior changes. Built from Alex's
+feedback in the 13:00 frontend session (2026-12-10): the
+Settings page felt overloaded (every field with a hint
+paragraph, all five cards at once), the login page did not
+match the TailAdmin sign-in demo, and the export modal read as
+a black wall.
+
+- **Settings tabs:** `/settings` is split into tabs — General,
+  Network, Server, E-Mail, Appearance, Overview — one section
+  visible at a time. All fields, hints, validation, save
+  buttons, SMTP actions and the read-only overview are exactly
+  as they were; only the presentation changed. Shared `Tabs`
+  component (TailAdmin-style underline tabs, active brand-500
+  text/border, horizontally scrollable at 390px). The
+  restart-required alert and the save bar work in every tab.
+- **Appearance tab + `APP_LOGO_URL`:** new superadmin-only
+  setting (`settings:write` through the agent, like
+  `APP_TITLE`), validated like `APP_URL` (http(s) only, empty
+  = no logo), stored in `installer.conf`. The tab has the logo
+  URL field with a live preview — the image when it loads, the
+  "W" lettermark when empty or when the image fails to load.
+  The logo is used wherever the lettermark appears: the
+  sidebar/header logo and the branded panel on the login page.
+  The setting loads from the settings API; the login page uses
+  the public `GET /api/branding` endpoint (no session, no
+  secrets). No file-upload flow in this version — follow-up
+  candidates are a file upload, a favicon URL and a
+  server-side default theme.
+- **Login split layout (TailAdmin sign-in):** split screen —
+  form on the left on a plain background (no card), dark-navy
+  branded panel on the right with a grid pattern, the app logo
+  + `APP_TITLE` + a tagline. The panel is hidden below the `lg`
+  breakpoint (form only on phones). The theme toggle is on the
+  login page (same light/dark/auto logic as the header). All
+  else identical: fields, labels, validation, error handling
+  (401/429/502), forgot-password link, no-self-registration
+  note, language switcher, first-login redirect, and the
+  password-change toast still shows on `/login` (the toast
+  viewport lives at the app root). Deliberately NOT copied
+  from the demo: Google/X buttons (no OAuth), a "Sign Up" link
+  (no self-registration), a "Back to dashboard" link, and a
+  "Keep me logged in" checkbox — that would need a real longer
+  session lifetime, a security decision that has not been
+  approved, so no decorative checkbox that does nothing.
+- **Server page tabs + Status card removed:** two tabs,
+  Details | Logs; the action buttons (sync, start, stop,
+  restart) stay above the tabs. The raw `wg show` Status card
+  is gone — it duplicated the Details card and the Clients
+  page. The server-show API endpoint still returns the data
+  (the CLI `wireguard server show` uses it); only the frontend
+  stopped rendering the card.
+- **Logs as a table:** the monospace `<pre>` log block is a
+  real table now — one row per journal line, columns Zeit |
+  Quelle | Meldung. Journalctl short-format lines are parsed
+  (timestamp, host + unit as the source, rest as the message);
+  lines that do not match fall back gracefully (whole line in
+  the message column, time/source empty) — never dropped,
+  never a crash. The table stays a table on phones, inside a
+  horizontally scrollable container. Refresh button, loading
+  and empty states unchanged.
+- **Modals aligned to TailAdmin:** form modals are wider
+  (`sm:max-w-2xl`) with paired fields in a two-column grid
+  (add-user: username | role, email | password; edit-user the
+  same way; add-client: name | public key), the
+  generated-password dialog has its own divider section, and
+  the overlay is a light frosted scrim instead of a black wall
+  — the vendored dialog overlay changed from `bg-black/50` +
+  `backdrop-blur-xs` (`dark:bg-black/70`) to `bg-black/30` +
+  `backdrop-blur-md` (`dark:bg-black/40`), documented as a
+  deviation in `ui/README.md` (the demo site is newer than the
+  free repo v2.5.1). The ConfirmDialog YES gate reads as a
+  deliberate muted-red gate when disabled; the gate behavior
+  itself is unchanged. All modal behavior (validation,
+  generated-password flow, confirmations, toasts,
+  permissions) is identical.
+
 ## [0.2.5] - 2026-12-10
 
 ### Fixed — change-password 500, username change, master-user immunity

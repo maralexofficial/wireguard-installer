@@ -5,6 +5,8 @@ import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { Tabs } from "../components/Tabs";
+import { AppLogo } from "../components/AppLogo";
 import { useToast } from "../components/Toast";
 import { LanguageSwitcher } from "../components/LanguageSwitcher";
 import { Alert, AlertDescription } from "../components/ui/alert";
@@ -24,6 +26,7 @@ import { Spinner } from "../components/ui/spinner";
 const EDITABLE_KEYS = [
   "APP_TITLE",
   "APP_URL",
+  "APP_LOGO_URL",
   "TRUST_PROXY",
   "IP_FORWARDING",
   "ENDPOINT",
@@ -74,6 +77,25 @@ export function SettingsPage() {
   const [restartBusy, setRestartBusy] = useState(false);
 
   const canEdit = can(user?.role, "settings:write");
+
+  // Tabs: one settings section at a time (0.2.6). The page was
+  // five cards at once, every field with its hint paragraph, and
+  // felt overloaded. The E-Mail tab only exists for superadmins
+  // (settings:write); everyone else never sees it. The active tab
+  // is clamped to a visible one, so a hidden tab can never be
+  // selected.
+  type SettingsTab = "general" | "network" | "server" | "smtp" | "appearance" | "overview";
+  const [tab, setTab] = useState<SettingsTab>("general");
+  const ALL_TABS: { id: SettingsTab; label: string }[] = [
+    { id: "general", label: t("tabs.general") },
+    { id: "network", label: t("tabs.network") },
+    { id: "server", label: t("tabs.server") },
+    { id: "smtp", label: t("tabs.smtp") },
+    { id: "appearance", label: t("tabs.appearance") },
+    { id: "overview", label: t("tabs.overview") },
+  ];
+  const visibleTabs = ALL_TABS.filter((entry) => entry.id !== "smtp" || canEdit);
+  const activeTab = visibleTabs.some((entry) => entry.id === tab) ? tab : "general";
 
   const load = useCallback(async () => {
     try {
@@ -342,7 +364,8 @@ export function SettingsPage() {
             </Alert>
           )}
 
-          <div className="grid gap-4 lg:grid-cols-2">
+          <Tabs tabs={visibleTabs} active={activeTab} onChange={(id) => setTab(id as SettingsTab)} label={t("title")} />
+          {activeTab === "general" && (
             <Card>
               <CardHeader>
                 <CardTitle>{t("generalTitle")}</CardTitle>
@@ -360,7 +383,8 @@ export function SettingsPage() {
                 </Field>
               </CardContent>
             </Card>
-
+          )}
+          {activeTab === "network" && (
             <Card>
               <CardHeader>
                 <CardTitle>{t("networkTitle")}</CardTitle>
@@ -372,7 +396,8 @@ export function SettingsPage() {
                 {yesNoField("IP_FORWARDING", t("ipForwarding"), t("ipForwardingHint"))}
               </CardContent>
             </Card>
-
+          )}
+          {activeTab === "server" && (
             <Card>
               <CardHeader>
                 <CardTitle>{t("serverTitle")}</CardTitle>
@@ -385,11 +410,11 @@ export function SettingsPage() {
                 {yesNoField("TRUST_PROXY", t("trustProxy"), t("trustProxyHint"))}
               </CardContent>
             </Card>
-
-            {canEdit && (
-              <Card>
-                <CardHeader>
-                  <CardTitle>{t("smtp.title")}</CardTitle>
+          )}
+          {activeTab === "smtp" && canEdit && (
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("smtp.title")}</CardTitle>
                 </CardHeader>
                 <CardContent className="flex flex-col gap-4">
                   <p className="text-sm text-gray-500 dark:text-gray-400">{t("smtp.description")}</p>
@@ -437,7 +462,25 @@ export function SettingsPage() {
                 </CardContent>
               </Card>
             )}
-
+          {activeTab === "appearance" && (
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("appearance.title")}</CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                <p className="text-sm text-gray-500 dark:text-gray-400">{t("appearance.description")}</p>
+                {textField("APP_LOGO_URL", t("appearance.logoUrl"), t("appearance.logoUrlHint"), "url")}
+                <Field>
+                  <FieldLabel>{t("appearance.preview")}</FieldLabel>
+                  <div className="mt-2 flex items-center gap-3">
+                    <AppLogo logoUrl={form.APP_LOGO_URL ?? ""} size="lg" alt={form.APP_TITLE || tc("appName")} />
+                    <p className="text-xs text-gray-500 dark:text-gray-400">{t("appearance.previewHint")}</p>
+                  </div>
+                </Field>
+              </CardContent>
+            </Card>
+          )}
+          {activeTab === "overview" && (
             <Card>
               <CardHeader>
                 <CardTitle>{t("configTitle")}</CardTitle>
@@ -466,7 +509,7 @@ export function SettingsPage() {
                 <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{t("readOnlyNote")}</p>
               </CardContent>
             </Card>
-          </div>
+          )}
 
           {canEdit && (
             <div className="flex flex-wrap gap-2">

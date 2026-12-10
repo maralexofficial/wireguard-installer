@@ -200,7 +200,7 @@ export function ClientsPage() {
       )}
 
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t("add.title")}</DialogTitle>
             <DialogDescription>{t("add.description")}</DialogDescription>
@@ -210,21 +210,23 @@ export function ClientsPage() {
               <AlertDescription>{addError}</AlertDescription>
             </Alert>
           )}
-          <Field>
-            <FieldLabel htmlFor="add-name">{t("add.name")}</FieldLabel>
-            <Input id="add-name" value={addName} onChange={(e) => setAddName(e.target.value)} autoComplete="off" />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="add-key">{t("add.publicKey")}</FieldLabel>
-            <Input
-              id="add-key"
-              value={addKey}
-              onChange={(e) => setAddKey(e.target.value)}
-              autoComplete="off"
-              placeholder={t("add.publicKeyPlaceholder")}
-              className="break-all"
-            />
-          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="add-name">{t("add.name")}</FieldLabel>
+              <Input id="add-name" value={addName} onChange={(e) => setAddName(e.target.value)} autoComplete="off" />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="add-key">{t("add.publicKey")}</FieldLabel>
+              <Input
+                id="add-key"
+                value={addKey}
+                onChange={(e) => setAddKey(e.target.value)}
+                autoComplete="off"
+                placeholder={t("add.publicKeyPlaceholder")}
+                className="break-all"
+              />
+            </Field>
+          </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAddOpen(false)}>
               {tc("cancel")}

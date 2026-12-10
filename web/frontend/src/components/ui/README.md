@@ -66,3 +66,11 @@ them.
   Status/Logs) pushed the whole page wider than a phone viewport
   (measured 517px at 390px viewport). The `<pre>` itself scrolls
   internally; the card must not grow with it.
+- `dialog.tsx` — the overlay is lighter with a stronger blur
+  (`bg-black/30` + `backdrop-blur-md`, `dark:bg-black/40`)
+  than upstream (`bg-black/50` + `backdrop-blur-xs`,
+  `dark:bg-black/70`): over a dark page the upstream scrim read
+  as a solid black wall and the page behind the modal almost
+  disappeared (seen live on the export modal, 0.2.6). The demo
+  site shows the page clearly behind frosted glass; this matches
+  the demo, not the free repo's `main` v2.5.1.

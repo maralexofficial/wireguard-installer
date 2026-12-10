@@ -27,6 +27,7 @@ it is derived automatically.
 | `GUI_PORT` | `51823` | Port the Express backend listens on. |
 | `APP_TITLE` | `WireGuard Installer` | Display name shown in the GUI header and browser title. Editable in the GUI (Settings → General), takes effect immediately. |
 | `APP_URL` | _(empty)_ | Public URL the GUI is reachable at, e.g. `https://wg.example.com`. Basis for links shown to users. Editable in the GUI, takes effect immediately. Empty means "no public URL". |
+| `APP_LOGO_URL` | _(empty)_ | URL of a logo image (http(s)), shown in the sidebar header and on the login page. Empty = no logo (the "W" lettermark is shown); the image also falls back to the lettermark when it fails to load. Editable in the GUI (Settings → Appearance), takes effect immediately. |
 | `TRUST_PROXY` | `no` | `yes` trusts `X-Forwarded-*` headers from a reverse proxy (nginx/Traefik) so the GUI sees the real client IP. Editable in the GUI; needs a GUI backend restart. No nginx configuration is generated — that stays the admin's job; see [docs/REVERSE-PROXY.md](docs/REVERSE-PROXY.md) for a complete example. |
 | `SMTP_HOST` | _(empty)_ | SMTP server for password-reset e-mails, e.g. `smtp.example.com`. Empty = SMTP not configured (forgot-password falls back to the CLI token). Editable in the GUI (Settings → SMTP). |
 | `SMTP_PORT` | `587` | SMTP port (1–65535). Editable in the GUI. |
