@@ -2,7 +2,7 @@ import { Navigate, Route, Routes, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 import { AuthProvider, isFirstLoginPending, useAuth } from "./lib/auth";
 import { can } from "./lib/permissions";
-import { ToastProvider } from "./components/Toast";
+import { ToastProvider, ToastViewport } from "./components/Toast";
 import { Layout } from "./components/Layout";
 import { LoginPage } from "./pages/Login";
 import { ChangePasswordPage } from "./pages/ChangePassword";
@@ -142,6 +142,15 @@ export function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </AuthProvider>
+      {/* The toast viewport lives here, at the app root — not in
+          Layout — so toasts are visible on EVERY page, including
+          /login and /forgot-password, which sit outside Layout.
+          Layout must not render a second viewport. That is how
+          the "password changed, please log in again" toast
+          survives the redirect to /login after a password change.
+          Login success deliberately gets no toast: landing on the
+          dashboard is the confirmation. */}
+      <ToastViewport />
     </ToastProvider>
   );
 }

@@ -414,6 +414,26 @@ fi
 # wireguard-gui user; a plain cp -r / npm ci under umask 077
 # leaves files unreadable — live finding 2026-12-09).
 chmod -R a+rX "$LIB_DIR/web"
+# Session revocations: the backend must be able to WRITE
+# <base>/express-session-revocations.json on every logout,
+# password change and password reset — but BASE is 710 (group
+# traverse-only), so the file must already exist owned by the
+# backend user. Installs predating 0.2.5 never created it, and
+# every password change / logout answered 500 AFTER the change
+# already succeeded (live on node1, 0.2.4, 2026-12-10). Create
+# it here when missing (content is the empty revocation list)
+# and fix owner/mode when present. Mirrors
+# _web_ensure_revocations_file in lib/web.sh (install / GUI-on
+# path); kept inline because update.sh is standalone.
+_rev_file="$BASE/express-session-revocations.json"
+if [[ ! -f "$_rev_file" ]]; then
+    printf '%s\n' '{"tokens":{},"users":{}}' > "$_rev_file" 2>/dev/null || true
+fi
+if getent passwd "${WG_WEB_USER:-wireguard-gui}" >/dev/null 2>&1; then
+    chown "${WG_WEB_USER:-wireguard-gui}:${WG_WEB_USER:-wireguard-gui}" "$_rev_file" 2>/dev/null || true
+fi
+chmod 600 "$_rev_file" 2>/dev/null || true
+unset _rev_file
 # Re-apply the executable bits on the installed entry points (a
 # snapshot push writes every file as 0644).
 chmod 755 "$WG_BIN" "$LIB_DIR/update.sh"

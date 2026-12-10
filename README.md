@@ -138,7 +138,12 @@ Security, in short (full reference: [docs/AGENT.md](docs/AGENT.md)):
   never comes back. The credentials are also printed once in
   the agent/GUI log at the first GUI start ("Initial superadmin
   login: superadmin / superadmin — change on first login"), and
-  never again. Every other user needs a real, valid, unique e-mail
+  never again. The initial superadmin is also the **master user**:
+  exactly one superadmin exists (marked by the `is_master` flag,
+  not by id or username — see [docs/SECURITY.md](docs/SECURITY.md)),
+  and the master cannot be deleted, cannot have his role changed,
+  and cannot be edited by other admins; no second superadmin can
+  be created. Every other user needs a real, valid, unique e-mail
   (`wireguard user create` and `/users` both require one).
 
 ## Installation

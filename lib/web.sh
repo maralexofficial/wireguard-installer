@@ -40,6 +40,32 @@ _web_has_systemctl() {
         && { [[ -d /run/systemd/system ]] || [[ "${WG_AGENT_FORCE_SYSTEMCTL:-0}" == "1" ]]; }
 }
 
+# _web_ensure_revocations_file: the GUI backend (wireguard-gui)
+# must WRITE <base>/express-session-revocations.json on every
+# logout, password change and password reset (see
+# web/server/lib/revocations.js) — but BASE is 710 (group
+# traverse-only, no write), so the backend can never CREATE the
+# file itself. Without it, saveRevocations throws EACCES AFTER
+# the agent already changed the password, and Express answers
+# 500 — live on node1 2026-12-10 (0.2.4): the password change
+# succeeded in users.db, the GUI showed "Request failed (500)."
+# (nginx replaces the JSON body with the static 500.html page),
+# and the old session stayed valid. So the file is pre-created
+# HERE (root, at install / GUI-on / update time), owned by the
+# backend user, mode 600; an existing file keeps its content and
+# only gets its owner/mode fixed. Best effort, never fatal: a
+# missing backend user (tests) just skips the chown.
+_web_ensure_revocations_file() {
+    local file="$BASE/express-session-revocations.json"
+    if [[ ! -f "$file" ]]; then
+        printf '%s\n' '{"tokens":{},"users":{}}' > "$file" 2>/dev/null || return 0
+    fi
+    if getent passwd "$WEB_USER" >/dev/null 2>&1; then
+        chown "$WEB_USER:$WEB_USER" "$file" 2>/dev/null || true
+    fi
+    chmod 600 "$file" 2>/dev/null || true
+}
+
 # _web_grant_secret_access: the backend user must read installer.conf
 # (loadConfig at startup), the agent token and the identity secret.
 # Group wireguard-gui + 640 keeps them unreadable for everyone else.
@@ -81,6 +107,10 @@ _web_grant_secret_access() {
         chgrp "$WEB_USER" "$BASE/express-session-secret" 2>/dev/null || true
         chmod 640 "$BASE/express-session-secret" 2>/dev/null || true
     fi
+    # Session revocations: the backend must be able to WRITE this
+    # file (see _web_ensure_revocations_file) — BASE 710 alone
+    # would leave every password change and logout at 500.
+    _web_ensure_revocations_file
 }
 
 # _web_backend_npm_ci <dir>: backend `npm ci` in a directory,

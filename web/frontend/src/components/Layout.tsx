@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { api } from "../lib/api";
-import { ToastViewport } from "./Toast";
+import { useToast } from "./Toast";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { ScrollToTop } from "./ScrollToTop";
 import { UserAvatar } from "./UserAvatar";
@@ -124,6 +124,8 @@ function useTheme() {
 // page; the choice persists in localStorage (see lib/i18n.ts).
 export function Layout() {
   const { t } = useTranslation("common");
+  const { t: tAuth } = useTranslation("auth");
+  const toast = useToast();
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -151,6 +153,9 @@ export function Layout() {
 
   async function handleLogout() {
     await logout();
+    // The toast survives the redirect: the viewport lives at the
+    // app root in App.tsx, so it shows on /login too.
+    toast.success(tAuth("logout.success"));
     navigate("/login");
   }
 
@@ -275,7 +280,9 @@ export function Layout() {
           <Outlet />
         </main>
       </div>
-      <ToastViewport />
+      {/* No ToastViewport here: it lives once at the app root in
+          App.tsx, so toasts also show on /login (see the
+          password-change redirect). */}
     </div>
   );
 }

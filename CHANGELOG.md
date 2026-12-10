@@ -4,6 +4,77 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5] - 2026-12-10
+
+### Fixed — change-password 500, username change, master-user immunity
+
+- **Change-password 500 (live on node1, 0.2.4):** `POST
+  /api/auth/change-password` answered 500 with a non-JSON body
+  ("Request failed (500).") while login and every other page
+  worked. Root cause, reproduced locally against a live-layout
+  fixture: the password change itself SUCCEEDS in the agent —
+  then Express revokes the sessions (`revokeSessionToken` +
+  `revokeUserSessions` → `saveRevocations` writes
+  `<base>/express-session-revocations.json`) and the write fails
+  with EACCES, because BASE is mode 710 (group traverse-only)
+  and the installer never created the file — so the backend
+  could never create it. Logout failed the same way. The fix:
+  the installer / GUI-on / update pre-create the file owned by
+  the backend user, mode 600 (`_web_ensure_revocations_file`
+  in `lib/web.sh`, mirrored in `update.sh` so the 0.2.5 update
+  repairs existing installs). The 0.2.5 update also repairs
+  node1, where the password from the failed attempt is already
+  active (the change happened before the 500). Unhandled
+  Express errors are now logged to stderr (journal) instead of
+  failing silently, so a future 500 leaves a trace.
+- **Username change:** there was no way to change a username
+  at all — the Account page showed it read-only and no route
+  existed. Added end to end: agent `PATCH
+  /api/v1/account/username` (`profile:update`, own account
+  only), `users.renameUser` with the same validation rules
+  `createUser` uses plus a uniqueness check, Express `PATCH
+  /api/account/username` (re-issues the session cookie with
+  the new name, like the e-mail change), and an editable
+  username field on `/account`. Other sessions of the renamed
+  user fail closed on their next agent call (identity tokens
+  are bound to the username) and have to log in again.
+- **Master user ("quasi masteruser", Alex 2026-12-10):** there
+  is exactly ONE superadmin — the initial superadmin, marked
+  by a new `is_master` column on `users` (NOT by id: the id is
+  1, AUTOINCREMENT, never 0 — and NOT by username, which is
+  renamable). The master cannot be deleted by anyone
+  (including another superadmin and himself), his role cannot
+  be changed, no second superadmin can be created (neither by
+  `createUser` nor by role change), and other admins cannot
+  edit his profile — the master himself can still change his
+  own password, username and e-mail. The rules are DATA rules
+  in `agent/lib/users.js`, so the CLI enforces them exactly
+  like the agent API. Existing databases are migrated by
+  `ensureUsersDb` (new `migrateUsersSchema`: `ALTER TABLE ADD
+  COLUMN` when missing, then the oldest superadmin becomes
+  the master). The `/users` page shows a Master badge and
+  disables edit/delete for the master row.
+- **CI (0.2.4 run: 779 passed, 1 failed):** the one failure
+  was `test_agent_resolves_real_wg` — the test restricts PATH
+  and then calls bare `node`, which does not exist in
+  `/usr/bin:/bin` on the GitHub runner (node lives in the
+  hosted tool cache). All restricted-PATH `node` calls now
+  resolve node to an absolute path first (the resolveWg test,
+  the shadowed-path agent start, and the unprivileged backend
+  start). Also removed the stale `$ROOT/scripts` references
+  in `tests/run.sh` (the directory was deleted in 0.2.2).
+- **Password-change toast on the login page (Alex 2026-12-10):**
+  after a password change the user must log in again, and the
+  GUI now actually tells them why: the "Password changed.
+  Please log in again." toast is visible on the login page
+  after the redirect. It fired all along, but `<ToastViewport
+  />` only existed inside `Layout` — and `/login` sits outside
+  it — so the toast was invisible. The viewport now lives
+  exactly once at the app root in `App.tsx`, so toasts show on
+  every page. Logout toasts "Logged out." the same way; login
+  success deliberately gets no toast (landing on the dashboard
+  is the confirmation).
+
 ## [0.2.4] - 2026-12-10
 
 ### Fixed — language switcher shows names, avatar comes from Gravatar

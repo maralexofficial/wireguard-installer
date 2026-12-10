@@ -77,6 +77,10 @@ function authRouter(config, agentToken, sessionSecret) {
       return res.json({ password_changed: true });
     } catch (e) {
       if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
+      // A non-agent error here (e.g. the revocations file not
+      // being writable) must leave a trace in the journal —
+      // otherwise the GUI shows a bare 500 and nobody knows why.
+      process.stderr.write(`web error: POST /api/auth/change-password: ${e && e.message ? e.message : 'unknown'}\n`);
       return res.status(500).json({ error: 'internal', message: 'Internal error.' });
     }
   });

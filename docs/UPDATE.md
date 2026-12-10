@@ -58,7 +58,11 @@ overridden with `WG_UPDATE_REF` (or `--ref`, see below).
    agent trees are set to deterministic modes afterwards
    (`chmod -R a+rX`: dirs 755, files 644) because the backend
    runs as the unprivileged `wireguard-gui` user and must read
-   its own code and `agent/lib/*`.
+   its own code and `agent/lib/*`. The session-revocations file
+   `<base>/express-session-revocations.json` is created when
+   missing (owned by the backend user, mode 600) — without it,
+   password change and logout answer 500 on a 710 BASE (live
+   0.2.4 bug, fixed by the 0.2.5 update itself).
 6. **Services restart only when they run.** `wireguard-agent` and
    `wireguard-gui` restart ONLY if they are enabled/running (GUI
    on). With the GUI off they stay stopped/disabled.

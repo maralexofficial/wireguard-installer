@@ -260,7 +260,14 @@ export function UsersPage() {
               {users && users.length === 0 && <EmptyRow colSpan={7}>{t("noUsers")}</EmptyRow>}
               {users?.map((u) => (
                 <TableRow key={u.username} className="border-b border-gray-100 last:border-0 dark:border-gray-800">
-                  <TableCell className="min-w-28 px-4 py-3 font-medium whitespace-nowrap">{u.username}</TableCell>
+                  <TableCell className="min-w-28 px-4 py-3 font-medium whitespace-nowrap">
+                    {u.username}
+                    {u.is_master ? (
+                      <Badge variant="light" color="info" className="ml-2">
+                        {t("master")}
+                      </Badge>
+                    ) : null}
+                  </TableCell>
                   <TableCell className="min-w-24 px-4 py-3 whitespace-nowrap">{u.role}</TableCell>
                   <TableCell className="min-w-40 px-4 py-3 whitespace-nowrap">{u.email}</TableCell>
                   <TableCell className="min-w-32 px-4 py-3 whitespace-nowrap">
@@ -283,7 +290,8 @@ export function UsersPage() {
                       <Button
                         variant="outline"
                         size="xs"
-                        disabled={u.username === user?.username}
+                        disabled={u.username === user?.username || u.is_master}
+                        title={u.is_master ? t("masterLocked") : undefined}
                         onClick={() => {
                           setEditUser(u);
                           setEditRole(u.role);
@@ -299,7 +307,8 @@ export function UsersPage() {
                       <Button
                         variant="destructive"
                         size="xs"
-                        disabled={u.username === user?.username}
+                        disabled={u.username === user?.username || u.is_master}
+                        title={u.is_master ? t("masterLocked") : undefined}
                         onClick={() => setDeleteName(u.username)}
                       >
                         {t("delete")}

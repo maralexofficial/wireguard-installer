@@ -47,6 +47,7 @@ export interface GuiUser {
   last_login_at: string | null;
   email: string;
   display_name: string | null;
+  is_master?: boolean;
 }
 
 export interface Account {
@@ -56,6 +57,7 @@ export interface Account {
   email: string;
   display_name: string | null;
   must_change_password: boolean;
+  is_master?: boolean;
   created_at: string;
   last_login_at: string | null;
 }
@@ -175,6 +177,14 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ email }),
     }),
+  // Rename your own account (0.2.5). The backend re-issues the
+  // session cookie with the new name; the caller should reload
+  // the account afterwards like the other profile saves do.
+  updateUsername: (username: string) =>
+    request<{ username: string; email: string; display_name: string | null }>("/api/account/username", {
+      method: "PATCH",
+      body: JSON.stringify({ username }),
+    }),
 
   dashboard: () => request<DashboardSummary>("/api/server/dashboard"),
 
@@ -260,6 +270,15 @@ export const api = {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export function isValidEmail(email: string): boolean {
   return typeof email === "string" && email.length <= 254 && EMAIL_RE.test(email);
+}
+
+// isValidUsername: the same rule the backend enforces for user
+// creation and renames (agent/lib/users.js, web/server/lib/
+// validate.js) — letters, digits, hyphen, underscore, 1-32
+// chars. Client-side validation only; the server checks again.
+const USERNAME_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+export function isValidUsername(username: string): boolean {
+  return typeof username === "string" && USERNAME_RE.test(username);
 }
 
 // formatBytes: human-readable transfer sizes for the client list.

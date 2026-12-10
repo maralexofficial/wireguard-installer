@@ -99,7 +99,7 @@ test_syntax() {
             fail "bash -n: $f"
             rc=1
         fi
-    done < <(find "$ROOT/bin" "$ROOT/lib" "$ROOT/scripts" "$ROOT/tests" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" -type f -name '*.sh' -print0; find "$ROOT/bin" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/tests/run.sh" -type f -print0)
+    done < <(find "$ROOT/bin" "$ROOT/lib" "$ROOT/tests" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" -type f -name '*.sh' -print0; find "$ROOT/bin" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/tests/run.sh" -type f -print0)
     # Also check the extensionless entry points explicitly.
     for f in "$ROOT/bin/wireguard" "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh"; do
         bash -n "$f" || { fail "bash -n: $f"; rc=1; }
@@ -258,7 +258,7 @@ test_installer_nonroot_skip() {
     chmod 777 "$tmp"
     mkdir -p "$copy"
     cp -a "$ROOT/install.sh" "$ROOT/update.sh" "$ROOT/uninstall.sh" "$ROOT/bin" "$ROOT/lib" \
-        "$ROOT/scripts" "$ROOT/tests" "$ROOT/agent" "$ROOT/web" \
+        "$ROOT/tests" "$ROOT/agent" "$ROOT/web" \
         "$ROOT/VERSION" "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$copy/"
     chmod -R a+rX "$copy"
     # Mock state for the non-root user: the mock defaults to
@@ -637,9 +637,15 @@ GRANT_EOF
     # wireguard-gui. It may read only via the world-readable
     # trees and the group grants above.
     gui_pid=""
+    # Absolute node path: the restricted PATH below has no node
+    # dir on the GitHub runner (same trap as
+    # test_agent_resolves_real_wg — node lives in the hosted
+    # tool cache there, not in /usr/bin:/bin).
+    local node_bin
+    node_bin="$(command -v node)"
     setpriv --reuid=1000 --regid=65534 --clear-groups env \
         PATH="/usr/bin:/bin" WG_BASE="$base" \
-        node "$prefix2/web/server/server.js" >>"$tmp/gui2.log" 2>&1 &
+        "$node_bin" "$prefix2/web/server/server.js" >>"$tmp/gui2.log" 2>&1 &
     gui_pid=$!
     out=""
     local _
@@ -1347,7 +1353,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.4" "cli: version is 0.2.4"
+    assert_contains "$out" "wireguard-installer 0.2.5" "cli: version is 0.2.5"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -1704,7 +1710,7 @@ test_agent_resolves_real_wg() {
         printf '[SKIP] agent real-wg test needs node\n'
         return 0
     fi
-    local tmp cli_dir fake_dir resolved
+    local tmp cli_dir fake_dir resolved node_bin
     tmp="$(mktemp -d)"
     cli_dir="$tmp/cli"; fake_dir="$tmp/realbin"
     mkdir -p "$cli_dir" "$fake_dir"
@@ -1714,7 +1720,12 @@ test_agent_resolves_real_wg() {
 exit 0
 FAKE_EOF
     chmod 755 "$cli_dir/wg" "$fake_dir/wg"
-    resolved="$(cd "$ROOT" && PATH="$cli_dir:$fake_dir:/usr/bin:/bin" node -e "process.stdout.write(require('$ROOT/agent/lib/exec.js').resolveWg())")"
+    # Resolve node to an ABSOLUTE path BEFORE restricting PATH: on
+    # the GitHub runner node lives in the hosted tool cache, not in
+    # /usr/bin:/bin — a bare `node` vanishes inside the restricted
+    # PATH (live CI failure, 0.2.4: 779 passed, 1 failed).
+    node_bin="$(command -v node)"
+    resolved="$(cd "$ROOT" && PATH="$cli_dir:$fake_dir:/usr/bin:/bin" "$node_bin" -e "process.stdout.write(require('$ROOT/agent/lib/exec.js').resolveWg())")"
     assert_contains "$resolved" "$fake_dir/wg" "agent: resolveWg skips CLI copies and returns the real wg binary"
     rm -rf "$tmp"
 }
@@ -1767,7 +1778,13 @@ FAKE_EOF
         body="$(printf '%s' "$1" | tail -n +2)"
     }
     start_agent() {
-        PATH="$cli_dir:$fake_dir:/usr/local/bin:/usr/bin:/bin" WG_AGENT_CLI="$cli_dir/wireguard" WG_LIB_DIR="$ROOT/lib" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        # Absolute node path: the restricted PATH below has no node
+        # dir on the GitHub runner (same trap as
+        # test_agent_resolves_real_wg — node lives in the hosted
+        # tool cache there, not in /usr/bin:/bin).
+        local node_bin
+        node_bin="$(command -v node)"
+        PATH="$cli_dir:$fake_dir:/usr/local/bin:/usr/bin:/bin" WG_AGENT_CLI="$cli_dir/wireguard" WG_LIB_DIR="$ROOT/lib" "$node_bin" "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
         agent_pid=$!
         local _
         for _ in $(seq 1 50); do
@@ -2493,6 +2510,33 @@ test_gravatar() {
     assert_not_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" "const initials =" "layout: no separate initials avatar left in the header"
 }
 
+# test_toast_viewport_root: toasts must be visible on EVERY page,
+# including /login and /forgot-password, which sit outside Layout.
+# The viewport therefore lives exactly once at the app root in
+# App.tsx — Layout must not render a second one. That is how the
+# "password changed, please log in again" toast survives the
+# redirect to /login after a password change (the toast fired
+# all along, but the viewport only existed inside Layout, so the
+# login page never showed it). Login success deliberately gets
+# no toast (landing on the dashboard is the confirmation).
+# Logout toasts instead, so the user knows why they are on the
+# login page.
+test_toast_viewport_root() {
+    local app="$ROOT/web/frontend/src/App.tsx"
+    local layout="$ROOT/web/frontend/src/components/Layout.tsx"
+    local change="$ROOT/web/frontend/src/pages/ChangePassword.tsx"
+    local login="$ROOT/web/frontend/src/pages/Login.tsx"
+    if [[ "$(grep -c '<ToastViewport />' "$app")" == "1" ]]; then pass "toast: App.tsx renders the viewport exactly once"; else fail "toast: App.tsx renders the viewport exactly once"; fi
+    assert_not_contains "$(cat "$layout")" "<ToastViewport />" "toast: Layout renders no second viewport"
+    assert_contains "$(cat "$app")" '<Route path="/login" element={<LoginPage />} />' "toast: /login route is outside Layout"
+    local toast_line nav_line
+    toast_line="$(grep -n 'toast.success(t("changePassword.success"))' "$change" | head -n 1 | cut -d: -f1)"
+    nav_line="$(grep -n 'navigate("/login", { replace: true })' "$change" | head -n 1 | cut -d: -f1)"
+    if [[ -n "$toast_line" && -n "$nav_line" && "$toast_line" -lt "$nav_line" ]]; then pass "toast: password change toasts before redirecting to /login"; else fail "toast: password change toasts before redirecting to /login"; fi
+    assert_contains "$(cat "$layout")" 'toast.success(tAuth("logout.success"))' "toast: logout toasts on the login page"
+    assert_not_contains "$(cat "$login")" "toast.success" "toast: login success gets no toast"
+}
+
 # test_cli_user_set_role: `wireguard user set-role` (CLI fallback for the
 # GUI role editor), `wireguard user set-email`, `wireguard user create-role` and
 # the last-superadmin guard on the CLI path.
@@ -2511,8 +2555,8 @@ test_cli_user_set_role() {
     assert_contains "$out" "LAST LOGIN" "cli: user list shows the last-login column"
     assert_contains "$out" "alice" "cli: user list contains alice"
     out="$(wg_cli user set-role superadmin --role manager 2>&1)"; local rc=$?
-    assert_contains "$out" "Cannot demote the last superadmin" "cli: cannot demote the last superadmin"
-    [[ "$rc" != "0" ]] && pass "cli: demoting the last superadmin exits non-zero" || fail "cli: demoting the last superadmin exits non-zero"
+    assert_contains "$out" "The master user role cannot be changed" "cli: cannot change the master user role"
+    [[ "$rc" != "0" ]] && pass "cli: changing the master user role exits non-zero" || fail "cli: changing the master user role exits non-zero"
     out="$(wg_cli user set-role ghost --role manager 2>&1)"
     assert_contains "$out" "User not found" "cli: set-role for unknown user rejected"
     out="$(wg_cli user set-role alice --role admin 2>&1)"
@@ -2540,6 +2584,165 @@ test_cli_user_set_role() {
     assert_contains "$out" "User created: bob" "cli: user create with a custom role"
     out="$(wg_cli user create carol --role admin --password 'CarolPass123' --email 'carol@example.com' 2>&1)"
     assert_contains "$out" "Unknown role" "cli: user create with retired role admin rejected"
+    teardown_env
+}
+
+# test_master_user_immunity: the master user (0.2.5, Alex
+# 2026-12-10). The initial superadmin is the ONE superadmin,
+# identified by the is_master flag — not by id (1, AUTOINCREMENT,
+# never 0) and not by username (renamable). Rules, enforced as
+# DATA rules in agent/lib/users.js so the CLI enforces them
+# exactly like the agent API: the master cannot be deleted by
+# anyone, his role cannot be changed, no second superadmin can
+# be created (create or role change), and other admins cannot
+# edit his profile — while the master himself can still change
+# his own password, username and e-mail.
+test_master_user_immunity() {
+    if ! command -v node >/dev/null 2>&1; then fail "master: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "master: sqlite3 is not installed"; return 0; fi
+    setup_env
+    printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
+    local port=51899
+    local token out status body
+    local super_id mgr_id usr_id super_idt mgr_idt usr_idt
+    local agent_pid=""
+
+    api() { node "$ROOT/tests/agent_http.js" "$port" "$1" "$2" "${3:-}" "${4:-}" "${5:-}"; }
+    sign() { node "$ROOT/tests/agent_identity.js" "$BASE/agent-identity-secret" "$1" "$2" "$3" "${4:-}"; }
+    split() {
+        status="$(printf '%s' "$1" | head -n 1)"
+        body="$(printf '%s' "$1" | tail -n +2)"
+    }
+    start_agent() {
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        agent_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/agent_http.js" "$port" GET /health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    stop_agent() {
+        if [[ -n "${agent_pid:-}" ]]; then
+            kill "$agent_pid" 2>/dev/null || true
+            wait "$agent_pid" 2>/dev/null || true
+            agent_pid=""
+        fi
+    }
+
+    token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
+    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    wg_cli user create mgr --role manager --password 'MgrPass123' --email 'mgr@example.com' >/dev/null 2>&1
+    wg_cli user create usr --role user --password 'UsrPass123' --email 'usr@example.com' >/dev/null 2>&1
+    super_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='superadmin';")"
+    mgr_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='mgr';")"
+    usr_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='usr';")"
+    super_idt="$(sign "$super_id" superadmin superadmin)"
+    mgr_idt="$(sign "$mgr_id" mgr manager)"
+    usr_idt="$(sign "$usr_id" usr user)"
+    if ! start_agent; then fail "master: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
+
+    # The master flag: is_master=1 on the initial superadmin, id 1.
+    assert_exit "$(sqlite3 "$BASE/users.db" "SELECT is_master FROM users WHERE username='superadmin';")" 1 "master: initial superadmin is the master"
+    assert_exit "$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='superadmin';")" 1 "master: superadmin id is 1, not 0"
+    # No second superadmin — not via create (API + CLI), not via
+    # role change (API + CLI).
+    out="$(api POST /api/v1/users "$token" "$mgr_idt" '{"username":"second","role":"superadmin","password":"SecondPass1","email":"second@example.com"}')"; split "$out"
+    assert_exit "$status" 400 "master: second superadmin refused via API (400)"
+    assert_contains "$body" "only one superadmin" "master: second superadmin error names the rule"
+    out="$(api PATCH /api/v1/users/usr "$token" "$mgr_idt" '{"role":"superadmin"}')"; split "$out"
+    assert_exit "$status" 400 "master: promote to superadmin refused via API (400)"
+    assert_contains "$body" "only one superadmin" "master: promote error names the rule"
+    out="$(wg_cli user create second --role superadmin --password 'SecondPass123' --email 'second@example.com' 2>&1)"; local rc=$?
+    assert_contains "$out" "only one superadmin" "master: second superadmin refused via CLI"
+    [[ "$rc" != "0" ]] && pass "master: second superadmin via CLI exits non-zero" || fail "master: second superadmin via CLI exits non-zero"
+    out="$(wg_cli user set-role usr --role superadmin 2>&1)"
+    assert_contains "$out" "only one superadmin" "master: promote to superadmin refused via CLI"
+    # The master role cannot be changed — API (by a manager) or CLI.
+    out="$(api PATCH /api/v1/users/superadmin "$token" "$mgr_idt" '{"role":"manager"}')"; split "$out"
+    assert_exit "$status" 400 "master: role change refused via API (400)"
+    assert_contains "$body" "master user role cannot be changed" "master: role change error names the rule"
+    out="$(wg_cli user set-role superadmin --role manager 2>&1)"
+    assert_contains "$out" "master user role cannot be changed" "master: role change refused via CLI"
+    # The master cannot be deleted — API (by a manager) or CLI.
+    out="$(api DELETE /api/v1/users/superadmin "$token" "$mgr_idt")"; split "$out"
+    assert_exit "$status" 400 "master: delete refused via API (400)"
+    assert_contains "$body" "master user cannot be deleted" "master: delete error names the rule"
+    out="$(wg_cli user delete superadmin 2>&1)"
+    assert_contains "$out" "master user cannot be deleted" "master: delete refused via CLI"
+    # Other admins cannot edit the master profile — but the
+    # master himself can.
+    out="$(api PATCH /api/v1/users/superadmin "$token" "$mgr_idt" '{"email":"hacked@example.com"}')"; split "$out"
+    assert_exit "$status" 400 "master: profile edit by another admin refused (400)"
+    assert_contains "$body" "master user can only be changed by the master user" "master: profile edit error names the rule"
+    out="$(api PATCH /api/v1/account/email "$token" "$super_idt" '{"email":"master@example.com"}')"; split "$out"
+    assert_exit "$status" 200 "master: own e-mail change works (200)"
+    # Rename the master himself: the flag follows the ROW, not
+    # the name — and the old name stops working. The first-login
+    # gate allows only the password + e-mail change while
+    # must_change_password=1, so the password goes first.
+    out="$(api POST /api/v1/auth/change-password "$token" "$super_idt" '{"current_password":"superadmin","new_password":"MasterPass123"}')"; split "$out"
+    assert_exit "$status" 200 "master: first-login password change works (200)"
+    # A password change revokes identity tokens issued before it
+    # (router.js: identity_revoked) — re-sign, the way Express
+    # signs a fresh token for every agent call.
+    super_idt="$(sign "$super_id" superadmin superadmin)"
+    out="$(api PATCH /api/v1/account/username "$token" "$super_idt" '{"username":"master"}')"; split "$out"
+    assert_exit "$status" 200 "master: own rename works (200)"
+    assert_contains "$body" '"username":"master"' "master: rename returns the new name"
+    assert_exit "$(sqlite3 "$BASE/users.db" "SELECT is_master FROM users WHERE username='master';")" 1 "master: flag follows the renamed row"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"superadmin","password":"superadmin"}')"; split "$out"
+    assert_exit "$status" 401 "master: old username no longer logs in (401)"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"master","password":"MasterPass123"}')"; split "$out"
+    assert_exit "$status" 200 "master: new username logs in (200)"
+    out="$(wg_cli user delete master 2>&1)"
+    assert_contains "$out" "master user cannot be deleted" "master: renamed master still cannot be deleted"
+    # A plain user cannot rename someone else (structural: the
+    # route only ever acts on the identity user — here the agent
+    # sees usr renaming... itself; renaming to a taken name
+    # fails, renaming to a free name works for the caller only).
+    out="$(api PATCH /api/v1/account/username "$token" "$usr_idt" '{"username":"master"}')"; split "$out"
+    assert_exit "$status" 400 "master: rename to a taken name rejected (400)"
+    stop_agent
+    teardown_env
+}
+
+# test_users_schema_migration: an existing users.db from 0.1.0
+# (no is_master column — the exact 0.1.0 schema, see
+# agent/lib/users.js at commit 43ef9623) is migrated by
+# ensureUsersDb: the column is added and the OLDEST superadmin
+# becomes the master. The fixture has TWO superadmin rows, so
+# the backfill choice (lowest id wins) is covered too.
+test_users_schema_migration() {
+    if ! command -v node >/dev/null 2>&1; then fail "migration: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "migration: sqlite3 is not installed"; return 0; fi
+    setup_env
+    printf 'GUI_ENABLED=yes\n' >> "$BASE/installer.conf"
+    local out rc
+    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    # A second, legacy superadmin — inserted directly (createUser
+    # refuses a second superadmin now): it reuses the stored
+    # hash, so no secret ever passes through the shell.
+    sqlite3 "$BASE/users.db" "INSERT INTO users (username, password_hash, role, must_change_password, created_at, updated_at, email) SELECT 'legacy', password_hash, 'superadmin', 0, created_at, updated_at, 'legacy@example.com' FROM users WHERE username='superadmin';" >/dev/null 2>&1
+    # Roll the database back to the 0.1.0 schema: drop the column
+    # the 0.2.5 code added. (SQLite DROP COLUMN needs 3.35+.)
+    sqlite3 "$BASE/users.db" "ALTER TABLE users DROP COLUMN is_master;" >/dev/null 2>&1
+    assert_not_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "is_master" "migration: fixture has no is_master column (0.1.0 schema)"
+    # Any users.js entry point runs the migration: ensure-superadmin
+    # returns early here (users already exist) but ensureUsersDb
+    # runs first.
+    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    assert_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "is_master" "migration: is_master column added"
+    assert_exit "$(sqlite3 "$BASE/users.db" "SELECT is_master FROM users WHERE username='superadmin';")" 1 "migration: oldest superadmin becomes the master"
+    assert_exit "$(sqlite3 "$BASE/users.db" "SELECT is_master FROM users WHERE username='legacy';")" 0 "migration: second superadmin is NOT the master"
+    # The migrated master is protected; the other superadmin is not.
+    out="$(wg_cli user delete superadmin 2>&1)"; rc=$?
+    assert_contains "$out" "master user cannot be deleted" "migration: migrated master cannot be deleted"
+    [[ "$rc" != "0" ]] && pass "migration: deleting the master exits non-zero" || fail "migration: deleting the master exits non-zero"
+    out="$(wg_cli user set-role legacy --role manager 2>&1)"
+    assert_contains "$out" "role: manager" "migration: non-master superadmin can still be demoted"
     teardown_env
 }
 
@@ -2697,6 +2900,29 @@ test_gui_api() {
     assert_exit "$status" 200 "gui: user changes own e-mail (200)"
     out="$(gui PATCH /api/account/email "$usr_cookie" '{"email":"bad"}')"; gui_split "$out"
     assert_exit "$status" 400 "gui: invalid own e-mail rejected (400)"
+    # Rename your own account (0.2.5): the username is editable
+    # on /account. The session cookie is re-issued with the new
+    # name — adopt it like a browser, exactly like the e-mail
+    # change above.
+    out="$(gui PATCH /api/account/username "$usr_cookie" '{"username":"usr2"}')"; gui_split "$out"
+    assert_exit "$status" 200 "gui: user renames own account (200)"
+    assert_contains "$body" '"username":"usr2"' "gui: rename returns the new name"
+    usr_cookie="$(gui_cookie "$out")"
+    out="$(gui GET /api/account "$usr_cookie")"; gui_split "$out"
+    assert_exit "$status" 200 "gui: renamed account still readable (200)"
+    assert_contains "$body" '"username":"usr2"' "gui: account shows the new name"
+    out="$(gui PATCH /api/account/username "$usr_cookie" '{"username":"dev"}')"; gui_split "$out"
+    assert_exit "$status" 400 "gui: rename to a taken name rejected (400)"
+    out="$(gui PATCH /api/account/username "$usr_cookie" '{"username":"bad name!"}')"; gui_split "$out"
+    assert_exit "$status" 400 "gui: invalid rename rejected (400)"
+    out="$(gui POST /api/auth/login '' '{"username":"usr","password":"UsrPass123"}')"; gui_split "$out"
+    assert_exit "$status" 401 "gui: old username no longer logs in (401)"
+    gui_login usr2 UsrPass123 usr_cookie || { stop_all_gui; teardown_env; return 0; }
+    # Rename back: the rest of this test still addresses the user
+    # as "usr" (reset token, login-as-usr below).
+    out="$(gui PATCH /api/account/username "$usr_cookie" '{"username":"usr"}')"; gui_split "$out"
+    assert_exit "$status" 200 "gui: rename back to the original name (200)"
+    usr_cookie="$(gui_cookie "$out")"
     out="$(gui GET /api/clients "$usr_cookie")"; gui_split "$out"
     assert_exit "$status" 403 "gui: user may not list clients (403)"
     out="$(gui POST /api/clients "$usr_cookie" '{}')"; gui_split "$out"
@@ -3031,6 +3257,114 @@ test_first_login_skip() {
     teardown_env
 }
 
+# test_gui_revocations_unprivileged: the live change-password
+# 500 (0.2.4, node1 2026-12-10). The GUI backend runs as the
+# unprivileged wireguard-gui user and must WRITE
+# <base>/express-session-revocations.json on every logout,
+# password change and password reset — but BASE is 710 (group
+# traverse-only), so the backend can never CREATE the file
+# itself. The installer pre-creates it (see
+# _web_ensure_revocations_file in lib/web.sh); this test runs
+# the backend against a BASE it cannot write to and asserts the
+# password change + logout still answer 200. Root-only skip:
+# root bypasses directory permissions, so the failure cannot
+# reproduce under root — the non-root CI run covers it.
+test_gui_revocations_unprivileged() {
+    if [[ "$EUID" -eq 0 ]]; then
+        printf '[SKIP] revocations test needs a non-root backend user (root bypasses directory permissions; covered by the non-root run)\n'
+        return 0
+    fi
+    if ! command -v node >/dev/null 2>&1; then fail "revocations: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "revocations: sqlite3 is not installed"; return 0; fi
+    setup_env
+    printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\nGUI_BIND=127.0.0.1\nGUI_PORT=51898\n' >> "$BASE/installer.conf"
+    export WG_AGENT_PORT=51899 WG_GUI_PORT=51898 WG_GUI_BIND=127.0.0.1
+    # On a real host the agent runs as root, so its SQLite writes
+    # succeed whatever BASE's mode is. In this sim the agent runs
+    # as the same UID as the backend, so a 555 BASE would wrongly
+    # block the agent's DB writes too (SQLite needs the directory
+    # writable for its journal). Keep the DBs on a writable side
+    # directory and symlink them into BASE: SQLite follows the
+    # symlink and journals next to the real file, while the
+    # backend still cannot create files in BASE itself.
+    mkdir -p "$TMP/db"
+    ln -s "$TMP/db/users.db" "$BASE/users.db"
+    ln -s "$TMP/db/audit.db" "$BASE/audit.db"
+    local gui_port=51898 agent_port=51899
+    local out status body super_cookie agent_pid="" gui_pid=""
+
+    gui() { node "$ROOT/tests/gui_http.js" "$gui_port" "$1" "$2" "${3:-}" "${4:-}"; }
+    gui_split() {
+        status="$(printf '%s' "$1" | head -n 1)"
+        body="$(printf '%s' "$1" | grep -v '^Set-Cookie:' | tail -n +2)"
+    }
+    gui_cookie() {
+        printf '%s' "$1" | grep '^Set-Cookie:' | sed 's/^Set-Cookie: //; s/;.*//' | head -n 1
+    }
+    start_agent_gui() {
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        agent_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/agent_http.js" "$agent_port" GET /health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    start_gui() {
+        node "$ROOT/web/server/server.js" >>"$TMP/gui.log" 2>&1 &
+        gui_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/gui_http.js" "$gui_port" GET /api/health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    stop_all() {
+        if [[ -n "${gui_pid:-}" ]]; then kill "$gui_pid" 2>/dev/null || true; wait "$gui_pid" 2>/dev/null || true; gui_pid=""; fi
+        if [[ -n "${agent_pid:-}" ]]; then kill "$agent_pid" 2>/dev/null || true; wait "$agent_pid" 2>/dev/null || true; agent_pid=""; fi
+    }
+
+    wg_cli agent token-create >/dev/null 2>&1
+    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    # The session secret must exist before the backend starts
+    # (the installer pre-creates it; the backend creates it on
+    # first start only when BASE is writable — it is not here).
+    openssl rand -hex 32 > "$BASE/express-session-secret" 2>/dev/null || node -e "require('fs').writeFileSync(process.env.WG_BASE + '/express-session-secret', require('crypto').randomBytes(32).toString('hex'))"
+    chmod 600 "$BASE/express-session-secret"
+    # The installer's grant step, exactly as lib/web.sh does it.
+    # (wireguard-gui does not exist in the test env, so the
+    # chown is skipped and the file stays owned by the test
+    # user — the same effective access.)
+    # shellcheck disable=SC1091
+    source "$ROOT/lib/web.sh"
+    _web_ensure_revocations_file
+    assert_file "$BASE/express-session-revocations.json" "revocations: installer grant creates the file"
+    assert_exit "$(stat -c '%a' "$BASE/express-session-revocations.json")" 600 "revocations: grant sets mode 600"
+    if ! start_agent_gui; then fail "revocations: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
+    # BASE becomes non-writable now — the backend can still read
+    # the secrets (owner r-x) but cannot create files in it.
+    chmod 555 "$BASE"
+    if ! start_gui; then fail "revocations: backend did not start (see $TMP/gui.log)"; stop_all; chmod 755 "$BASE"; teardown_env; return 0; fi
+    out="$(gui POST /api/auth/login '' '{"username":"superadmin","password":"superadmin"}')"; gui_split "$out"
+    assert_exit "$status" 200 "revocations: login on a non-writable BASE (200)"
+    super_cookie="$(gui_cookie "$out")"
+    # This is the exact live failure: without the grant the
+    # password change answers 500 AFTER the agent already
+    # changed the password (revocations write fails).
+    out="$(gui POST /api/auth/change-password "$super_cookie" '{"current_password":"superadmin","new_password":"NewSuperPass1"}')"; gui_split "$out"
+    assert_exit "$status" 200 "revocations: password change on a non-writable BASE (200)"
+    assert_contains "$(cat "$BASE/express-session-revocations.json")" "superadmin" "revocations: password change wrote the revocations file"
+    out="$(gui POST /api/auth/logout "$super_cookie")"; gui_split "$out"
+    assert_exit "$status" 200 "revocations: logout on a non-writable BASE (200)"
+    stop_all
+    chmod 755 "$BASE"
+    teardown_env
+}
+
 # test_email_required: e-mail is REQUIRED for every user (Alex,
 # 2026-12-09) — otherwise forgot-password is pointless. The
 # initial superadmin is the ONE documented exception with the
@@ -3262,8 +3596,12 @@ main() {
     test_i18n_init_gate
     test_language_switcher_label
     test_gravatar
+    test_toast_viewport_root
     test_gui_api
     test_cli_user_set_role
+    test_master_user_immunity
+    test_users_schema_migration
+    test_gui_revocations_unprivileged
     test_migrate_dry_run
     test_migrate_file
     test_migrate_other_extra_ip_preserved

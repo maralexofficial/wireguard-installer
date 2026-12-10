@@ -241,6 +241,7 @@ agent token **and** a signed identity with the listed permission.
 | `GET /api/v1/dashboard` | `dashboard:read` | Read-only status summary (server state, client counts, recent clients, doctor issues). No private keys. |
 | `GET /api/v1/account` | `account:read` | Own profile only (identity user). |
 | `PATCH /api/v1/account/profile` | `profile:update` | `{ display_name }` — own account only. |
+| `PATCH /api/v1/account/username` | `profile:update` | `{ username }` — own account only. Same validation as on creation, unique across users. The `is_master` flag follows the row, never the name. The caller's identity token is bound to the old username — other sessions of the renamed user fail closed on their next agent call. |
 | `PATCH /api/v1/account/email` | `email:update` | `{ email }` — own account only, validated, unique, never empty. Also allowed while a first-login change is pending. |
 | `POST /api/v1/auth/reset-password` | — | `{ username, reset_token, new_password }` → `{ password_reset: true }`. Single use, 1 h expiry. |
 | `GET /api/v1/clients` | `clients:read` | Registry merged with live `wg show dump` data (handshake, Rx/Tx, `connected`). |
@@ -259,7 +260,7 @@ agent token **and** a signed identity with the listed permission.
 | `POST /api/v1/users` | `users:create` | `{ username, role, password?, email, display_name? }` — e-mail is REQUIRED, validated, unique (case-insensitive) → created user (+ `generated_password` when no password was given, shown once). |
 | `PATCH /api/v1/users/:username` | `users:update` | `{ role?, email?, display_name? }` → updated user. E-mail must stay valid, unique and non-empty. Not your own role, not the last superadmin. |
 | `POST /api/v1/users/:username/reset-token` | `users:reset-password` | → `{ username, reset_token, expires_at }` (one-time, 1 h). |
-| `DELETE /api/v1/users/:username` | `users:delete` | → `{ deleted: username }`. Cannot delete your own account or the last superadmin. |
+| `DELETE /api/v1/users/:username` | `users:delete` | → `{ deleted: username }`. Cannot delete your own account, the last superadmin, or the master user (0.2.5). |
 
 Unknown route → 404 `not_found`; wrong method on a known path →
 405 `method_not_allowed`; bad input → 400 (`invalid_name`,

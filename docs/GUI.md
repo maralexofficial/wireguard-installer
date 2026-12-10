@@ -153,6 +153,28 @@ user logs out or changes their password — documented, not
 hidden. The agent's own identity tokens (15 min) are revoked
 separately via `password_changed_at` in `users.db`.
 
+The backend (user `wireguard-gui`) must WRITE this file on
+every logout, password change and password reset — but BASE is
+mode 710 (group traverse-only), so the backend can never CREATE
+the file itself. The installer and every GUI-on pre-create it
+owned by the backend user, mode 600
+(`_web_ensure_revocations_file` in `lib/web.sh`); `update.sh`
+does the same, so the 0.2.5 update repairs existing installs.
+Without the file, a password change answered 500 AFTER the
+agent had already changed the password (live on node1, 0.2.4,
+2026-12-10): the new password was active, the old session was
+not revoked, and the GUI only showed "Request failed (500).".
+
+After a password change the user must log in again — and the
+GUI says so: the change page shows a toast ("Password changed.
+Please log in again.") that stays visible on the login page
+after the redirect. Toasts are rendered exactly once at the
+app root (`<ToastViewport />` in `App.tsx`), so they show on
+every page including `/login` and `/forgot-password`, which
+sit outside `Layout`. Logout toasts "Logged out." the same
+way. Login success deliberately gets no toast: landing on the
+dashboard is the confirmation.
+
 ### First login and forgot password
 
 - **Initial superadmin credentials (example data):**
@@ -232,7 +254,11 @@ optional password; a generated password is shown once), change role and
 e-mail, delete (confirm dialog; never yourself, never the last
 superadmin — the agent enforces both and the UI surfaces its
 error) and reset password (issues a one-time token, see above).
-The sidebar link is visible only to roles with `users:read`;
+The master user shows a "Master" badge and his edit/delete
+buttons are disabled — he cannot be deleted, his role cannot be
+changed and other admins cannot edit his profile (see
+`docs/SECURITY.md`, "Master user"); no second superadmin can be
+created. The sidebar link is visible only to roles with `users:read`;
 other roles get a translated 403 page and no link. Every action
 goes Express → agent with the Dual-Check (one permission per
 action: `users:read/create/update/delete/reset-password`) and is
@@ -250,7 +276,9 @@ there is no actor).
 
 `/account` is the one page every logged-in user sees: their
 username, role, created date and last login, plus forms for
-their display name (`profile:update`), their e-mail
+their username (`profile:update` — validated like on creation,
+unique across users; the session cookie is re-issued with the
+new name), their display name (`profile:update`), their e-mail
 (`email:update`, validated, unique across users) and a link to
 change their password (`password:update`, on
 `/change-password`). The routes act on the session user only —

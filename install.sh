@@ -195,7 +195,7 @@ else
     SCRIPT_DIR="$_dest"
 fi
 
-VERSION="$(cat "$SCRIPT_DIR/VERSION" 2>/dev/null || echo "0.2.4")"
+VERSION="$(cat "$SCRIPT_DIR/VERSION" 2>/dev/null || echo "0.2.5")"
 DRY_RUN="${WG_INSTALL_DRY_RUN:-0}"
 
 # shellcheck source=/dev/null

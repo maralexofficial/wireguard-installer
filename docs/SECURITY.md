@@ -50,6 +50,15 @@ only client storage.
   together with the GUI.
 - SQLite input is escaped (`sql_escape`) and built from validated
   values only; user names cannot break out of a query.
+- **Schema migration (0.2.5):** `ensureUsersDb` runs
+  `migrateUsersSchema` on every start: missing columns are added
+  with `ALTER TABLE ... ADD COLUMN` (idempotent, safe on fresh
+  and old databases) and backfilled. The first column managed
+  this way is `is_master` — see "Master user" below. Before
+  0.2.5 there was no migration at all (`CREATE TABLE IF NOT
+  EXISTS` only), so a database created by 0.1.0 would silently
+  keep the old schema. Future columns go in the same place —
+  never drop or rewrite data.
 
 ## The privileged agent (Phase 2)
 
@@ -189,6 +198,30 @@ compromised.
   ("Initial superadmin login: superadmin / superadmin — change
   on first login") and never again; no token or secret is
   printed next to them.
+- **Master user (0.2.5, "quasi masteruser", Alex 2026-12-10):**
+  there is exactly ONE superadmin — the initial superadmin,
+  marked by `is_master INTEGER NOT NULL DEFAULT 0` on `users`,
+  NOT by id (the id is 1, AUTOINCREMENT, never 0) and NOT by
+  username (the username is renamable). The master cannot be
+  deleted by anyone — not by another superadmin, not by a
+  manager, not by himself (self-delete is refused separately
+  too). His role cannot be changed by anyone. No second
+  superadmin can be created — neither by `wireguard user
+  create --role superadmin` nor by `wireguard user set-role
+  ... --role superadmin` nor through the GUI. Other admins
+  cannot change the master's profile (username, e-mail,
+  display name) through `/users`; the master himself can
+  still change his own password, username and e-mail through
+  his own account routes. These are DATA rules in
+  `agent/lib/users.js` — not GUI permissions — so the CLI
+  enforces them exactly like the agent API (the CLI runs as
+  root and bypasses GUI permissions by design, but it cannot
+  bypass a data rule). Existing databases get the column and
+  the backfill from `migrateUsersSchema` (see "SQLite" above):
+  if several superadmin rows somehow exist, the oldest (lowest
+  id) becomes the master; the others stay superadmin but are
+  not master. The `/users` page shows a "Master" badge and
+  disables edit/delete for the master row.
 - Passwords are hashed with scrypt (Node stdlib); never stored or
   logged in plaintext. Minimum length 8. Login is rate-limited
   (5 failures / 10 min / username → 429).

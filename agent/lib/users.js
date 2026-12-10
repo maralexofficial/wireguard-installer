@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS users (
   last_login_at TEXT,
   email TEXT NOT NULL UNIQUE,
   display_name TEXT,
-  first_login_skipped INTEGER NOT NULL DEFAULT 0
+  first_login_skipped INTEGER NOT NULL DEFAULT 0,
+  is_master INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS roles (
   name TEXT PRIMARY KEY,
@@ -95,6 +96,36 @@ function dbDate(date) {
   return date.toISOString().replace('T', ' ').slice(0, 19);
 }
 
+// migrateUsersSchema(config): bring an EXISTING users.db up to the
+// current schema. CREATE TABLE IF NOT EXISTS never touches a table
+// that already exists, so a database created by an older version
+// (e.g. the live 0.1.0 users.db on node1, created 2026-12-09) keeps
+// its old columns forever unless something migrates it — that is
+// what this does, idempotently, on every ensureUsersDb call:
+//   - add the is_master column when it is missing (0.2.5);
+//   - backfill the master flag: when no master exists yet, the
+//     OLDEST superadmin (lowest id) becomes the master. The choice
+//     is by role, not by username — the master username is
+//     renamable (0.2.5) and the id is 1 by AUTOINCREMENT, never 0.
+//     When several superadmins somehow exist, only the oldest is
+//     marked; the others stay superadmin but are NOT master (and
+//     no new superadmin can be created — see createUser).
+// Future columns go here the same way: PRAGMA check, ALTER TABLE,
+// backfill. Never drop or rewrite data.
+async function migrateUsersSchema(config) {
+  const dbPath = usersDbPath(config);
+  const info = await sqlite3(dbPath, 'PRAGMA table_info(users);');
+  const hasMaster = info.split('\n').some((line) => line.split('|')[1] === 'is_master');
+  if (!hasMaster) {
+    await sqlite3(dbPath, 'ALTER TABLE users ADD COLUMN is_master INTEGER NOT NULL DEFAULT 0;');
+  }
+  const masters = await sqlite3(dbPath, 'SELECT COUNT(*) FROM users WHERE is_master = 1;');
+  if ((Number.parseInt(masters.trim(), 10) || 0) === 0) {
+    await sqlite3(dbPath,
+      'UPDATE users SET is_master = 1 WHERE id = (SELECT MIN(id) FROM users WHERE role = \'superadmin\');');
+  }
+}
+
 // ensureUsersDb(config): create users.db + schema + seed the
 // roles table and the permission matrix. Idempotent. Sets mode 600
 // on the file. Roles are DATA: the four standard roles are seeded
@@ -106,6 +137,7 @@ function dbDate(date) {
 async function ensureUsersDb(config) {
   const dbPath = usersDbPath(config);
   await sqlite3(dbPath, USERS_SCHEMA);
+  await migrateUsersSchema(config);
   for (const role of ROLES) {
     await sqlite3(dbPath,
       `INSERT OR IGNORE INTO roles (name, description) VALUES ('${sqlEscape(role)}', '${sqlEscape(ROLE_DESCRIPTIONS[role] || '')}');`);
@@ -228,7 +260,7 @@ function verifyPassword(password, stored) {
 
 // --- users -----------------------------------------------------------------
 
-const USER_COLUMNS = 'id, username, password_hash, role, must_change_password, password_changed_at, reset_token_hash, reset_expires_at, created_at, email, display_name, last_login_at, first_login_skipped';
+const USER_COLUMNS = 'id, username, password_hash, role, must_change_password, password_changed_at, reset_token_hash, reset_expires_at, created_at, email, display_name, last_login_at, first_login_skipped, is_master';
 
 async function getUser(config, username) {
   const dbPath = usersDbPath(config);
@@ -251,6 +283,7 @@ function rowToUser(line) {
     email: f[9] || null, display_name: f[10] || null,
     last_login_at: f[11] || null,
     first_login_skipped: f[12] === '1',
+    is_master: f[13] === '1',
   };
 }
 
@@ -287,10 +320,10 @@ async function listUsers(config) {
   const dbPath = usersDbPath(config);
   if (!fs.existsSync(dbPath)) return [];
   const out = await sqlite3(dbPath,
-    `SELECT username, role, must_change_password, created_at, last_login_at, email, display_name FROM users ORDER BY username;`);
+    `SELECT username, role, must_change_password, created_at, last_login_at, email, display_name, is_master FROM users ORDER BY username;`);
   return out.trim().split('\n').filter(Boolean).map((line) => {
     const f = line.split('|');
-    return { username: f[0], role: f[1], must_change_password: f[2] === '1', created_at: f[3], last_login_at: f[4] || null, email: f[5] || null, display_name: f[6] || null };
+    return { username: f[0], role: f[1], must_change_password: f[2] === '1', created_at: f[3], last_login_at: f[4] || null, email: f[5] || null, display_name: f[6] || null, is_master: f[7] === '1' };
   });
 }
 
@@ -331,6 +364,16 @@ async function createUser(config, username, role, password, opts) {
     const known = (await listRoles(config)).map((r) => r.name);
     throw new Error(`Unknown role: ${role} (expected one of: ${known.join(', ')}).`);
   }
+  // There can be only ONE superadmin (Alex, 2026-12-10): the master
+  // user. Creating a second superadmin is refused — the role is
+  // handed out exactly once, by ensureSuperadmin.
+  if (role === 'superadmin') {
+    const superadmins = await sqlite3(usersDbPath(config),
+      `SELECT COUNT(*) FROM users WHERE role = 'superadmin';`);
+    if ((Number.parseInt(superadmins.trim(), 10) || 0) > 0) {
+      throw new Error('A superadmin already exists — there can be only one superadmin.');
+    }
+  }
   if (await getUser(config, username)) {
     throw new Error(`User already exists: ${username}`);
   }
@@ -348,6 +391,13 @@ async function deleteUser(config, username) {
   await ensureUsersDb(config);
   const user = await getUser(config, username);
   if (!user) throw new Error(`User not found: ${username}`);
+  // The master user cannot be deleted by ANYONE — not by another
+  // superadmin, not by a manager, not even by the master himself
+  // (self-delete is refused separately by the caller). This is a
+  // data rule, not a GUI permission: it holds on the CLI too.
+  if (user.is_master) {
+    throw new Error('The master user cannot be deleted.');
+  }
   // Never delete the last superadmin: the system must keep an admin.
   const out = await sqlite3(usersDbPath(config),
     `SELECT COUNT(*) FROM users WHERE role = 'superadmin';`);
@@ -362,8 +412,10 @@ async function deleteUser(config, username) {
 
 // updateUserRole(config, username, role, actorUsername): change a
 // user's role. Guards: nobody changes their own role (that could
-// lock the operator out or escalate silently), and the last
-// superadmin cannot be demoted.
+// lock the operator out or escalate silently), the master user's
+// role is LOCKED (no demote, no change, by anyone — the master is
+// the one superadmin), a second superadmin can never be created
+// by role change, and the last superadmin cannot be demoted.
 async function updateUserRole(config, username, role, actorUsername) {
   await ensureUsersDb(config);
   if (!await roleExists(config, role)) {
@@ -374,6 +426,17 @@ async function updateUserRole(config, username, role, actorUsername) {
   if (!user) throw new Error(`User not found: ${username}`);
   if (actorUsername && actorUsername === username) {
     throw new Error('You cannot change your own role.');
+  }
+  if (user.is_master) {
+    throw new Error('The master user role cannot be changed.');
+  }
+  if (role === 'superadmin') {
+    const out = await sqlite3(usersDbPath(config),
+      `SELECT COUNT(*) FROM users WHERE role = 'superadmin';`);
+    const superadmins = Number.parseInt(out.trim(), 10) || 0;
+    if (superadmins > 0) {
+      throw new Error('A superadmin already exists — there can be only one superadmin.');
+    }
   }
   if (user.role === 'superadmin' && role !== 'superadmin') {
     const out = await sqlite3(usersDbPath(config),
@@ -389,18 +452,23 @@ async function updateUserRole(config, username, role, actorUsername) {
   return { username, role };
 }
 
-// updateUserProfile(config, username, { email, display_name }):
+// updateUserProfile(config, username, { email, display_name }, actorUsername):
 // change a user's e-mail and/or display name. At least one field
 // must be given; a field that is not given is left alone. An
 // e-mail can NEVER be cleared (empty means "missing", and every
 // user must have one) — it can only be changed to another valid,
 // unused address. E-mail format is validated and must be unique
-// across users. This function knows NOTHING about who may call
-// it — ownership is enforced by the caller: the agent's /account
-// routes pass the identity username (own account only), the
-// /users route requires users:update (manager / superadmin). The
-// CLI runs as root and bypasses GUI permissions by design.
-async function updateUserProfile(config, username, fields) {
+// across users. The master user can only be changed by the master
+// himself: when actorUsername is given and differs from the
+// target, editing the master is refused (the /users route passes
+// the acting admin; the /account routes pass the identity user,
+// which IS the target there). A missing actorUsername means the
+// root CLI operator, which bypasses GUI permissions by design.
+// Ownership is otherwise enforced by the caller: the agent's
+// /account routes pass the identity username (own account only),
+// the /users route requires users:update (manager / superadmin).
+// The CLI runs as root and bypasses GUI permissions by design.
+async function updateUserProfile(config, username, fields, actorUsername) {
   const hasEmail = fields && fields.email !== undefined;
   const hasName = fields && fields.display_name !== undefined;
   if (!hasEmail && !hasName) {
@@ -411,6 +479,9 @@ async function updateUserProfile(config, username, fields) {
   await ensureUsersDb(config);
   const user = await getUser(config, username);
   if (!user) throw new Error(`User not found: ${username}`);
+  if (user.is_master && actorUsername && actorUsername !== username) {
+    throw new Error('The master user can only be changed by the master user.');
+  }
   if (email) {
     const clash = await sqlite3(usersDbPath(config),
       `SELECT username FROM users WHERE email = '${sqlEscape(email)}' AND username <> '${sqlEscape(username)}';`);
@@ -424,6 +495,43 @@ async function updateUserProfile(config, username, fields) {
   await sqlite3(usersDbPath(config),
     `UPDATE users SET ${sets.join(', ')} WHERE username = '${sqlEscape(username)}';`);
   const updated = await getUser(config, username);
+  return { username: updated.username, email: updated.email, display_name: updated.display_name };
+}
+
+// renameUser(config, username, newUsername, actorUsername): change
+// a user's USERNAME. Own account only: the caller must be the user
+// themselves (the /account route passes the identity username;
+// anyone else gets refused). The new name follows the SAME rules
+// createUser uses (letters, digits, hyphen, underscore, 1-32
+// chars) and must be unused. Renaming to the current name is a
+// no-op success. The master user CAN be renamed — by himself, on
+// his own account page; the is_master flag follows the row, never
+// the name, so the immunity survives a rename. Other sessions of
+// the renamed user keep working only until their next agent call:
+// identity tokens are bound to the username, so a token signed
+// for the old name is rejected after the rename (fail-closed);
+// the caller re-issues the session cookie, exactly like the
+// e-mail change does.
+async function renameUser(config, username, newUsername, actorUsername) {
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(newUsername)) {
+    throw new Error('Invalid username (letters, digits, hyphen, underscore, 1-32 chars).');
+  }
+  if (actorUsername && actorUsername !== username) {
+    throw new Error('You can only rename your own account.');
+  }
+  await ensureUsersDb(config);
+  const user = await getUser(config, username);
+  if (!user) throw new Error(`User not found: ${username}`);
+  if (newUsername === username) {
+    return { username: user.username, email: user.email, display_name: user.display_name };
+  }
+  if (await getUser(config, newUsername)) {
+    throw new Error(`User already exists: ${newUsername}`);
+  }
+  const now = dbDate(new Date());
+  await sqlite3(usersDbPath(config),
+    `UPDATE users SET username = '${sqlEscape(newUsername)}', updated_at = '${now}' WHERE username = '${sqlEscape(username)}';`);
+  const updated = await getUser(config, newUsername);
   return { username: updated.username, email: updated.email, display_name: updated.display_name };
 }
 
@@ -504,7 +612,7 @@ async function ensureSuperadmin(config) {
   const hash = hashPassword(INITIAL_SUPERADMIN_PASSWORD);
   const now = dbDate(new Date());
   await sqlite3(usersDbPath(config),
-    `INSERT INTO users (username, password_hash, role, must_change_password, created_at, updated_at, email) VALUES ('superadmin', '${sqlEscape(hash)}', 'superadmin', 1, '${now}', '${now}', '${INITIAL_SUPERADMIN_EMAIL}');`);
+    `INSERT INTO users (username, password_hash, role, must_change_password, created_at, updated_at, email, is_master) VALUES ('superadmin', '${sqlEscape(hash)}', 'superadmin', 1, '${now}', '${now}', '${INITIAL_SUPERADMIN_EMAIL}', 1);`);
   return { created: true, username: 'superadmin', email: INITIAL_SUPERADMIN_EMAIL };
 }
 
@@ -641,6 +749,7 @@ module.exports = {
   deleteUser,
   updateUserRole,
   updateUserProfile,
+  renameUser,
   recordLoginAt,
   setPassword,
   skipFirstLogin,

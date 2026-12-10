@@ -45,8 +45,13 @@ function createApp(config, agentToken, sessionSecret) {
   }
 
   // JSON errors only — never an HTML error page for /api.
+  // Unhandled errors are also logged to stderr (journalctl):
+  // without this a 500 leaves no trace anywhere, which is how
+  // the live change-password 500 (0.2.4) stayed undiagnosed
+  // until it was reproduced locally.
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
+    process.stderr.write(`web error: ${req.method} ${req.path}: ${err && err.message ? err.message : 'unknown'}\n`);
     if (err && err.type === 'entity.parse.failed') {
       return res.status(400).json({ error: 'invalid_request', message: 'Invalid JSON body.' });
     }

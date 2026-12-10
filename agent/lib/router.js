@@ -131,6 +131,7 @@ function sendError(res, status, code, message) {
 //   account:read   - GET /api/v1/account (own profile only)
 //   profile:update - PATCH /api/v1/account/profile (own only)
 //   email:update   - PATCH /api/v1/account/email (own only)
+//   profile:update - PATCH /api/v1/account/username (own only)
 //   password:update- POST /api/v1/auth/change-password (own only)
 //   clients:*      - manager + superadmin only
 //   server:*       - developer + superadmin only
@@ -156,6 +157,7 @@ const ROUTES = [
   { method: 'GET', pattern: /^\/api\/v1\/account$/, permission: 'account:read', identity: true, handler: 'getAccount' },
   { method: 'PATCH', pattern: /^\/api\/v1\/account\/profile$/, permission: 'profile:update', identity: true, handler: 'updateOwnProfile' },
   { method: 'PATCH', pattern: /^\/api\/v1\/account\/email$/, permission: 'email:update', identity: true, handler: 'updateOwnEmail' },
+  { method: 'PATCH', pattern: /^\/api\/v1\/account\/username$/, permission: 'profile:update', identity: true, handler: 'updateOwnUsername' },
   { method: 'GET', pattern: /^\/api\/v1\/clients$/, permission: 'clients:read', identity: true, handler: (ctx) => handlers.listClients(ctx) },
   { method: 'POST', pattern: /^\/api\/v1\/clients$/, permission: 'clients:create', identity: true, handler: (ctx, body) => handlers.createClient(ctx, body) },
   { method: 'DELETE', pattern: /^\/api\/v1\/clients\/([^/]+)$/, permission: 'clients:delete', identity: true, handler: (ctx, body, m) => handlers.deleteClient(ctx, decodeURIComponent(m[1]), body) },
@@ -286,6 +288,7 @@ function publicProfile(user) {
     email: user.email || null, display_name: user.display_name || null,
     must_change_password: user.must_change_password,
     first_login_skipped: user.first_login_skipped,
+    is_master: Boolean(user.is_master),
     created_at: user.created_at, last_login_at: user.last_login_at || null,
   };
 }
@@ -301,7 +304,7 @@ async function handleUpdateOwnProfile(ctx, body) {
     throw new ApiError(400, 'invalid_request', 'display_name is required.');
   }
   try {
-    const result = await users.updateUserProfile(ctx.config, ctx.identity.username, { display_name: body.display_name });
+    const result = await users.updateUserProfile(ctx.config, ctx.identity.username, { display_name: body.display_name }, ctx.identity.username);
     await audit(ctx.config, 'user-profile-change', ctx.identity.username, 'field=display_name', ctx.fingerprint);
     return result;
   } catch (e) {
@@ -314,8 +317,28 @@ async function handleUpdateOwnEmail(ctx, body) {
     throw new ApiError(400, 'invalid_request', 'email is required.');
   }
   try {
-    const result = await users.updateUserProfile(ctx.config, ctx.identity.username, { email: body.email });
+    const result = await users.updateUserProfile(ctx.config, ctx.identity.username, { email: body.email }, ctx.identity.username);
     await audit(ctx.config, 'user-profile-change', ctx.identity.username, 'field=email', ctx.fingerprint);
+    return result;
+  } catch (e) {
+    throw new ApiError(400, 'invalid_request', e.message);
+  }
+}
+
+// handleUpdateOwnUsername: rename your OWN account (0.2.5). The
+// route is structural — there is no username parameter to address
+// someone else with. Permission is profile:update (the username
+// is part of your own profile, like the display name); the agent
+// enforces the same. The Express route re-issues the session
+// cookie with the new name, because identity tokens are bound to
+// the username.
+async function handleUpdateOwnUsername(ctx, body) {
+  if (body.username === undefined || typeof body.username !== 'string') {
+    throw new ApiError(400, 'invalid_request', 'username is required.');
+  }
+  try {
+    const result = await users.renameUser(ctx.config, ctx.identity.username, body.username, ctx.identity.username);
+    await audit(ctx.config, 'user-username-change', result.username, `from=${ctx.identity.username} by=${ctx.identity.username}`, ctx.fingerprint);
     return result;
   } catch (e) {
     throw new ApiError(400, 'invalid_request', e.message);
@@ -525,7 +548,7 @@ async function handleUpdateUser(ctx, body, match) {
       const result = await users.updateUserProfile(ctx.config, username, {
         email: hasEmail ? body.email : undefined,
         display_name: hasName ? body.display_name : undefined,
-      });
+      }, ctx.identity.username);
       await audit(ctx.config, 'user-profile-change', username, `by=${ctx.identity.username}`, ctx.fingerprint);
       changed.push('profile');
       return { username: result.username, role: hasRole ? body.role : undefined, email: result.email, display_name: result.display_name, changed };
@@ -668,6 +691,7 @@ async function handle(req, res, config) {
     else if (route.handler === 'getAccount') result = await handleGetAccount(ctx);
     else if (route.handler === 'updateOwnProfile') result = await handleUpdateOwnProfile(ctx, body);
     else if (route.handler === 'updateOwnEmail') result = await handleUpdateOwnEmail(ctx, body);
+    else if (route.handler === 'updateOwnUsername') result = await handleUpdateOwnUsername(ctx, body);
     else if (route.handler === 'createResetToken') result = await handleCreateResetToken(ctx, body, match);
     else if (route.handler === 'updateSettings') result = await handleUpdateSettings(ctx, body);
     else if (route.handler === 'restartServices') result = await handleRestartServices(ctx);

@@ -200,11 +200,15 @@ longer exist and cannot be created.
   unique across users, case-insensitive — stored lower-cased);
   without `--email` the command prints usage and fails. The
   password is generated and printed once when `--password` is
-  omitted.
+  omitted. Creating a second superadmin is refused — there can
+  be only one superadmin (see "Master user" in
+  `docs/SECURITY.md`).
 - `wireguard user list` — username, role, must-change-password flag,
   created date, last login, e-mail.
 - `wireguard user set-role <username> --role <role>` — change a user's
-  role. Refuses to demote the last superadmin. (The GUI self-change
+  role. Refuses to demote the last superadmin, refuses to change
+  the master user's role (it is locked), and refuses to promote
+  anyone to superadmin while one exists. (The GUI self-change
   guard does not apply here: the CLI runs as root, there is no
   actor.)
 - `wireguard user set-email <username> <email>` — set a user's e-mail
@@ -225,7 +229,8 @@ longer exist and cannot be created.
   manager/superadmin can issue the same token from the GUI
   (`/users` → "Reset password").
 - `wireguard user delete <username>` — refuses to delete the last
-  superadmin and (via the GUI) your own account.
+  superadmin, refuses to delete the master user (any actor),
+  and (via the GUI) your own account.
 
 ## `wireguard --help` / `wireguard --version`
 

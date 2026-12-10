@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
-import { api, formatDateTime, ApiError, isValidEmail, type Account } from "../lib/api";
+import { api, formatDateTime, ApiError, isValidEmail, isValidUsername, type Account } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { PageHeader } from "../components/Layout";
 import { useToast } from "../components/Toast";
 import { Alert, AlertDescription } from "../components/ui/alert";
@@ -12,18 +13,22 @@ import { Input } from "../components/ui/input";
 import { Spinner } from "../components/ui/spinner";
 
 // AccountPage: the logged-in user's OWN account — the only place
-// a `user` role can change anything. Display name (profile:update),
-// e-mail (email:update) and the password change (password:update,
-// on /change-password). The backend routes act on the session user
-// only; there is no way to address another user's account here.
+// a `user` role can change anything. Username (profile:update),
+// display name (profile:update), e-mail (email:update) and the
+// password change (password:update, on /change-password). The
+// backend routes act on the session user only; there is no way to
+// address another user's account here.
 export function AccountPage() {
   const { t } = useTranslation("account");
   const { t: tc, i18n } = useTranslation("common");
   const toast = useToast();
+  const { refresh } = useAuth();
   const [account, setAccount] = useState<Account | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
+  const [usernameBusy, setUsernameBusy] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const [emailBusy, setEmailBusy] = useState(false);
 
@@ -31,6 +36,7 @@ export function AccountPage() {
     try {
       const a = await api.account();
       setAccount(a);
+      setUsername(a.username);
       setDisplayName(a.display_name || "");
       setEmail(a.email);
     } catch (e) {
@@ -41,6 +47,30 @@ export function AccountPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  async function onSaveUsername(e: FormEvent) {
+    e.preventDefault();
+    const next = username.trim();
+    if (!isValidUsername(next)) {
+      toast.error(t("username.invalid"));
+      return;
+    }
+    if (next === account?.username) return;
+    setUsernameBusy(true);
+    try {
+      await api.updateUsername(next);
+      // The session cookie is re-issued with the new name — the
+      // header still shows the old one until the auth state is
+      // refreshed, so do that before reloading the account.
+      await refresh();
+      toast.success(t("username.saved"));
+      await load();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : t("username.failed"));
+    } finally {
+      setUsernameBusy(false);
+    }
+  }
 
   async function onSaveProfile(e: FormEvent) {
     e.preventDefault();
@@ -103,17 +133,34 @@ export function AccountPage() {
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-              <dt className="text-gray-500">{t("username")}</dt>
-              <dd className="font-medium break-all">{account.username}</dd>
               <dt className="text-gray-500">{t("role")}</dt>
               <dd className="font-medium">
                 {account.role} — {tc(`roleDescription.${account.role}`, account.role)}
+                {account.is_master ? ` · ${t("masterBadge")}` : ""}
               </dd>
               <dt className="text-gray-500">{t("created")}</dt>
               <dd>{formatDateTime(account.created_at, i18n.language)}</dd>
               <dt className="text-gray-500">{t("lastLogin")}</dt>
               <dd>{account.last_login_at ? formatDateTime(account.last_login_at, i18n.language) : tc("never")}</dd>
             </dl>
+            <form onSubmit={onSaveUsername} className="flex flex-col gap-4">
+              <Field>
+                <FieldLabel htmlFor="username">{t("username.label")}</FieldLabel>
+                <Input
+                  id="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  autoComplete="username"
+                  required
+                />
+                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("username.hint")}</p>
+              </Field>
+              <div>
+                <Button type="submit" disabled={usernameBusy}>
+                  {usernameBusy ? t("username.saving") : t("username.submit")}
+                </Button>
+              </div>
+            </form>
             <form onSubmit={onSaveProfile} className="flex flex-col gap-4">
               <Field>
                 <FieldLabel htmlFor="display-name">{t("profile.displayName")}</FieldLabel>
