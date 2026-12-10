@@ -12,6 +12,7 @@ const KNOWN_KEYS = new Set([
   'GUI_ENABLED', 'AGENT_BIND', 'AGENT_PORT',
   'APP_TITLE', 'APP_URL', 'TRUST_PROXY',
   'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_FROM', 'SMTP_SECURE',
+  'TWOFA_POLICY', 'TWOFA_REQUIRED_ROLES',
 ]);
 
 const DEFAULTS = {
@@ -34,6 +35,8 @@ const DEFAULTS = {
   SMTP_USER: '',
   SMTP_FROM: '',
   SMTP_SECURE: 'starttls',
+  TWOFA_POLICY: 'optional',
+  TWOFA_REQUIRED_ROLES: '',
 };
 
 function stripQuotes(value) {
@@ -120,7 +123,7 @@ function readVersion() {
       if (v) return v;
     } catch (e) { /* try the next candidate */ }
   }
-  return '0.2.12';
+  return '0.2.13';
 }
 
 module.exports = { loadConfig, DEFAULTS };

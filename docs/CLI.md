@@ -231,6 +231,18 @@ longer exist and cannot be created.
 - `wireguard user delete <username>` — refuses to delete the last
   superadmin, refuses to delete the master user (any actor),
   and (via the GUI) your own account.
+- `wireguard user 2fa status <username>` (0.2.13) — shows
+  whether the user has two-factor authentication enabled
+  (and since when), how many backup codes are left, and whether
+  the current policy requires 2FA for them. Read-only.
+- `wireguard user 2fa reset <username> --yes` (0.2.13) —
+  recovery for a lost authenticator device: disables 2FA
+  completely for the user (secret, flag and all backup codes
+  are removed). Refuses without the explicit `--yes`, because
+  it removes a security control. Run as root on the server —
+  there is deliberately no GUI recovery: a logged-in attacker
+  who stole a session must not be able to disable 2FA without
+  the password AND a code.
 
 ## `wireguard --help` / `wireguard --version`
 

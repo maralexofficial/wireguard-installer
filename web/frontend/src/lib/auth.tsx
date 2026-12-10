@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, ApiError, type UserInfo } from "./api";
+import { api, ApiError, type LoginResult, type UserInfo } from "./api";
 
 // PLACEHOLDER_EMAIL: the initial superadmin's placeholder address
 // (see agent/lib/users.js). It is not a real mailbox — a user
@@ -36,7 +36,9 @@ export function securityReminder(user: UserInfo | null): SecurityReminder | null
 interface AuthState {
   user: UserInfo | null;
   loading: boolean;
-  login: (username: string, password: string) => Promise<UserInfo>;
+  login: (username: string, password: string) => Promise<LoginResult>;
+  completeTwoFaLogin: (pendingToken: string, code: string) => Promise<UserInfo>;
+  completeTwoFaSetup: (pendingToken: string, code: string) => Promise<UserInfo & { backup_codes: string[] }>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
@@ -63,7 +65,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const login = useCallback(async (username: string, password: string) => {
-    const loggedIn = await api.login(username, password);
+    const result: LoginResult = await api.login(username, password);
+    // A full login sets the user; a 2FA-pending answer does not —
+    // the login only counts once the second factor (or the forced
+    // setup) is done. The caller branches on the result shape.
+    if ("user_id" in result) setUser(result);
+    return result;
+  }, []);
+
+  // Second login step (0.2.13): the TOTP code (or a backup code)
+  // for the pending login. On success the user is set, like a
+  // password-only login.
+  const completeTwoFaLogin = useCallback(async (pendingToken: string, code: string) => {
+    const loggedIn = await api.login2fa(pendingToken, code);
+    setUser(loggedIn);
+    return loggedIn;
+  }, []);
+
+  // Forced 2FA setup at login (0.2.13): the code confirms the
+  // setup AND completes the login. Returns the UserInfo plus the
+  // backup codes (shown once by the caller).
+  const completeTwoFaSetup = useCallback(async (pendingToken: string, code: string) => {
+    const loggedIn = await api.twofaSetupConfirmPending(pendingToken, code);
     setUser(loggedIn);
     return loggedIn;
   }, []);
@@ -81,7 +104,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
-  const value = useMemo(() => ({ user, loading, login, logout, refresh }), [user, loading, login, logout, refresh]);
+  const value = useMemo(
+    () => ({ user, loading, login, completeTwoFaLogin, completeTwoFaSetup, logout, refresh }),
+    [user, loading, login, completeTwoFaLogin, completeTwoFaSetup, logout, refresh],
+  );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

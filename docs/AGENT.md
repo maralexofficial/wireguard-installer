@@ -144,14 +144,14 @@ data (`wireguard user create-role`), never a code change.
 
 | Role | Permissions |
 |---|---|
-| `user` | `auth:login`, `dashboard:read`, `account:read`, `profile:update`, `email:update`, `password:update` — own account only |
+| `user` | `auth:login`, `dashboard:read`, `account:read`, `profile:update`, `email:update`, `password:update`, `two-factor:update` — own account only |
 | `manager` | everything `user` has, plus `users:read/create/update/delete/reset-password` and `clients:read/create/delete/export` |
 | `developer` | everything `user` has, plus `server:read/start/stop/restart/logs/sync/doctor` — server only |
 | `superadmin` | `*` (wildcard: everything, including permissions invented later) |
 
-Canonical permissions (27): `auth:login`, `dashboard:read`,
+Canonical permissions (28): `auth:login`, `dashboard:read`,
 `account:read`, `profile:update`, `email:update`,
-`password:update`, `users:read`, `users:create`, `users:update`,
+`password:update`, `two-factor:update`, `users:read`, `users:create`, `users:update`,
 `users:delete`, `users:reset-password`, `clients:read`,
 `clients:create`, `clients:delete`, `clients:export`,
 `server:read`, `server:start`, `server:stop`, `server:restart`,
@@ -162,7 +162,12 @@ by manager and superadmin only; `settings:*` by superadmin
 only. `sessions:*` is held by every role, but the scope is
 structural — a `user` sees and revokes only their own
 sessions; anyone else's needs `users:read` on top (see
-`docs/GUI.md`, "GUI sessions").
+`docs/GUI.md`, "GUI sessions"). `two-factor:update` is held by
+every role too, with the same structural own-account scope —
+it lets a user set up, disable or regenerate backup codes for
+their OWN account only; the agent resolves the identity user
+from the signed identity and ignores any other username in the
+request.
 
 A **WireGuard peer is NOT a user.** Peers live in the client
 registry (files), users live in the separate
@@ -175,7 +180,9 @@ There is **no self-registration** in the GUI.
 Passwords are hashed with scrypt (Node stdlib, no extra
 dependency); never stored or logged in plaintext. Minimum length
 is 8 characters. Login is rate-limited: 5 failed attempts per
-username within 10 minutes → 429.
+username within 10 minutes → 429. Failed TOTP codes share the
+same limit (5 per username per 10 minutes → 429) — see
+\"Two-factor authentication\" below.
 
 ### Initial superadmin
 
@@ -232,7 +239,14 @@ agent token **and** a signed identity with the listed permission.
 | Method & path | Permission | Notes |
 |---|---|---|
 | `GET /health` | — | `{ status: "ok", version }`. No auth. |
-| `POST /api/v1/auth/login` | — | `{ username, password }` → `{ user_id, username, role, must_change_password }`. No token is returned; Express signs the identity token. Wrong credentials → 401. |
+| `POST /api/v1/auth/login` | — | `{ username, password }` → full user record (`{ user_id, username, role, must_change_password, twofa_enabled, twofa_required }`). No token is returned; Express signs the identity token. Wrong credentials → 401. **2FA (0.2.13):** when the user has 2FA enabled the login is NOT complete — the answer is `{ twofa_required: true, pending_token, username }` (200, no session); when the policy requires 2FA and the user has none, the answer is `{ twofa_setup_required: true, pending_token, username }` (200, no session). See "Two-factor authentication" below for the state machine. |
+| `POST /api/v1/auth/login/2fa` | — | Second login step (0.2.13): `{ pending_token, code }` → full user record (the login completes). The code is the 6-digit TOTP code, or an 8-digit backup code (consumed on use). Wrong code → 401; 5 failed codes per username per 10 minutes → 429. A pending login that already completed or expired → 401; if 2FA was disabled between the steps the answer is 403 (fail closed). |
+| `POST /api/v1/auth/2fa/setup/start` | `two-factor:update` | Start the 2FA setup for the identity user (0.2.13): generates a fresh TOTP secret, stores it as a pending setup (10 min TTL, never persisted) → `{ otpauth_url, secret }`. The `otpauth_url` is the `otpauth://totp/<issuer>:<username>?secret=…&issuer=…&algorithm=SHA1&digits=6&period=30` URL for the QR code; `secret` is the base32 key for manual entry. The secret is NOT stored in `users.db` until the setup is confirmed. |
+| `POST /api/v1/auth/2fa/setup/confirm` | `two-factor:update` | Confirm the setup (0.2.13): `{ code }` → `{ enabled: true, backup_codes: [...] }` (10 fresh backup codes, shown once). The secret is encrypted and stored, `totp_enabled` is set, the old backup codes (if any) are replaced. Wrong code → 401; no setup in progress → 400. After a successful confirm Express revokes the user's other sessions (the current one stays). |
+| `POST /api/v1/auth/2fa/setup/start-pending` | — | Start the FORCED setup at login (0.2.13): `{ pending_token }` → `{ otpauth_url, secret }`. No session needed — the pending token (issued by `/login` after the password was verified) is the credential. Same 10-minute pending setup as above. |
+| `POST /api/v1/auth/2fa/setup/confirm-pending` | — | Confirm the forced setup AND complete the login (0.2.13): `{ pending_token, code }` → full user record + `{ backup_codes: [...] }`. Wrong code → 401; 5 failed codes per username per 10 minutes → 429. |
+| `POST /api/v1/auth/2fa/disable` | `two-factor:update` | Disable 2FA (0.2.13): `{ password, code }` → `{ disabled: true }`. Needs BOTH factors — the current password AND a valid TOTP code (or a backup code, consumed on use) — because disabling removes a security control. Clears the secret, the flag and all backup codes. After a successful disable Express revokes the user's other sessions (the current one stays). |
+| `POST /api/v1/auth/2fa/backup-codes` | `two-factor:update` | Regenerate backup codes (0.2.13): `{ code }` → `{ backup_codes: [...] }` (10 fresh codes, shown once; the old ones die). The code must be a TOTP code — a backup code cannot mint new backup codes (403). |
 | `POST /api/v1/auth/change-password` | `password:update` | `{ current_password, new_password }` → `{ password_changed: true }`. Own account only. One of the two routes allowed while a first-login change is pending (the other is `PATCH /api/v1/account/email`). |
 | `POST /api/v1/auth/forgot-password-request` | — | `{ email }` → `{ request_received: true, smtp_configured }`. Same response for known/unknown addresses (no enumeration). When SMTP is configured and the address belongs to a user, a one-time reset token is created and mailed. Rate-limited: 5 per address per 10 minutes. |
 | `GET /api/v1/auth/smtp-status` | — | `{ configured, password_set, host, port, from, secure, user }` — never the password. Agent token only. |
@@ -241,7 +255,7 @@ agent token **and** a signed identity with the listed permission.
 | `POST /api/v1/settings/smtp-password` | `settings:write` | `{ password }` → `{ password_set }`. Stores the password in `<base>/smtp-password` (mode 600); an empty password deletes the file. Never returns the value. |
 | `POST /api/v1/settings/test-email` | `settings:write` | `{ to? }` → `{ sent: true, to }`. Sends a test mail to the superadmin's own e-mail (or `to`). Rate-limited: 5 per user per 10 minutes. |
 | `GET /api/v1/dashboard` | `dashboard:read` | Read-only status summary (server state, client counts, recent clients, doctor issues). No private keys. |
-| `GET /api/v1/account` | `account:read` | Own profile only (identity user). |
+| `GET /api/v1/account` | `account:read` | Own profile only (identity user). Includes `twofa_enabled`, `twofa_required` (whether the policy requires 2FA for this user) and `twofa_backup_codes_left`. |
 | `PATCH /api/v1/account/profile` | `profile:update` | `{ display_name }` — own account only. |
 | `PATCH /api/v1/account/username` | `profile:update` | `{ username }` — own account only. Same validation as on creation, unique across users. The `is_master` flag follows the row, never the name. The caller's identity token is bound to the old username — other sessions of the renamed user fail closed on their next agent call. |
 | `PATCH /api/v1/account/email` | `email:update` | `{ email }` — own account only, validated, unique, never empty. Also allowed while a first-login change is pending. |
@@ -271,6 +285,79 @@ missing permission → 403 `forbidden`; identity problems → 403
 (`invalid_identity`, `identity_expired`, `identity_revoked`) or
 503 `identity_unavailable` when the signing secret cannot be read
 (fail-closed).
+
+### Two-factor authentication (0.2.13)
+
+TOTP (RFC 6238: SHA1, 30-second step, 6 digits, ±1 step window
+for clock skew), implemented dependency-free in
+`agent/lib/totp.js` (Node `crypto` HMAC). Backup codes: 10 per
+user, 8 digits, displayed `XXXX-XXXX`, stored as SHA-256 hashes
+in `users.db` (`totp_backup_codes`), one-time use — consumed
+(deleted) on use. The TOTP secret is stored **encrypted**
+(AES-256-GCM, key file `<base>/totp-key`, 32 random bytes, mode
+600, created on first use and never overwritten; a wrong-length
+key file fails closed instead of orphaning the secrets) in
+`users.db` (`users.totp_secret`, format
+`totp-v1$<iv hex>$<ciphertext hex>$<tag hex>`), with
+`totp_enabled` and `totp_enabled_at` beside it. Secrets, codes
+and backup codes are never logged and never appear in audit log
+details. See `docs/SECURITY.md` for the full storage and
+recovery story.
+
+**Login state machine — the contract for clients (including the
+Android app):** `POST /api/v1/auth/login` returns one of three
+shapes, all HTTP 200:
+
+1. Full login: `{ user_id, username, role, must_change_password,
+   twofa_enabled, twofa_required }` — the login is complete,
+   Express signs the session.
+2. Second factor required: `{ twofa_required: true,
+   pending_token, username }` — the password was correct, but
+   the user has 2FA enabled. No session exists yet. Complete
+   with `POST /api/v1/auth/login/2fa { pending_token, code }`
+   (TOTP code, or a backup code — consumed on use) → full user
+   record.
+3. Setup required: `{ twofa_setup_required: true, pending_token,
+   username }` — the password was correct, the policy requires
+   2FA for this user, and none is set up. No session exists
+   yet, and there is **no skip**. Complete with
+   `POST /api/v1/auth/2fa/setup/start-pending { pending_token }`
+   → `{ otpauth_url, secret }` (show the QR code / manual key),
+   then `POST /api/v1/auth/2fa/setup/confirm-pending
+   { pending_token, code }` → full user record + backup codes
+   (show them once).
+
+The `pending_token` is a random 32-byte token, single use, 5
+minutes TTL, held in memory only (never persisted) — it is
+useless without the second factor, and a login only counts
+(`last_login_at`) once the second step or the forced setup
+succeeds. Wrong credentials → 401 (from the password step);
+wrong code → 401; 5 failed TOTP codes per username per 10
+minutes → 429 (same limit as failed logins).
+
+**Policy (superadmin, Settings → Security, stored as
+`TWOFA_POLICY` / `TWOFA_REQUIRED_ROLES` in `installer.conf`,
+agent-owned, effective immediately, no restart):** `optional`
+(default — 2FA is per-user, existing behaviour unchanged),
+`required-all` (every user must set up 2FA at their next
+login), `required-roles` (only the listed roles must — the GUI
+offers the four standard roles as checkboxes, unknown role
+tokens are preserved on round-trip). Enforcement is Dual-Check:
+Express checks first (UX/early response), the agent re-checks
+authoritatively on every login — Express alone never decides.
+`GET /api/v1/account` reports `twofa_required` for the
+identity user so the GUI can show the requirement.
+
+**Sessions:** enabling or disabling 2FA revokes the user's
+OTHER sessions — they must log in again (with the new second
+factor); the session that changed the setting keeps working.
+When the policy flips to required, existing sessions keep
+working until their next login — no forced re-auth (the user
+cannot be locked out of a running session; the requirement
+bites at login, where the forced setup has no skip). A
+`wireguard user 2fa reset <username> --yes` CLI recovery
+exists for a lost authenticator device (see `docs/CLI.md`);
+the CLI refuses without `--yes`.
 
 ### Input validation
 

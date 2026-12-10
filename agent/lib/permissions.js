@@ -19,10 +19,10 @@
 // tomorrow is automatically included for superadmin, and for no
 // one else.
 //
-// Canonical permission list (27) — the same list is documented in
+// Canonical permission list (28) — the same list is documented in
 // docs/SECURITY.md; do not invent synonyms:
 //   auth:login, dashboard:read, account:read, profile:update,
-//   email:update, password:update,
+//   email:update, password:update, two-factor:update,
 //   users:read, users:create, users:update, users:delete,
 //   users:reset-password,
 //   clients:read, clients:create, clients:delete, clients:export,
@@ -40,10 +40,16 @@
 // The agent route declares the sessions permission; the handler
 // enforces the scope. See docs/ARCHITECTURE.md.
 //
+// Two-factor authentication (0.2.13): `two-factor:update`
+// guards the own-account 2FA setup/disable/backup-codes routes.
+// Every role holds it (like password:update) — the scope is
+// structural (own account only), never another user's.
+//
 // Standard roles (the only four seeded by default):
 //   user       - log in, see the dashboard (read-only status view),
 //                manage ONLY their own account (profile, e-mail,
-//                password, own sessions). Nothing else.
+//                password, two-factor authentication, own sessions).
+//                Nothing else.
 //   manager    - everything `user` has, PLUS users:* (manage ALL
 //                users) AND clients:* (manage WireGuard peers).
 //                No server, no settings.
@@ -59,7 +65,7 @@
 // a peer never creates a login, and a user is never a peer.
 const PERMISSIONS = [
   'auth:login', 'dashboard:read', 'account:read', 'profile:update',
-  'email:update', 'password:update',
+  'email:update', 'password:update', 'two-factor:update',
   'users:read', 'users:create', 'users:update', 'users:delete',
   'users:reset-password',
   'clients:read', 'clients:create', 'clients:delete', 'clients:export',
@@ -71,7 +77,7 @@ const PERMISSIONS = [
 
 const USER_PERMISSIONS = [
   'auth:login', 'dashboard:read', 'account:read', 'profile:update',
-  'email:update', 'password:update',
+  'email:update', 'password:update', 'two-factor:update',
   'sessions:read', 'sessions:revoke',
 ];
 

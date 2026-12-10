@@ -30,6 +30,7 @@ const PUBLIC_KEYS = [
   'AGENT_BIND', 'AGENT_PORT', 'GUI_BIND', 'GUI_PORT',
   'APP_TITLE', 'APP_URL', 'TRUST_PROXY',
   'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_FROM', 'SMTP_SECURE',
+  'TWOFA_POLICY', 'TWOFA_REQUIRED_ROLES',
 ];
 
 function settingsRouter(config, agentToken, sessionSecret) {

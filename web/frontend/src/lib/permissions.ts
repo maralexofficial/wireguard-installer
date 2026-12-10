@@ -16,6 +16,7 @@ const USER_PERMISSIONS = [
   "profile:update",
   "email:update",
   "password:update",
+  "two-factor:update",
 ];
 
 export const ROLE_PERMISSIONS: Record<string, string[]> = {

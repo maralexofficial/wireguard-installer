@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { api, ApiError, type GuiSession } from "../lib/api";
+import { api, ApiError, type Account, type GuiSession } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { PageHeader } from "../components/Layout";
 import { SessionList } from "../components/SessionList";
@@ -12,6 +12,10 @@ import { useToast } from "../components/Toast";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import { Field, FieldLabel } from "../components/ui/field";
+import { Input } from "../components/ui/input";
+import { Spinner } from "../components/ui/spinner";
+import { TwoFactorSetup, BackupCodesView } from "../components/TwoFactorSetup";
 
 // SecurityPage: the logged-in user's OWN security — every role
 // reaches it (route guard: account:read, same as /account).
@@ -32,9 +36,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 //   wiederholen!") — the /change-password PAGE stays untouched,
 //   the first-login gate depends on it; the modal is only a
 //   second entry point for voluntary changes from here.
-// - Zwei-Faktor-Authentifizierung: NOT built in this version —
-//   the tab holds only a short "in Vorbereitung" note. No fake
-//   controls, no fake toggles; 2FA will be built here later.
+// - Zwei-Faktor-Authentifizierung (0.2.13, TOTP): the real
+//   tab — status (enabled/disabled, required by policy or
+//   optional), setup wizard (QR + manual key + code confirm,
+//   backup codes shown once), disable (password + code) and
+//   backup-code regeneration (TOTP code). Status comes from
+//   GET /api/account (agent), never from the session payload.
 type SecurityTab = "sessions" | "password" | "twoFactor";
 
 export function SecurityPage() {
@@ -58,6 +65,35 @@ export function SecurityPage() {
   const [revokeSessionBusy, setRevokeSessionBusy] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
 
+  // Two-factor state (0.2.13): the account record carries
+  // twofa_enabled / twofa_required / twofa_backup_codes_left.
+  const [account, setAccount] = useState<Account | null>(null);
+  const [twofaError, setTwofaError] = useState<string | null>(null);
+  const [settingUp, setSettingUp] = useState(false);
+  const [disabling, setDisabling] = useState(false);
+  const [disablePassword, setDisablePassword] = useState("");
+  const [disableCode, setDisableCode] = useState("");
+  const [disableBusy, setDisableBusy] = useState(false);
+  const [disableError, setDisableError] = useState<string | null>(null);
+  const [regenerating, setRegenerating] = useState(false);
+  const [regenCode, setRegenCode] = useState("");
+  const [regenBusy, setRegenBusy] = useState(false);
+  const [regenError, setRegenError] = useState<string | null>(null);
+  const [newBackupCodes, setNewBackupCodes] = useState<string[] | null>(null);
+
+  const loadAccount = useCallback(async () => {
+    try {
+      setAccount(await api.account());
+    } catch (e) {
+      setTwofaError(e instanceof Error ? e.message : t("twoFactor.loadingFailed"));
+    }
+  }, [t]);
+
+  // The wizard's callbacks must be stable (it calls start() in
+  // an effect); the api methods are module-level functions.
+  const startSetup = useCallback(() => api.twofaSetupStart(), []);
+  const confirmSetup = useCallback((code: string) => api.twofaSetupConfirm(code), []);
+
   const ALL_TABS: TabItem[] = [
     { id: "sessions", label: t("tabs.sessions") },
     { id: "password", label: t("tabs.password") },
@@ -75,6 +111,46 @@ export function SecurityPage() {
   useEffect(() => {
     loadSessions();
   }, [loadSessions]);
+
+  useEffect(() => {
+    if (tab === "twoFactor") loadAccount();
+  }, [tab, loadAccount]);
+
+  async function onDisableSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setDisableError(null);
+    setDisableBusy(true);
+    try {
+      await api.twofaDisable(disablePassword, disableCode.trim());
+      toast.success(t("twoFactor.disableSuccess"));
+      setDisabling(false);
+      setDisablePassword("");
+      setDisableCode("");
+      await loadAccount();
+    } catch (err) {
+      setDisableError(err instanceof ApiError ? err.message : t("twoFactor.disableFailed"));
+    } finally {
+      setDisableBusy(false);
+    }
+  }
+
+  async function onRegenSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setRegenError(null);
+    setRegenBusy(true);
+    try {
+      const result = await api.twofaRegenerateBackupCodes(regenCode.trim());
+      toast.success(t("twoFactor.regenerateSuccess"));
+      setRegenerating(false);
+      setRegenCode("");
+      setNewBackupCodes(result.backup_codes);
+      await loadAccount();
+    } catch (err) {
+      setRegenError(err instanceof ApiError ? err.message : t("twoFactor.regenerateFailed"));
+    } finally {
+      setRegenBusy(false);
+    }
+  }
 
   async function onRevokeSession() {
     if (!revokeSession) return;
@@ -144,7 +220,155 @@ export function SecurityPage() {
             <CardTitle>{t("twoFactor.title")}</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
-            <p className="text-sm text-gray-500 dark:text-gray-400">{t("twoFactor.comingSoon")}</p>
+            {twofaError && (
+              <Alert variant="destructive">
+                <AlertDescription>{twofaError}</AlertDescription>
+              </Alert>
+            )}
+            {!account && !twofaError && (
+              <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
+                <Spinner className="h-4 w-4" />
+              </div>
+            )}
+            {account && (
+              <>
+                <p className="text-sm text-gray-500 dark:text-gray-400">
+                  {account.twofa_enabled ? t("twoFactor.statusEnabled") : t("twoFactor.statusDisabled")}
+                </p>
+                <p className="text-sm text-gray-500 dark:text-gray-400">
+                  {account.twofa_required ? t("twoFactor.statusRequired") : t("twoFactor.statusOptional")}
+                </p>
+                {account.twofa_enabled && (
+                  <p className="text-sm text-gray-500 dark:text-gray-400">
+                    {t("twoFactor.backupCodesLeft", { count: account.twofa_backup_codes_left })}
+                  </p>
+                )}
+                {newBackupCodes && <BackupCodesView codes={newBackupCodes} onDone={() => setNewBackupCodes(null)} />}
+                {!account.twofa_enabled && !settingUp && (
+                  <div>
+                    <Button type="button" onClick={() => setSettingUp(true)}>
+                      {t("twoFactor.enableButton")}
+                    </Button>
+                  </div>
+                )}
+                {!account.twofa_enabled && settingUp && (
+                  <TwoFactorSetup
+                    start={startSetup}
+                    confirm={confirmSetup}
+                    onDone={() => {
+                      setSettingUp(false);
+                      loadAccount();
+                    }}
+                    onCancel={() => setSettingUp(false)}
+                  />
+                )}
+                {account.twofa_enabled && !disabling && !regenerating && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" variant="outline" onClick={() => setDisabling(true)}>
+                      {t("twoFactor.disableSubmit")}
+                    </Button>
+                    <Button type="button" variant="outline" onClick={() => setRegenerating(true)}>
+                      {t("twoFactor.regenerateSubmit")}
+                    </Button>
+                  </div>
+                )}
+                {account.twofa_enabled && disabling && (
+                  <form onSubmit={onDisableSubmit} className="flex flex-col gap-4">
+                    <p className="text-sm font-medium text-gray-900 dark:text-white">{t("twoFactor.disableTitle")}</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">{t("twoFactor.disableDescription")}</p>
+                    {disableError && (
+                      <Alert variant="destructive">
+                        <AlertDescription>{disableError}</AlertDescription>
+                      </Alert>
+                    )}
+                    <Field>
+                      <FieldLabel htmlFor="twofa-disable-password">{t("twoFactor.disablePassword")}</FieldLabel>
+                      <Input
+                        id="twofa-disable-password"
+                        type="password"
+                        autoComplete="current-password"
+                        value={disablePassword}
+                        onChange={(e) => setDisablePassword(e.target.value)}
+                        required
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="twofa-disable-code">{t("twoFactor.disableCode")}</FieldLabel>
+                      <Input
+                        id="twofa-disable-code"
+                        type="text"
+                        autoComplete="one-time-code"
+                        inputMode="numeric"
+                        value={disableCode}
+                        onChange={(e) => setDisableCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
+                        placeholder="123456"
+                        required
+                      />
+                    </Field>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="submit"
+                        disabled={disableBusy || !disablePassword || (disableCode.length !== 6 && disableCode.length !== 8)}
+                      >
+                        {t("twoFactor.disableSubmit")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setDisabling(false);
+                          setDisablePassword("");
+                          setDisableCode("");
+                          setDisableError(null);
+                        }}
+                      >
+                        {t("twoFactor.cancel")}
+                      </Button>
+                    </div>
+                  </form>
+                )}
+                {account.twofa_enabled && regenerating && (
+                  <form onSubmit={onRegenSubmit} className="flex flex-col gap-4">
+                    <p className="text-sm font-medium text-gray-900 dark:text-white">{t("twoFactor.regenerateTitle")}</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">{t("twoFactor.regenerateDescription")}</p>
+                    {regenError && (
+                      <Alert variant="destructive">
+                        <AlertDescription>{regenError}</AlertDescription>
+                      </Alert>
+                    )}
+                    <Field>
+                      <FieldLabel htmlFor="twofa-regen-code">{t("twoFactor.regenerateCode")}</FieldLabel>
+                      <Input
+                        id="twofa-regen-code"
+                        type="text"
+                        autoComplete="one-time-code"
+                        inputMode="numeric"
+                        value={regenCode}
+                        onChange={(e) => setRegenCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 6))}
+                        placeholder="123456"
+                        required
+                      />
+                    </Field>
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="submit" disabled={regenBusy || regenCode.length !== 6}>
+                        {t("twoFactor.regenerateSubmit")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setRegenerating(false);
+                          setRegenCode("");
+                          setRegenError(null);
+                        }}
+                      >
+                        {t("twoFactor.cancel")}
+                      </Button>
+                    </div>
+                  </form>
+                )}
+              </>
+            )}
           </CardContent>
         </Card>
       )}

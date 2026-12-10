@@ -105,7 +105,19 @@ Login (`POST /api/auth/login`) is verified by the agent against
 `users.db` (scrypt hashes, 5 failed attempts / 10 min → 429).
 On success Express issues an HMAC-signed session cookie
 (`wg_session`, httpOnly, SameSite=Lax, 8 h, no server-side
-session store). For every agent call Express signs a **fresh**
+session store). **Two-factor authentication (0.2.13):** when
+the user has 2FA enabled, the password step answers
+`{ twofa_required: true, pending_token }` (200, no cookie) and
+the login page asks for the TOTP code (or a backup code) —
+`POST /api/auth/login/2fa` completes the login and only then
+is the cookie issued. When the policy requires 2FA and the
+user has none, the answer is
+`{ twofa_setup_required: true, pending_token }` and the login
+page runs the forced setup (QR + manual key + code confirm,
+backup codes shown once) — no skip. Failed TOTP codes share
+the login rate limit (5 per username / 10 min → 429). The
+full login state machine is documented in `docs/AGENT.md`. For
+every agent call Express signs a **fresh**
 short-lived identity token (15 min, HMAC with the shared
 secret) and sends it as `X-Agent-Identity` together with the
 agent token. The agent verifies the signature itself, re-loads
@@ -118,11 +130,11 @@ Express reuses — one source of truth):
 
 The agent checks PERMISSIONS, never roles (see
 `agent/lib/permissions.js` and `docs/SECURITY.md` for the
-canonical list of 25 permissions). Roles are only bundles:
+canonical list of 28 permissions). Roles are only bundles:
 
 | Role | Permissions |
 |---|---|
-| `user` | `auth:login`, `dashboard:read`, `account:read`, `profile:update`, `email:update`, `password:update` — own account only |
+| `user` | `auth:login`, `dashboard:read`, `account:read`, `profile:update`, `email:update`, `password:update`, `sessions:read`, `sessions:revoke`, `two-factor:update` — own account only |
 | `manager` | everything `user` has, plus `users:read/create/update/delete/reset-password` and `clients:read/create/delete/export` |
 | `developer` | everything `user` has, plus `server:read/start/stop/restart/logs/sync/doctor` — server only |
 | `superadmin` | `*` (wildcard: everything) |
@@ -397,9 +409,18 @@ Zwei-Faktor-Authentifizierung.
   first-login force was removed in 0.2.11; the dashboard warns
   instead); the modal is only a second entry point for voluntary
   changes from `/security`.
-- **Zwei-Faktor-Authentifizierung:** not built yet — the tab
-  holds only a clearly-marked "in Vorbereitung" note. No
-  fake controls; 2FA will be built here later.
+- **Zwei-Faktor-Authentifizierung (0.2.13, TOTP):** the real
+  tab — status (enabled/disabled; required by the policy or
+  optional), setup wizard (QR code + manual key + code confirm;
+  backup codes shown once, 10 codes), disable (current password
+  + valid code — both factors, because disabling removes a
+  security control) and backup-code regeneration (TOTP code
+  only — a backup code cannot mint new backup codes). Enabling
+  or disabling revokes the user's other sessions (the current
+  one stays). Status comes from `GET /api/account` (agent),
+  never from the session payload. See `docs/SECURITY.md` and
+  `docs/AGENT.md` for storage, policy and the login state
+  machine.
 
 ### Settings (`/settings`, superadmin writes)
 
@@ -565,8 +586,8 @@ visible.
 | `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). Details renders as a real table since 0.2.9 (Eigenschaft \| Wert header, horizontally scrollable on mobile, values whitespace-nowrap so the endpoint never wraps letter by letter; the agent-bind note is a second line inside its value cell). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
 | `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. Each row expands to that user's GUI sessions (0.2.10, `sessions:read` / `revoke`). | `users:read` / `create` / `update` / `delete` / `reset-password` |
 | `/account` | Own account in tabs (Profil \| E-Mail \| Darstellung, 0.2.11): username, display name, e-mail. Appearance (theme + language, moved from the topbar in 0.2.10, Darstellung tab since 0.2.11). Every role. | `account:read` / `profile:update` / `email:update` |
-| `/security` | Own security in tabs (Sitzungen \| Passwort \| Zwei-Faktor-Authentifizierung, 0.2.11): own GUI sessions with per-session logout, password-change button (opens the stepped modal), 2FA tab is a coming-soon note only. Every role. | `account:read` / `password:update` / `sessions:read` / `sessions:revoke` |
-| `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance. The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. Language switcher. | `settings:read` / `settings:write` |
+| `/security` | Own security in tabs (Sitzungen \| Passwort \| Zwei-Faktor-Authentifizierung, 0.2.11; real 2FA tab since 0.2.13): own GUI sessions with per-session logout, password-change button (opens the stepped modal), 2FA setup/disable/backup codes. Every role. | `account:read` / `password:update` / `sessions:read` / `sessions:revoke` / `two-factor:update` |
+| `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance, Security (0.2.13: the 2FA policy — optional / required for all / required per role). The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. Language switcher. | `settings:read` / `settings:write` |
 
 Destructive actions (revoke, server restart, user delete) need
 an explicit confirm in the UI (type `YES`, like the CLI) and
@@ -691,7 +712,7 @@ current password, step 2 new password, step 3 repeat; same
 rules and same success flow as the `/change-password` page,
 which stays untouched for the first-login gate),
 Zwei-Faktor-Authentifizierung (coming-soon
-note only — 2FA is not built yet, no fake controls). The
+note only — the real 2FA tab was built in 0.2.13). The
 `/users` expandable session rows are untouched. New i18n
 namespace `security.json` (de/en/ru) and `tabs.*` keys in
 `account.json`; `sessions.*` + `password.*` moved out of

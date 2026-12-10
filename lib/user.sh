@@ -155,7 +155,38 @@ user_delete() {
     _user_cli delete "$username"
 }
 
-# user_cmd <create|list|set-role|set-email|create-role|list-roles|reset-password|delete>: dispatch for `wireguard user ...`.
+# user_2fa <status|reset> <username> [--yes]: two-factor
+# authentication recovery (0.2.13). `status` shows whether a
+# user has 2FA enabled and whether the policy requires it;
+# `reset` disables 2FA completely (lost authenticator device)
+# and needs the explicit --yes — it removes a security control.
+user_2fa() {
+    _require_gui || return 1
+    local sub="${1:-}" username="${2:-}" yes=""
+    shift 2 || true
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            "") shift ;;
+            --yes) yes="--yes"; shift ;;
+            *) log_error "Unknown option for wireguard user 2fa: $1"; return 1 ;;
+        esac
+    done
+    [[ "$sub" == "status" || "$sub" == "reset" ]] || {
+        log_error "Usage: wireguard user 2fa status <username>|2fa reset <username> --yes"
+        return 1
+    }
+    [[ -n "$username" ]] || {
+        log_error "Usage: wireguard user 2fa status <username>|2fa reset <username> --yes"
+        return 1
+    }
+    if [[ -n "$yes" ]]; then
+        _user_cli 2fa "$sub" "$username" --yes
+    else
+        _user_cli 2fa "$sub" "$username"
+    fi
+}
+
+# user_cmd <create|list|set-role|set-email|create-role|list-roles|reset-password|delete|2fa>: dispatch for `wireguard user ...`.
 user_cmd() {
     case "${1:-}" in
         create) shift; user_create "$@" ;;
@@ -166,6 +197,7 @@ user_cmd() {
         list-roles) user_list_roles ;;
         reset-password) user_reset_password "${2:-}" ;;
         delete) user_delete "${2:-}" ;;
-        *) log_error "Unknown user command: ${1:-} (expected create|list|set-role|set-email|create-role|list-roles|reset-password|delete)"; return 1 ;;
+        2fa) shift; user_2fa "$@" ;;
+        *) log_error "Unknown user command: ${1:-} (expected create|list|set-role|set-email|create-role|list-roles|reset-password|delete|2fa)"; return 1 ;;
     esac
 }

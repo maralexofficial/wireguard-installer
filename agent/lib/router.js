@@ -47,13 +47,19 @@
 //
 // No direct agent call without a signed identity is accepted,
 // except /health (unauthenticated) and the entry points
-// POST /api/v1/auth/login, POST /api/v1/auth/reset-password,
+// POST /api/v1/auth/login, POST /api/v1/auth/login/2fa,
+// POST /api/v1/auth/2fa/setup/start-pending,
+// POST /api/v1/auth/2fa/setup/confirm-pending,
+// POST /api/v1/auth/reset-password,
 // POST /api/v1/auth/forgot-password-request and
 // GET /api/v1/auth/smtp-status (agent token only — they are how
 // a user proves themselves, or asks for a reset, in the first
-// place). Internal CLI admin commands (wireguard user ...,
-// wireguard agent token-*) run as root locally and are separate; they
-// never go through HTTP.
+// place). The login/2fa + setup-pending entry points take a
+// pending login token (issued by /login after the password was
+// verified, 5 minutes, single use) instead of an identity — the
+// user has no session yet at that point. Internal CLI admin
+// commands (wireguard user ..., wireguard agent token-*) run as
+// root locally and are separate; they never go through HTTP.
 //
 // Login brute-force guard: 5 failed logins per username within
 // 10 minutes -> 429. Kept in memory only.
@@ -63,6 +69,7 @@ const { hasPermission } = require('./permissions');
 const { verifyIdentity, loadIdentitySecret } = require('./identity');
 const { audit } = require('./audit');
 const users = require('./users');
+const totp = require('./totp');
 const settings = require('./settings');
 const mail = require('./mail');
 const handlers = require('./handlers');
@@ -156,9 +163,35 @@ function sendError(res, status, code, message) {
 //                    (the Express session registry) the agent does
 //                    not own. No permission declared: it returns
 //                    only the caller's own record.
+//   two-factor     - POST /api/v1/auth/login/2fa (no identity —
+//                    pending login token, see lib/totp.js),
+//                    POST /api/v1/auth/2fa/setup/start|confirm,
+//                    disable, backup-codes (identity +
+//                    two-factor:update, own account only), and the
+//                    pending-token setup pair
+//                    setup/start-pending|confirm-pending (no
+//                    identity — the pending login token proves
+//                    the password was just verified). The login
+//                    state machine (0.2.13, documented in
+//                    docs/AGENT.md for the Android app): password
+//                    ok + 2FA enabled -> { twofa_required: true,
+//                    pending_token }; password ok + policy
+//                    requires 2FA + none set up ->
+//                    { twofa_setup_required: true, pending_token };
+//                    otherwise the full user record. The second
+//                    step (login/2fa) and the forced setup
+//                    (confirm-pending) complete the login and
+//                    return the full user record.
 const ROUTES = [
   { method: 'GET', pattern: /^\/health$/, permission: null, identity: false, handler: (ctx) => ({ status: 'ok', version: ctx.config.VERSION }) },
   { method: 'POST', pattern: /^\/api\/v1\/auth\/login$/, permission: null, identity: false, handler: 'login' },
+  { method: 'POST', pattern: /^\/api\/v1\/auth\/login\/2fa$/, permission: null, identity: false, handler: 'loginTwoFa' },
+  { method: 'POST', pattern: /^\/api\/v1\/auth\/2fa\/setup\/start$/, permission: 'two-factor:update', identity: true, handler: 'twoFaSetupStart' },
+  { method: 'POST', pattern: /^\/api\/v1\/auth\/2fa\/setup\/confirm$/, permission: 'two-factor:update', identity: true, handler: 'twoFaSetupConfirm' },
+  { method: 'POST', pattern: /^\/api\/v1\/auth\/2fa\/setup\/start-pending$/, permission: null, identity: false, handler: 'twoFaSetupStartPending' },
+  { method: 'POST', pattern: /^\/api\/v1\/auth\/2fa\/setup\/confirm-pending$/, permission: null, identity: false, handler: 'twoFaSetupConfirmPending' },
+  { method: 'POST', pattern: /^\/api\/v1\/auth\/2fa\/disable$/, permission: 'two-factor:update', identity: true, handler: 'twoFaDisable' },
+  { method: 'POST', pattern: /^\/api\/v1\/auth\/2fa\/backup-codes$/, permission: 'two-factor:update', identity: true, handler: 'twoFaBackupCodes' },
   { method: 'GET', pattern: /^\/api\/v1\/auth\/me$/, permission: null, identity: true, handler: 'getMe' },
   { method: 'POST', pattern: /^\/api\/v1\/auth\/change-password$/, permission: 'password:update', identity: true, handler: 'changePassword' },
   { method: 'POST', pattern: /^\/api\/v1\/auth\/reset-password$/, permission: null, identity: false, handler: 'resetPassword' },
@@ -271,20 +304,270 @@ async function handleLogin(ctx, body) {
       await audit(ctx.config, 'forbidden', username, 'permission=auth:login', ctx.fingerprint);
       throw new ApiError(403, 'forbidden', 'This account may not log in.');
     }
-    // First login of the initial superadmin: log the example
-    // credentials once (see lib/users.js) — whichever happens
-    // first, this login or an agent start.
-    if (result.username === users.INITIAL_SUPERADMIN_USER && result.must_change_password) {
-      await users.maybeLogInitialSuperadmin(ctx.config);
+    // Two-factor authentication (0.2.13): a password alone is NOT
+    // a login when 2FA is enabled or required for this user. The
+    // caller gets a pending token and completes the login with a
+    // code (POST /api/v1/auth/login/2fa) or, when the policy
+    // requires 2FA and none is set up, with a forced setup
+    // (POST /api/v1/auth/2fa/setup/start-pending +
+    // confirm-pending). Nothing is recorded yet — the login only
+    // counts once the second factor (or the forced setup) is done.
+    const twofaState = await users.getTotpState(ctx.config, username);
+    if (twofaState.enabled) {
+      const pending = totp.createPendingLogin(username);
+      return { twofa_required: true, pending_token: pending.token, username: result.username };
     }
-    // Stamp the login time (best effort — never blocks the login).
-    await users.recordLoginAt(ctx.config, username);
-    return result;
+    if (totp.twofaRequiredForUser(ctx.config, result)) {
+      const pending = totp.createPendingLogin(username);
+      return { twofa_setup_required: true, pending_token: pending.token, username: result.username };
+    }
+    return completeLogin(ctx, username);
   } catch (e) {
     if (e instanceof ApiError) throw e;
     recordLoginFailure(username);
     throw new ApiError(401, 'invalid_credentials', 'Invalid username or password.');
   }
+}
+
+// completeLogin(ctx, username): finish a login — the first login
+// of the initial superadmin logs the reminder once, the login
+// time is stamped, and the full user record is returned (with
+// the 2FA state the frontend needs). Called by handleLogin and
+// by the two second-factor completions (login/2fa,
+// setup/confirm-pending) — a login only counts here, never at
+// the password step alone.
+async function completeLogin(ctx, username) {
+  const user = await users.getUser(ctx.config, username);
+  if (!user) throw new ApiError(401, 'invalid_credentials', 'Invalid username or password.');
+  if (user.username === users.INITIAL_SUPERADMIN_USER && user.must_change_password) {
+    await users.maybeLogInitialSuperadmin(ctx.config);
+  }
+  // Stamp the login time (best effort — never blocks a login).
+  await users.recordLoginAt(ctx.config, username);
+  return {
+    user_id: user.id,
+    username: user.username,
+    role: user.role,
+    email: user.email,
+    must_change_password: user.must_change_password,
+    first_login_skipped: user.first_login_skipped,
+    twofa_enabled: Boolean(user.totp_enabled),
+    twofa_required: totp.twofaRequiredForUser(ctx.config, user),
+  };
+}
+
+// handleLoginTwoFa(ctx, body): the second login step —
+// POST /api/v1/auth/login/2fa { pending_token, code }. The code
+// is a 6-digit TOTP code or an 8-digit backup code (consumed on
+// use). On success the pending token is consumed and the login
+// completes (full user record). On failure the pending token
+// stays valid until expiry so the user can retry — but failed
+// codes are rate-limited per username (5 per 10 minutes -> 429).
+// When 2FA was disabled between the two steps (CLI reset), the
+// pending login is dead: fail closed, never fall through to a
+// password-only login.
+async function handleLoginTwoFa(ctx, body) {
+  const pendingToken = body.pending_token;
+  const code = body.code;
+  if (typeof pendingToken !== 'string' || typeof code !== 'string') {
+    throw new ApiError(400, 'invalid_request', 'pending_token and code are required.');
+  }
+  const pending = totp.getPendingLogin(pendingToken);
+  if (!pending) {
+    throw new ApiError(401, 'invalid_pending', 'The login session has expired. Log in again.');
+  }
+  const username = pending.username;
+  if (!totp.totpAllowed(username)) {
+    throw new ApiError(429, 'too_many_attempts', 'Too many failed codes. Try again later.');
+  }
+  const user = await users.getUser(ctx.config, username);
+  if (!user || !user.totp_enabled) {
+    totp.consumePendingLogin(pendingToken);
+    throw new ApiError(401, 'invalid_pending', 'The login session has expired. Log in again.');
+  }
+  const ok = await users.verifyUserCode(ctx.config, user, code);
+  if (!ok) {
+    totp.recordTotpFailure(username);
+    throw new ApiError(401, 'invalid_code', 'Invalid code.');
+  }
+  totp.consumePendingLogin(pendingToken);
+  // The role may have changed between the two steps (5-minute
+  // window) — re-check the login permission, like handleLogin.
+  const permissions = await users.userPermissions(ctx.config, user.role);
+  if (!hasPermission(permissions, 'auth:login')) {
+    await audit(ctx.config, 'forbidden', username, 'permission=auth:login', ctx.fingerprint);
+    throw new ApiError(403, 'forbidden', 'This account may not log in.');
+  }
+  return completeLogin(ctx, username);
+}
+
+// startSetupForUser(config, user): generate a fresh secret and
+// hold it as a pending setup (in-memory, 10 minutes) — it is
+// only written to the database (encrypted) once the user proves
+// it with a valid code. Returns the otpauth:// URL for the QR
+// code and the manual key. The secret is returned once, to the
+// authenticated session that asked for it.
+async function startSetupForUser(config, user) {
+  if (user.totp_enabled) {
+    throw new ApiError(400, 'invalid_request', 'Two-factor authentication is already enabled.');
+  }
+  const secret = totp.generateSecret();
+  totp.createPendingSetup(user.username, secret);
+  return { otpauth_url: totp.otpauthUrl(totp.issuerName(config), user.username, secret), secret };
+}
+
+async function handleTwoFaSetupStart(ctx) {
+  const user = await users.getUser(ctx.config, ctx.identity.username);
+  if (!user) throw new ApiError(404, 'not_found', 'Account not found.');
+  return startSetupForUser(ctx.config, user);
+}
+
+// activateTwoFa(config, username, secret, fingerprint): store the
+// encrypted secret, mark 2FA enabled, mint the backup codes and
+// audit the activation. Shared by the logged-in confirm and the
+// pending-login confirm. Returns the backup codes (plaintext,
+// shown once by the caller).
+async function activateTwoFa(config, username, secret, fingerprint) {
+  const encrypted = totp.encryptSecret(config, secret);
+  await users.setTotpSecret(config, username, encrypted);
+  const user = await users.getUser(config, username);
+  const codes = totp.generateBackupCodes();
+  await users.replaceBackupCodes(config, user.id, codes.hashes);
+  await audit(config, 'two-factor-enabled', username, '', fingerprint);
+  return codes.plain;
+}
+
+async function handleTwoFaSetupConfirm(ctx, body) {
+  const code = body.code;
+  if (typeof code !== 'string') {
+    throw new ApiError(400, 'invalid_request', 'code is required.');
+  }
+  const user = await users.getUser(ctx.config, ctx.identity.username);
+  if (!user) throw new ApiError(404, 'not_found', 'Account not found.');
+  if (user.totp_enabled) {
+    throw new ApiError(400, 'invalid_request', 'Two-factor authentication is already enabled.');
+  }
+  const pending = totp.getPendingSetup(user.username);
+  if (!pending) {
+    throw new ApiError(400, 'invalid_request', 'No two-factor setup in progress. Start the setup again.');
+  }
+  if (!totp.totpAllowed(user.username)) {
+    throw new ApiError(429, 'too_many_attempts', 'Too many failed codes. Try again later.');
+  }
+  if (!totp.verifyTotp(pending.secret, code)) {
+    totp.recordTotpFailure(user.username);
+    throw new ApiError(401, 'invalid_code', 'Invalid code.');
+  }
+  totp.clearPendingSetup(user.username);
+  const backupCodes = await activateTwoFa(ctx.config, user.username, pending.secret, ctx.fingerprint);
+  return { enabled: true, backup_codes: backupCodes };
+}
+
+// handleTwoFaSetupStartPending / handleTwoFaSetupConfirmPending:
+// the forced setup at login — the user has no session yet, so
+// the pending login token (from /login, after the password was
+// verified) is the credential. Confirm-pending also completes
+// the login and returns the full user record plus the backup
+// codes, so Express can sign the session cookie.
+async function handleTwoFaSetupStartPending(ctx, body) {
+  const pending = totp.getPendingLogin(body.pending_token);
+  if (!pending) {
+    throw new ApiError(401, 'invalid_pending', 'The login session has expired. Log in again.');
+  }
+  const user = await users.getUser(ctx.config, pending.username);
+  if (!user) throw new ApiError(401, 'invalid_pending', 'The login session has expired. Log in again.');
+  return startSetupForUser(ctx.config, user);
+}
+
+async function handleTwoFaSetupConfirmPending(ctx, body) {
+  const code = body.code;
+  if (typeof body.pending_token !== 'string' || typeof code !== 'string') {
+    throw new ApiError(400, 'invalid_request', 'pending_token and code are required.');
+  }
+  const pending = totp.getPendingLogin(body.pending_token);
+  if (!pending) {
+    throw new ApiError(401, 'invalid_pending', 'The login session has expired. Log in again.');
+  }
+  const user = await users.getUser(ctx.config, pending.username);
+  if (!user) throw new ApiError(401, 'invalid_pending', 'The login session has expired. Log in again.');
+  if (user.totp_enabled) {
+    totp.consumePendingLogin(body.pending_token);
+    throw new ApiError(400, 'invalid_request', 'Two-factor authentication is already enabled.');
+  }
+  const setup = totp.getPendingSetup(user.username);
+  if (!setup) {
+    throw new ApiError(400, 'invalid_request', 'No two-factor setup in progress. Start the setup again.');
+  }
+  if (!totp.totpAllowed(user.username)) {
+    throw new ApiError(429, 'too_many_attempts', 'Too many failed codes. Try again later.');
+  }
+  if (!totp.verifyTotp(setup.secret, code)) {
+    totp.recordTotpFailure(user.username);
+    throw new ApiError(401, 'invalid_code', 'Invalid code.');
+  }
+  totp.clearPendingSetup(user.username);
+  const backupCodes = await activateTwoFa(ctx.config, user.username, setup.secret, ctx.fingerprint);
+  totp.consumePendingLogin(body.pending_token);
+  const login = await completeLogin(ctx, user.username);
+  return { ...login, backup_codes: backupCodes };
+}
+
+// handleTwoFaDisable(ctx, body): disable 2FA — needs the current
+// password AND a valid code (TOTP or backup code). Both factors,
+// because disabling 2FA removes a security control. Clears the
+// secret and every backup code. Express revokes the user's other
+// sessions afterwards (same as on enable).
+async function handleTwoFaDisable(ctx, body) {
+  const password = body.password;
+  const code = body.code;
+  if (typeof password !== 'string' || typeof code !== 'string') {
+    throw new ApiError(400, 'invalid_request', 'password and code are required.');
+  }
+  const user = await users.getUser(ctx.config, ctx.identity.username);
+  if (!user || !user.totp_enabled) {
+    throw new ApiError(400, 'invalid_request', 'Two-factor authentication is not enabled.');
+  }
+  if (!users.verifyPassword(password, user.password_hash)) {
+    throw new ApiError(401, 'invalid_credentials', 'Current password is wrong.');
+  }
+  if (!totp.totpAllowed(user.username)) {
+    throw new ApiError(429, 'too_many_attempts', 'Too many failed codes. Try again later.');
+  }
+  const ok = await users.verifyUserCode(ctx.config, user, code);
+  if (!ok) {
+    totp.recordTotpFailure(user.username);
+    throw new ApiError(401, 'invalid_code', 'Invalid code.');
+  }
+  await users.clearTotp(ctx.config, user.username);
+  await audit(ctx.config, 'two-factor-disabled', user.username, '', ctx.fingerprint);
+  return { disabled: true };
+}
+
+// handleTwoFaBackupCodes(ctx, body): regenerate the backup codes
+// — needs a valid TOTP code (a backup code cannot mint new
+// backup codes). The old codes die with the regenerate; the new
+// ones are returned once.
+async function handleTwoFaBackupCodes(ctx, body) {
+  const code = body.code;
+  if (typeof code !== 'string') {
+    throw new ApiError(400, 'invalid_request', 'code is required.');
+  }
+  const user = await users.getUser(ctx.config, ctx.identity.username);
+  if (!user || !user.totp_enabled) {
+    throw new ApiError(400, 'invalid_request', 'Two-factor authentication is not enabled.');
+  }
+  if (!totp.totpAllowed(user.username)) {
+    throw new ApiError(429, 'too_many_attempts', 'Too many failed codes. Try again later.');
+  }
+  const secret = user.totp_secret ? totp.decryptSecret(ctx.config, user.totp_secret) : null;
+  if (!secret || !totp.verifyTotp(secret, code)) {
+    totp.recordTotpFailure(user.username);
+    throw new ApiError(401, 'invalid_code', 'Invalid code.');
+  }
+  const codes = totp.generateBackupCodes();
+  await users.replaceBackupCodes(ctx.config, user.id, codes.hashes);
+  await audit(ctx.config, 'two-factor-backup-codes', user.username, '', ctx.fingerprint);
+  return { backup_codes: codes.plain };
 }
 
 // --- own account -----------------------------------------------------------
@@ -294,7 +577,7 @@ async function handleLogin(ctx, body) {
 // another user's account through them — a `user` role can read
 // and change ONLY their own profile, e-mail and password.
 
-function publicProfile(user) {
+async function publicProfile(config, user) {
   return {
     id: user.id, username: user.username, role: user.role,
     email: user.email || null, display_name: user.display_name || null,
@@ -302,13 +585,20 @@ function publicProfile(user) {
     first_login_skipped: user.first_login_skipped,
     is_master: Boolean(user.is_master),
     created_at: user.created_at, last_login_at: user.last_login_at || null,
+    // Two-factor authentication (0.2.13): whether the user has
+    // 2FA enabled, whether the policy requires it for them, and
+    // how many backup codes are left. The secret itself is never
+    // exposed — only these three facts.
+    twofa_enabled: Boolean(user.totp_enabled),
+    twofa_required: totp.twofaRequiredForUser(config, user),
+    twofa_backup_codes_left: await users.countBackupCodes(config, user.id),
   };
 }
 
 async function handleGetAccount(ctx) {
   const user = await users.getUser(ctx.config, ctx.identity.username);
   if (!user) throw new ApiError(404, 'not_found', 'Account not found.');
-  return publicProfile(user);
+  return publicProfile(ctx.config, user);
 }
 
 // handleGetMe: the caller's OWN fresh identity + permissions
@@ -325,7 +615,7 @@ async function handleGetMe(ctx) {
   const user = await users.getUser(ctx.config, ctx.identity.username);
   if (!user) throw new ApiError(404, 'not_found', 'Account not found.');
   const permissions = await users.userPermissions(ctx.config, user.role);
-  return { ...publicProfile(user), permissions };
+  return { ...(await publicProfile(ctx.config, user)), permissions };
 }
 
 async function handleUpdateOwnProfile(ctx, body) {
@@ -673,6 +963,13 @@ async function handle(req, res, config) {
     // 4. Dispatch.
     let result;
     if (route.handler === 'login') result = await handleLogin(ctx, body);
+    else if (route.handler === 'loginTwoFa') result = await handleLoginTwoFa(ctx, body);
+    else if (route.handler === 'twoFaSetupStart') result = await handleTwoFaSetupStart(ctx);
+    else if (route.handler === 'twoFaSetupConfirm') result = await handleTwoFaSetupConfirm(ctx, body);
+    else if (route.handler === 'twoFaSetupStartPending') result = await handleTwoFaSetupStartPending(ctx, body);
+    else if (route.handler === 'twoFaSetupConfirmPending') result = await handleTwoFaSetupConfirmPending(ctx, body);
+    else if (route.handler === 'twoFaDisable') result = await handleTwoFaDisable(ctx, body);
+    else if (route.handler === 'twoFaBackupCodes') result = await handleTwoFaBackupCodes(ctx, body);
     else if (route.handler === 'changePassword') result = await handleChangePassword(ctx, body);
     else if (route.handler === 'resetPassword') result = await handleResetPassword(ctx, body);
     else if (route.handler === 'forgotPasswordRequest') result = await handleForgotPasswordRequest(ctx, body);

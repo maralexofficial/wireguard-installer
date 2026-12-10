@@ -9,6 +9,31 @@ export interface UserInfo {
   role: string;
   email: string;
   must_change_password: boolean;
+  // Two-factor authentication (0.2.13): present on the login
+  // responses (the /me response carries the session payload,
+  // which has no 2FA state — the Security page reads /api/account
+  // instead). Optional because older sessions lack them.
+  twofa_enabled?: boolean;
+  twofa_required?: boolean;
+}
+
+// LoginResult: a password-only login returns the UserInfo; when
+// 2FA is enabled or required, the agent answers with a pending
+// token instead (200, no session yet) — the frontend completes
+// the login with the code (login/2fa) or the forced setup
+// (setup/confirm-pending). See docs/AGENT.md for the contract.
+export type LoginResult =
+  | UserInfo
+  | { twofa_required: true; twofa_setup_required?: false; pending_token: string; username: string }
+  | { twofa_setup_required: true; twofa_required?: false; pending_token: string; username: string };
+
+export interface TwoFactorSetupStart {
+  otpauth_url: string;
+  secret: string;
+}
+
+export interface TwoFactorBackupCodes {
+  backup_codes: string[];
 }
 
 export interface Client {
@@ -63,6 +88,10 @@ export interface Account {
   is_master?: boolean;
   created_at: string;
   last_login_at: string | null;
+  // Two-factor authentication (0.2.13, from the agent).
+  twofa_enabled: boolean;
+  twofa_required: boolean;
+  twofa_backup_codes_left: number;
 }
 
 export interface GuiSession {
@@ -176,7 +205,42 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 export const api = {
   login: (username: string, password: string) =>
-    request<UserInfo>("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+    request<LoginResult>("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  // Second login step (0.2.13): the TOTP code (or a backup code)
+  // for the pending login. Returns the full UserInfo on success.
+  login2fa: (pending_token: string, code: string) =>
+    request<UserInfo>("/api/auth/login/2fa", { method: "POST", body: JSON.stringify({ pending_token, code }) }),
+  // Two-factor setup (0.2.13). The session pair is for the
+  // logged-in user (Security page); the pending pair is the
+  // forced setup at login (no session yet). confirm-pending
+  // completes the login and returns the UserInfo + backup codes.
+  twofaSetupStart: () =>
+    request<TwoFactorSetupStart>("/api/auth/2fa/setup/start", { method: "POST", body: JSON.stringify({}) }),
+  twofaSetupConfirm: (code: string) =>
+    request<{ enabled: boolean } & TwoFactorBackupCodes>("/api/auth/2fa/setup/confirm", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  twofaSetupStartPending: (pending_token: string) =>
+    request<TwoFactorSetupStart>("/api/auth/2fa/setup/start-pending", {
+      method: "POST",
+      body: JSON.stringify({ pending_token }),
+    }),
+  twofaSetupConfirmPending: (pending_token: string, code: string) =>
+    request<UserInfo & TwoFactorBackupCodes>("/api/auth/2fa/setup/confirm-pending", {
+      method: "POST",
+      body: JSON.stringify({ pending_token, code }),
+    }),
+  twofaDisable: (password: string, code: string) =>
+    request<{ disabled: boolean }>("/api/auth/2fa/disable", {
+      method: "POST",
+      body: JSON.stringify({ password, code }),
+    }),
+  twofaRegenerateBackupCodes: (code: string) =>
+    request<TwoFactorBackupCodes>("/api/auth/2fa/backup-codes", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
   logout: () => request<{ logged_out: boolean }>("/api/auth/logout", { method: "POST" }),
   me: () => request<UserInfo>("/api/auth/me"),
   changePassword: (current_password: string, new_password: string) =>

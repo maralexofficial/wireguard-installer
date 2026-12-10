@@ -222,6 +222,31 @@ function removeUserSessions(config, username) {
 // publicSession(record, currentSid): the API view of one record.
 // Epoch seconds become ISO strings; the token hash is never
 // exposed; `current` marks the caller's own browser session.
+function revokeOtherUserSessions(config, username, exceptSid) {
+  // Revoke every session of a user EXCEPT one (by session id):
+  // used when 2FA is enabled or disabled — the other browsers
+  // must log in again (with the new second factor), while the
+  // browser that just changed the setting keeps working. Each
+  // other session's token hash goes into the revocation list
+  // and its record is removed, exactly like a per-session
+  // logout. Returns how many sessions were revoked.
+  const data = loadSessions(config);
+  let revoked = 0;
+  for (const s of data.sessions) {
+    if (s && s.username === username && s.id !== exceptSid) {
+      try {
+        require('./revocations').revokeSessionHash(config, s.token_hash, s.expires_at);
+      } catch (e) { /* best effort — the record is still removed below */ }
+      revoked += 1;
+    }
+  }
+  if (revoked > 0) {
+    data.sessions = data.sessions.filter((s) => !(s && s.username === username && s.id !== exceptSid));
+    try { saveSessions(config, data); } catch (e) { /* best effort */ }
+  }
+  return revoked;
+}
+
 function publicSession(record, currentSid) {
   return {
     id: record.id,
@@ -258,6 +283,7 @@ module.exports = {
   getSession,
   removeSession,
   removeUserSessions,
+  revokeOtherUserSessions,
   publicSession,
   listSessions,
 };

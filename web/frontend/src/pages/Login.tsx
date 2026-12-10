@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "../lib/auth";
@@ -8,8 +8,10 @@ import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Field, FieldLabel } from "../components/ui/field";
 import { Input } from "../components/ui/input";
+import { Spinner } from "../components/ui/spinner";
 import { LanguageSwitcher } from "../components/LanguageSwitcher";
 import { AppLogo } from "../components/AppLogo";
+import { TwoFactorSetup } from "../components/TwoFactorSetup";
 import { MoonIcon, SunIcon } from "../icons";
 
 // LoginPage: TailAdmin-style split sign-in (0.2.6). The form
@@ -35,7 +37,7 @@ import { MoonIcon, SunIcon } from "../icons";
 export function LoginPage() {
   const { t } = useTranslation("auth");
   const { t: tc } = useTranslation("common");
-  const { login } = useAuth();
+  const { login, completeTwoFaLogin, completeTwoFaSetup } = useAuth();
   const navigate = useNavigate();
   const { mode, dark, cycle } = useTheme();
   const [appTitle, setAppTitle] = useState("WireGuard Installer");
@@ -44,6 +46,27 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Two-factor login (0.2.13): after the password step the agent
+  // may answer with a pending token instead of a session. Then
+  // the user either enters a TOTP/backup code (twofa) or, when
+  // the policy requires 2FA and none is set up, completes the
+  // forced setup (setup) — the login only counts once that step
+  // succeeds. The pending token is kept in state only.
+  const [step, setStep] = useState<"credentials" | "twofa" | "setup">("credentials");
+  const [pendingToken, setPendingToken] = useState<string | null>(null);
+  const [twofaCode, setTwofaCode] = useState("");
+
+  // The forced setup at login needs a stable start callback —
+  // the wizard calls start() in an effect, so a new function
+  // identity on every render would restart the setup.
+  const startPendingSetup = useCallback(
+    () => (pendingToken ? api.twofaSetupStartPending(pendingToken) : Promise.reject(new Error("no pending token"))),
+    [pendingToken],
+  );
+  const confirmPendingSetup = useCallback(
+    (code: string) => (pendingToken ? completeTwoFaSetup(pendingToken, code) : Promise.reject(new Error("no pending token"))),
+    [pendingToken, completeTwoFaSetup],
+  );
 
   // Branding is public (GET /api/branding, no session): the
   // title and logo URL from installer.conf, re-read on every
@@ -70,8 +93,19 @@ export function LoginPage() {
     setError(null);
     setBusy(true);
     try {
-      await login(username, password);
-      navigate("/", { replace: true });
+      const result = await login(username, password);
+      // A full login sets the user and lands on the dashboard. A
+      // pending answer switches to the second step instead — no
+      // session exists yet.
+      if ("user_id" in result) {
+        navigate("/", { replace: true });
+      } else if (result.twofa_required) {
+        setPendingToken(result.pending_token);
+        setStep("twofa");
+      } else if (result.twofa_setup_required) {
+        setPendingToken(result.pending_token);
+        setStep("setup");
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {
         setError(t("login.tooManyAttempts"));
@@ -83,6 +117,35 @@ export function LoginPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  // Second login step (0.2.13): the TOTP code (or a backup code)
+  // for the pending login. On success the user is set and the
+  // app lands on the dashboard.
+  async function onTwoFaSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!pendingToken) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await completeTwoFaLogin(pendingToken, twofaCode.trim());
+      navigate("/", { replace: true });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        setError(t("login.tooManyAttempts"));
+      } else {
+        setError(t("login.twoFactorInvalid"));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function backToCredentials() {
+    setPendingToken(null);
+    setTwofaCode("");
+    setStep("credentials");
+    setError(null);
   }
 
   return (
@@ -110,38 +173,97 @@ export function LoginPage() {
               </Button>
             </div>
           </div>
-          <h1 className="text-title-lg font-semibold text-gray-900 dark:text-white">{t("login.title")}</h1>
-          <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("login.subtitle")}</p>
-          <form onSubmit={onSubmit} className="mt-6 flex flex-col gap-4">
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            <Field>
-              <FieldLabel htmlFor="username">{t("login.username")}</FieldLabel>
-              <Input id="username" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="password">{t("login.password")}</FieldLabel>
-              <Input
-                id="password"
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
+          <h1 className="text-title-lg font-semibold text-gray-900 dark:text-white">
+            {step === "twofa" ? t("login.twoFactorTitle") : step === "setup" ? t("login.twoFactorSetupTitle") : t("login.title")}
+          </h1>
+          <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+            {step === "twofa"
+              ? t("login.twoFactorDescription")
+              : step === "setup"
+                ? t("login.twoFactorSetupDescription")
+                : t("login.subtitle")}
+          </p>
+
+          {/* Forced 2FA setup at login (0.2.13): the policy
+              requires 2FA and this user has none. The wizard
+              confirms the setup AND completes the login — the
+              auth provider sets the user and the app lands on
+              the dashboard. Cancelling goes back to the
+              credentials step (the pending login expires). */}
+          {step === "setup" && (
+            <div className="mt-6">
+              <TwoFactorSetup
+                start={startPendingSetup}
+                confirm={confirmPendingSetup}
+                onDone={() => navigate("/", { replace: true })}
+                onCancel={backToCredentials}
               />
-            </Field>
-            <Button type="submit" disabled={busy}>
-              {busy ? t("login.submitting") : t("login.submit")}
-            </Button>
-            <p className="text-center text-sm text-gray-500 dark:text-gray-400">
-              <Link to="/forgot-password" className="text-brand-500 hover:underline dark:text-brand-400">
-                {t("login.forgotPassword")}
-              </Link>
-            </p>
-          </form>
+            </div>
+          )}
+
+          {/* Second login step (0.2.13): TOTP code (6 digits) or
+              a backup code (8 digits) for the pending login. */}
+          {step === "twofa" && (
+            <form onSubmit={onTwoFaSubmit} className="mt-6 flex flex-col gap-4">
+              {error && (
+                <Alert variant="destructive">
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              )}
+              <Field>
+                <FieldLabel htmlFor="twofa-code">{t("login.twoFactorCode")}</FieldLabel>
+                <Input
+                  id="twofa-code"
+                  type="text"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  value={twofaCode}
+                  onChange={(e) => setTwofaCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
+                  placeholder="123456"
+                  required
+                />
+              </Field>
+              <Button type="submit" disabled={busy || (twofaCode.length !== 6 && twofaCode.length !== 8)}>
+                {busy ? t("login.twoFactorSubmitting") : t("login.twoFactorSubmit")}
+              </Button>
+              <Button type="button" variant="outline" onClick={backToCredentials}>
+                {t("login.back")}
+              </Button>
+            </form>
+          )}
+
+          {step === "credentials" && (
+            <form onSubmit={onSubmit} className="mt-6 flex flex-col gap-4">
+              {error && (
+                <Alert variant="destructive">
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              )}
+              <Field>
+                <FieldLabel htmlFor="username">{t("login.username")}</FieldLabel>
+                <Input id="username" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="password">{t("login.password")}</FieldLabel>
+                <Input
+                  id="password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
+              </Field>
+              <Button type="submit" disabled={busy}>
+                {busy ? t("login.submitting") : t("login.submit")}
+              </Button>
+              <p className="text-center text-sm text-gray-500 dark:text-gray-400">
+                <Link to="/forgot-password" className="text-brand-500 hover:underline dark:text-brand-400">
+                  {t("login.forgotPassword")}
+                </Link>
+              </p>
+            </form>
+          )}
         </div>
       </div>
       {/* Branded panel: dark navy with a grid pattern, like the

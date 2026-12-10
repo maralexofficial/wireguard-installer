@@ -1370,7 +1370,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.12" "cli: version is 0.2.12"
+    assert_contains "$out" "wireguard-installer 0.2.13" "cli: version is 0.2.13"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -1392,7 +1392,7 @@ test_node_check() {
         return 0
     fi
     local f rc=0
-    for f in "$ROOT/agent/server.js" "$ROOT/agent/user-cli.js" "$ROOT/agent/lib/"*.js "$ROOT/tests/agent_http.js" "$ROOT/tests/agent_identity.js" "$ROOT/tests/gui_http.js" "$ROOT/tests/smtp_mock.js" "$ROOT/web/server/server.js" "$ROOT/web/server/app.js" "$ROOT/web/server/lib/"*.js "$ROOT/web/server/routes/"*.js; do
+    for f in "$ROOT/agent/server.js" "$ROOT/agent/user-cli.js" "$ROOT/agent/lib/"*.js "$ROOT/tests/agent_http.js" "$ROOT/tests/agent_identity.js" "$ROOT/tests/gui_http.js" "$ROOT/tests/smtp_mock.js" "$ROOT/tests/totp_code.js" "$ROOT/tests/json_field.js" "$ROOT/web/server/server.js" "$ROOT/web/server/app.js" "$ROOT/web/server/lib/"*.js "$ROOT/web/server/routes/"*.js; do
         if ! node --check "$f"; then
             fail "node --check: $f"
             rc=1
@@ -2645,7 +2645,11 @@ test_account_tabs_security() {
     assert_contains "$(cat "$security")" "revokeOwnSession" "security: per-session logout lives here"
     assert_contains "$(cat "$security")" "<ChangePasswordModal" "security: password button opens the stepped modal"
     assert_not_contains "$(cat "$security")" 'navigate("/change-password")' "security: password button no longer navigates to the change page"
-    assert_contains "$(cat "$security")" "twoFactor.comingSoon" "security: 2FA tab is a coming-soon note only"
+    assert_contains "$(cat "$security")" "TwoFactorSetup" "security: 2FA tab is the real setup wizard now (0.2.13)"
+    assert_contains "$(cat "$security")" "twofaSetupStart" "security: 2FA setup starts via the API"
+    assert_contains "$(cat "$security")" "twofaDisable" "security: 2FA disable via the API"
+    assert_contains "$(cat "$security")" "twofaRegenerateBackupCodes" "security: backup codes regenerate via the API"
+    assert_not_contains "$(cat "$security")" "comingSoon" "security: no coming-soon note anymore"
     assert_not_contains "$(cat "$security")" "Switch" "security: no fake 2FA toggle"
     assert_contains "$(cat "$app")" 'path="/security"' "app: /security route exists"
     assert_contains "$(cat "$app")" "SecurityPage" "app: /security renders the Security page"
@@ -4506,6 +4510,412 @@ test_smtp() {
     teardown_env
 }
 
+# test_twofa: two-factor authentication (0.2.13) at the agent
+# level — the TOTP unit checks with the real code (no mocks),
+# then the agent API end to end: default optional login, setup
+# start/confirm, login requires 2FA, wrong code 401, valid code
+# 200, backup code works once then dead, policy required-all
+# forces setup via the pending token, policy required-roles
+# forces only listed roles, 5 bad codes -> 429, CLI 2fa status /
+# reset (and reset without --yes fails), non-superadmin cannot
+# change the policy (403 settings:write), and the schema
+# migration for a pre-0.2.13 users.db (columns + backup-codes
+# table added by ensureUsersDb).
+test_twofa() {
+    if ! command -v node >/dev/null 2>&1; then fail "twofa: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "twofa: sqlite3 is not installed"; return 0; fi
+    setup_env
+    printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
+    local port=51899
+    local token out status body agent_pid=""
+    local super_id dev_id mgr_id usr_id lim_id super_idt dev_idt mgr_idt usr_idt lim_idt
+    local secret code backup_code pending
+
+    # api <method> <path> [token] [identity] [body]: one HTTP call.
+    api() { node "$ROOT/tests/agent_http.js" "$port" "$1" "$2" "${3:-}" "${4:-}" "${5:-}"; }
+    sign() { node "$ROOT/tests/agent_identity.js" "$BASE/agent-identity-secret" "$1" "$2" "$3" "${4:-}"; }
+    split() {
+        status="$(printf '%s' "$1" | head -n 1)"
+        body="$(printf '%s' "$1" | tail -n +2)"
+    }
+    # totp_code <secret> [offset_ms]: the TOTP code for a moment,
+    # computed with the real agent code (agent/lib/totp.js).
+    totp_code() { node "$ROOT/tests/totp_code.js" "$@"; }
+    # json_field <json> <field>: one string field out of a JSON body.
+    json_field() { node "$ROOT/tests/json_field.js" "$1" "$2"; }
+    start_agent() {
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        agent_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/agent_http.js" "$port" GET /health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    stop_agent() {
+        if [[ -n "${agent_pid:-}" ]]; then
+            kill "$agent_pid" 2>/dev/null || true
+            wait "$agent_pid" 2>/dev/null || true
+            agent_pid=""
+        fi
+    }
+
+    # --- Node-level TOTP unit checks with the real code. ---
+    cat > "$TMP/totp_unit.js" <<'EOF'
+const assert = require('node:assert');
+const totp = require(process.argv[2]);
+const secret = totp.generateSecret();
+assert.strictEqual(totp.base32Decode(secret).length, 20, 'secret is 20 bytes');
+assert.strictEqual(totp.base32Encode(totp.base32Decode(secret)), secret, 'base32 round-trip');
+const now = Date.now();
+const code = totp.totpCode(secret, now);
+assert.ok(totp.verifyTotp(secret, code, now), 'current code verifies');
+assert.ok(totp.verifyTotp(secret, totp.totpCode(secret, now - 30000), now), 'previous step verifies (clock skew)');
+assert.ok(totp.verifyTotp(secret, totp.totpCode(secret, now + 30000), now), 'next step verifies (clock skew)');
+assert.ok(!totp.verifyTotp(secret, totp.totpCode(secret, now - 60000), now), 'two steps away fails');
+assert.ok(!totp.verifyTotp(secret, '000000', now) || code === '000000', 'wrong code fails');
+assert.ok(!totp.verifyTotp(secret, '12345', now), 'short code fails');
+assert.ok(!totp.verifyTotp('not-base32!!', code, now), 'malformed secret fails');
+const url = totp.otpauthUrl('WireGuard Installer', 'usr', secret);
+assert.ok(url.startsWith('otpauth://totp/'), 'otpauth URL scheme');
+assert.ok(url.includes('secret=' + secret), 'otpauth URL carries the secret');
+assert.ok(url.includes('algorithm=SHA1') && url.includes('digits=6') && url.includes('period=30'), 'otpauth URL parameters');
+const bc = totp.generateBackupCodes();
+assert.strictEqual(bc.plain.length, 10, 'ten backup codes');
+assert.strictEqual(bc.hashes.length, 10, 'ten backup code hashes');
+assert.ok(bc.plain.every((c) => /^\d{4}-\d{4}$/.test(c)), 'backup codes are XXXX-XXXX');
+assert.strictEqual(new Set(bc.plain).size, 10, 'backup codes are unique');
+assert.ok(!bc.plain.some((c) => bc.hashes.includes(c)), 'only hashes are stored, never the plain codes');
+const enc = totp.encryptSecret({ BASE: process.argv[3] }, secret);
+assert.ok(enc.startsWith('totp-v1$'), 'encrypted secret format');
+assert.strictEqual(totp.decryptSecret({ BASE: process.argv[3] }, enc), secret, 'secret decrypts');
+assert.strictEqual(totp.decryptSecret({ BASE: process.argv[3] }, 'totp-v1$00$00$00'), null, 'bad ciphertext fails closed');
+assert.ok(!totp.verifyTotp(secret, bc.plain[0].replace('-', ''), now), 'a backup code is not a TOTP code');
+console.log('totp unit checks passed');
+EOF
+    out="$(node "$TMP/totp_unit.js" "$ROOT/agent/lib/totp.js" "$BASE" 2>&1)"; local rc=$?
+    [[ "$rc" == "0" ]] && pass "twofa: TOTP unit checks with the real code" || fail "twofa: TOTP unit checks with the real code ($out)"
+    assert_contains "$out" "totp unit checks passed" "twofa: unit script reports success"
+
+    # --- Agent-level: users + agent up. ---
+    token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
+    ensure_superadmin
+    wg_cli user create dev --role developer --password 'DevPass123' --email 'dev@example.com' >/dev/null 2>&1
+    wg_cli user create mgr --role manager --password 'MgrPass123' --email 'mgr@example.com' >/dev/null 2>&1
+    wg_cli user create usr --role user --password 'UsrPass123' --email 'usr@example.com' >/dev/null 2>&1
+    wg_cli user create lim --role user --password 'LimPass123' --email 'lim@example.com' >/dev/null 2>&1
+    wg_cli user create usr2 --role user --password 'Usr2Pass123' --email 'usr2@example.com' >/dev/null 2>&1
+    super_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='superadmin';")"
+    dev_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='dev';")"
+    mgr_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='mgr';")"
+    usr_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='usr';")"
+    lim_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='lim';")"
+    super_idt="$(sign "$super_id" superadmin superadmin)"
+    dev_idt="$(sign "$dev_id" dev developer)"
+    mgr_idt="$(sign "$mgr_id" mgr manager)"
+    usr_idt="$(sign "$usr_id" usr user)"
+    lim_idt="$(sign "$lim_id" lim user)"
+    if ! start_agent; then fail "twofa: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
+
+    # Default policy is optional: a login without 2FA is a full login.
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"usr","password":"UsrPass123"}')"; split "$out"
+    assert_exit "$status" 200 "twofa: optional policy — login without 2FA is a full login (200)"
+    assert_contains "$body" "user_id" "twofa: optional login returns the full user record"
+    assert_contains "$body" '"twofa_required":false' "twofa: optional login is not 2FA-required"
+    # A user without 2FA may not disable or regenerate (nothing to disable).
+    out="$(api POST /api/v1/auth/2fa/disable "$token" "$usr_idt" '{"password":"UsrPass123","code":"123456"}')"; split "$out"
+    assert_exit "$status" 400 "twofa: disable without 2FA -> 400"
+    out="$(api POST /api/v1/auth/2fa/backup-codes "$token" "$usr_idt" '{"code":"123456"}')"; split "$out"
+    assert_exit "$status" 400 "twofa: regenerate without 2FA -> 400"
+
+    # Setup: start returns the otpauth URL + secret; confirm with
+    # a wrong code fails, with the real code activates 2FA and
+    # mints 10 backup codes (shown once).
+    out="$(api POST /api/v1/auth/2fa/setup/start "$token" "$usr_idt" '{}')"; split "$out"
+    assert_exit "$status" 200 "twofa: setup start -> 200"
+    assert_contains "$body" "otpauth://totp/" "twofa: setup start returns the otpauth URL"
+    secret="$(json_field "$body" secret)"
+    [[ -n "$secret" ]] && pass "twofa: setup start returns the secret" || fail "twofa: setup start returns the secret"
+    out="$(api POST /api/v1/auth/2fa/setup/confirm "$token" "$usr_idt" "{\"code\":\"$(totp_code "$secret" -60000)\"}")"; split "$out"
+    assert_exit "$status" 401 "twofa: setup confirm with a wrong code -> 401"
+    code="$(totp_code "$secret")"
+    out="$(api POST /api/v1/auth/2fa/setup/confirm "$token" "$usr_idt" "{\"code\":\"$code\"}")"; split "$out"
+    assert_exit "$status" 200 "twofa: setup confirm with the real code -> 200"
+    assert_contains "$body" '"enabled":true' "twofa: setup confirm reports enabled"
+    backup_code="$(json_field "$body" backup_codes | head -n 1)"
+    [[ "$(json_field "$body" backup_codes | grep -c .)" == "10" ]] && pass "twofa: setup mints 10 backup codes" || fail "twofa: setup mints 10 backup codes"
+    # The secret is stored encrypted, never in plaintext.
+    assert_not_contains "$(sqlite3 "$BASE/users.db" "SELECT totp_secret FROM users WHERE username='usr';")" "$secret" "twofa: secret is stored encrypted, not in plaintext"
+    assert_contains "$(sqlite3 "$BASE/users.db" "SELECT totp_secret FROM users WHERE username='usr';")" "totp-v1\$" "twofa: stored secret has the totp-v1 format"
+    assert_exit "$(sqlite3 "$BASE/users.db" "SELECT totp_enabled FROM users WHERE username='usr';")" 1 "twofa: totp_enabled is set in the database"
+    assert_exit "$(sqlite3 "$BASE/users.db" "SELECT COUNT(*) FROM totp_backup_codes WHERE user_id=$usr_id;")" 10 "twofa: 10 backup code hashes stored"
+
+    # Login now requires the second factor: password OK returns
+    # the pending token (200, no session), the code completes it.
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"usr","password":"UsrPass123"}')"; split "$out"
+    assert_exit "$status" 200 "twofa: login with 2FA enabled -> 200 (pending, not a session)"
+    assert_contains "$body" '"twofa_required":true' "twofa: login answers twofa_required"
+    assert_not_contains "$body" "user_id" "twofa: pending login returns no user record"
+    pending="$(json_field "$body" pending_token)"
+    [[ -n "$pending" ]] && pass "twofa: pending login carries a pending token" || fail "twofa: pending login carries a pending token"
+    # The wrong code is the code from two steps away — outside
+    # the ±1 window, so it is deterministically wrong (a fixed
+    # "000000" could theoretically BE the current code).
+    out="$(api POST /api/v1/auth/login/2fa "$token" '' "{\"pending_token\":\"$pending\",\"code\":\"$(totp_code "$secret" -60000)\"}")"; split "$out"
+    assert_exit "$status" 401 "twofa: second login step with a wrong code -> 401"
+    # A code from the adjacent time step passes (clock skew window).
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"usr","password":"UsrPass123"}')"; split "$out"
+    pending="$(json_field "$body" pending_token)"
+    code="$(totp_code "$secret" -30000)"
+    out="$(api POST /api/v1/auth/login/2fa "$token" '' "{\"pending_token\":\"$pending\",\"code\":\"$code\"}")"; split "$out"
+    assert_exit "$status" 200 "twofa: code from the previous time step passes (window)"
+    assert_contains "$body" "user_id" "twofa: second step returns the full user record"
+    # A pending token is single use.
+    out="$(api POST /api/v1/auth/login/2fa "$token" '' "{\"pending_token\":\"$pending\",\"code\":\"$code\"}")"; split "$out"
+    assert_exit "$status" 401 "twofa: a used pending token is dead (401)"
+
+    # Backup code: works once, then dead.
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"usr","password":"UsrPass123"}')"; split "$out"
+    pending="$(json_field "$body" pending_token)"
+    out="$(api POST /api/v1/auth/login/2fa "$token" '' "{\"pending_token\":\"$pending\",\"code\":\"${backup_code//-/}\"}")"; split "$out"
+    assert_exit "$status" 200 "twofa: backup code logs in (200)"
+    out="$(api GET /api/v1/account "$token" "$usr_idt")"; split "$out"
+    assert_contains "$body" '"twofa_backup_codes_left":9' "twofa: one backup code consumed (9 left)"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"usr","password":"UsrPass123"}')"; split "$out"
+    pending="$(json_field "$body" pending_token)"
+    out="$(api POST /api/v1/auth/login/2fa "$token" '' "{\"pending_token\":\"$pending\",\"code\":\"${backup_code//-/}\"}")"; split "$out"
+    assert_exit "$status" 401 "twofa: the same backup code is dead after one use (401)"
+
+    # Rate limiting: a fresh user with 2FA — 5 wrong codes are
+    # 401, the 6th is 429 (same limit as failed logins).
+    out="$(api POST /api/v1/auth/2fa/setup/start "$token" "$lim_idt" '{}')"; split "$out"
+    secret="$(json_field "$body" secret)"
+    code="$(totp_code "$secret")"
+    out="$(api POST /api/v1/auth/2fa/setup/confirm "$token" "$lim_idt" "{\"code\":\"$code\"}")"; split "$out"
+    assert_exit "$status" 200 "twofa: rate-limit user setup succeeds (200)"
+    for i in 1 2 3 4 5; do
+        out="$(api POST /api/v1/auth/login "$token" '' '{"username":"lim","password":"LimPass123"}')"; split "$out"
+        pending="$(json_field "$body" pending_token)"
+        out="$(api POST /api/v1/auth/login/2fa "$token" '' "{\"pending_token\":\"$pending\",\"code\":\"$(totp_code "$secret" -60000)\"}")"; split "$out"
+        assert_exit "$status" 401 "twofa: wrong code $i/5 -> 401"
+    done
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"lim","password":"LimPass123"}')"; split "$out"
+    pending="$(json_field "$body" pending_token)"
+    out="$(api POST /api/v1/auth/login/2fa "$token" '' "{\"pending_token\":\"$pending\",\"code\":\"$(totp_code "$secret" -60000)\"}")"; split "$out"
+    assert_exit "$status" 429 "twofa: 6th wrong code in 10 minutes -> 429"
+
+    # Policy required-all: a user without 2FA is forced into setup.
+    printf 'TWOFA_POLICY=required-all\n' >> "$BASE/installer.conf"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"dev","password":"DevPass123"}')"; split "$out"
+    assert_exit "$status" 200 "twofa: required-all login -> 200 (pending setup, not a session)"
+    assert_contains "$body" '"twofa_setup_required":true' "twofa: required-all login answers twofa_setup_required"
+    assert_not_contains "$body" "user_id" "twofa: forced setup returns no user record"
+    pending="$(json_field "$body" pending_token)"
+    out="$(api POST /api/v1/auth/2fa/setup/start-pending "$token" '' "{\"pending_token\":\"$pending\"}")"; split "$out"
+    assert_exit "$status" 200 "twofa: forced setup start-pending -> 200"
+    secret="$(json_field "$body" secret)"
+    code="$(totp_code "$secret")"
+    out="$(api POST /api/v1/auth/2fa/setup/confirm-pending "$token" '' "{\"pending_token\":\"$pending\",\"code\":\"$code\"}")"; split "$out"
+    assert_exit "$status" 200 "twofa: forced setup confirm-pending completes the login (200)"
+    assert_contains "$body" "user_id" "twofa: forced setup returns the full user record"
+    assert_contains "$body" "backup_codes" "twofa: forced setup returns the backup codes once"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"dev","password":"DevPass123"}')"; split "$out"
+    assert_contains "$body" '"twofa_required":true' "twofa: dev now has 2FA (login requires the second step)"
+
+    # Policy required-roles (manager only): mgr is forced, usr2 is not.
+    printf 'TWOFA_POLICY=required-roles\nTWOFA_REQUIRED_ROLES=manager\n' >> "$BASE/installer.conf"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"mgr","password":"MgrPass123"}')"; split "$out"
+    assert_contains "$body" '"twofa_setup_required":true' "twofa: required-roles forces the listed role (manager)"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"usr2","password":"Usr2Pass123"}')"; split "$out"
+    assert_exit "$status" 200 "twofa: required-roles leaves other roles alone (200)"
+    assert_contains "$body" "user_id" "twofa: unlisted role logs in fully"
+    assert_not_contains "$body" "twofa_setup_required" "twofa: unlisted role has no setup requirement"
+    # Unknown role names match nobody; an unknown mode falls back to optional.
+    printf 'TWOFA_REQUIRED_ROLES=nosuchrole\n' >> "$BASE/installer.conf"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"mgr","password":"MgrPass123"}')"; split "$out"
+    assert_contains "$body" "user_id" "twofa: unknown role name matches nobody (full login)"
+    # Back to optional for the remaining checks.
+    sed -i '/^TWOFA_POLICY=/d; /^TWOFA_REQUIRED_ROLES=/d' "$BASE/installer.conf"
+    printf 'TWOFA_POLICY=optional\n' >> "$BASE/installer.conf"
+
+    # Non-superadmin cannot change the policy (403 settings:write).
+    out="$(api POST /api/v1/settings "$token" "$usr_idt" '{"settings":{"TWOFA_POLICY":"required-all"}}')"; split "$out"
+    assert_exit "$status" 403 "twofa: non-superadmin cannot change the policy (403)"
+    # Superadmin can — and the change takes effect immediately.
+    out="$(api POST /api/v1/settings "$token" "$super_idt" '{"settings":{"TWOFA_POLICY":"required-all"}}')"; split "$out"
+    assert_exit "$status" 200 "twofa: superadmin changes the policy (200)"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"usr2","password":"Usr2Pass123"}')"; split "$out"
+    assert_contains "$body" '"twofa_setup_required":true' "twofa: policy change via API takes effect immediately"
+    out="$(api POST /api/v1/settings "$token" "$super_idt" '{"settings":{"TWOFA_POLICY":"optional"}}')"; split "$out"
+    assert_exit "$status" 200 "twofa: policy reset to optional (200)"
+    # Invalid policy values are rejected by validation.
+    out="$(api POST /api/v1/settings "$token" "$super_idt" '{"settings":{"TWOFA_POLICY":"always"}}')"; split "$out"
+    assert_exit "$status" 400 "twofa: invalid policy value -> 400"
+    out="$(api POST /api/v1/settings "$token" "$super_idt" '{"settings":{"TWOFA_REQUIRED_ROLES":"bad role!"}}')"; split "$out"
+    assert_exit "$status" 400 "twofa: invalid role list -> 400"
+
+    # CLI recovery: status shows the state; reset refuses without
+    # --yes and disables 2FA with it.
+    out="$(wg_cli user 2fa status usr 2>&1)"
+    assert_contains "$out" "enabled: yes" "twofa: CLI status shows 2FA enabled"
+    assert_contains "$out" "backup codes left: 9" "twofa: CLI status shows the backup codes left"
+    out="$(wg_cli user 2fa reset usr 2>&1)"; local rc=$?
+    assert_contains "$out" "--yes" "twofa: CLI reset without --yes refuses"
+    [[ "$rc" != "0" ]] && pass "twofa: CLI reset without --yes exits non-zero" || fail "twofa: CLI reset without --yes exits non-zero"
+    out="$(wg_cli user 2fa reset usr --yes 2>&1)"
+    assert_contains "$out" "disabled" "twofa: CLI reset with --yes disables 2FA"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"usr","password":"UsrPass123"}')"; split "$out"
+    assert_contains "$body" "user_id" "twofa: after CLI reset the user logs in without 2FA"
+
+    # Schema migration for a pre-0.2.13 users.db: drop the new
+    # columns + table, re-run ensureUsersDb, they come back.
+    sqlite3 "$BASE/users.db" "ALTER TABLE users DROP COLUMN totp_secret; ALTER TABLE users DROP COLUMN totp_enabled; ALTER TABLE users DROP COLUMN totp_enabled_at; DROP TABLE totp_backup_codes;" >/dev/null 2>&1
+    assert_not_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "totp_secret" "twofa: fixture has no totp columns (pre-0.2.13 schema)"
+    ensure_superadmin
+    assert_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "totp_secret" "twofa: migration adds totp_secret"
+    assert_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "totp_enabled" "twofa: migration adds totp_enabled"
+    assert_contains "$(sqlite3 "$BASE/users.db" "SELECT name FROM sqlite_master WHERE type='table' AND name='totp_backup_codes';")" "totp_backup_codes" "twofa: migration recreates the backup codes table"
+
+    stop_agent
+    teardown_env
+}
+
+# test_twofa_gui: the 2FA flow through the real Express backend —
+# GUI login with 2FA (second step via /api/auth/login/2fa),
+# enable via the GUI (setup start/confirm), other sessions are
+# revoked on enable (their /api/auth/me is 401), and the policy
+# change via the GUI Settings API (superadmin only).
+test_twofa_gui() {
+    if ! command -v node >/dev/null 2>&1; then fail "twofa gui: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "twofa gui: sqlite3 is not installed"; return 0; fi
+    if [[ ! -d "$ROOT/web/server/node_modules" ]]; then
+        (cd "$ROOT/web/server" && npm ci --no-audit --no-fund >/dev/null 2>&1) \
+            || { fail "twofa gui: npm ci for the backend failed"; return 0; }
+    fi
+    setup_env
+    printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\nGUI_BIND=127.0.0.1\nGUI_PORT=51898\n' >> "$BASE/installer.conf"
+    export WG_AGENT_PORT=51899 WG_GUI_PORT=51898 WG_GUI_BIND=127.0.0.1
+    export WG_SYSCTL_D_FILE="$TMP/sysctl-d.conf"
+    local gui_port=51898 agent_port=51899
+    local out status body agent_pid="" gui_pid=""
+    local secret code pending cookie_a cookie_b
+
+    gui() { node "$ROOT/tests/gui_http.js" "$gui_port" "$1" "$2" "${3:-}" "${4:-}"; }
+    gui_split() {
+        status="$(printf '%s' "$1" | head -n 1)"
+        body="$(printf '%s' "$1" | grep -v '^Set-Cookie:' | tail -n +2)"
+    }
+    gui_cookie() {
+        printf '%s' "$1" | grep '^Set-Cookie:' | sed 's/^Set-Cookie: //; s/;.*//' | head -n 1
+    }
+    totp_code() { node "$ROOT/tests/totp_code.js" "$@"; }
+    json_field() { node "$ROOT/tests/json_field.js" "$1" "$2"; }
+    start_agent_gui() {
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        agent_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/agent_http.js" "$agent_port" GET /health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    stop_agent_gui() {
+        if [[ -n "${agent_pid:-}" ]]; then
+            kill "$agent_pid" 2>/dev/null || true
+            wait "$agent_pid" 2>/dev/null || true
+            agent_pid=""
+        fi
+    }
+    start_gui() {
+        node "$ROOT/web/server/server.js" >>"$TMP/gui.log" 2>&1 &
+        gui_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/gui_http.js" "$gui_port" GET /api/health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    stop_gui() {
+        if [[ -n "${gui_pid:-}" ]]; then
+            kill "$gui_pid" 2>/dev/null || true
+            wait "$gui_pid" 2>/dev/null || true
+            gui_pid=""
+        fi
+    }
+    stop_all_gui() { stop_gui; stop_agent_gui; }
+
+    wg_cli agent token-create >/dev/null 2>&1
+    ensure_superadmin
+    wg_cli user create usr --role user --password 'UsrPass123' --email 'usr@example.com' >/dev/null 2>&1
+    if ! start_agent_gui; then fail "twofa gui: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
+    if ! start_gui; then fail "twofa gui: backend did not start (see $TMP/gui.log)"; stop_all_gui; teardown_env; return 0; fi
+
+    # Two browsers log in as usr (policy optional, no 2FA yet).
+    out="$(gui POST /api/auth/login '' '{"username":"usr","password":"UsrPass123"}')"; gui_split "$out"
+    assert_exit "$status" 200 "twofa gui: first login without 2FA -> 200"
+    cookie_a="$(gui_cookie "$out")"
+    out="$(gui POST /api/auth/login '' '{"username":"usr","password":"UsrPass123"}')"; gui_split "$out"
+    cookie_b="$(gui_cookie "$out")"
+    [[ -n "$cookie_a" && -n "$cookie_b" && "$cookie_a" != "$cookie_b" ]] && pass "twofa gui: two sessions exist" || fail "twofa gui: two sessions exist"
+    out="$(gui GET /api/auth/me "$cookie_b")"; gui_split "$out"
+    assert_exit "$status" 200 "twofa gui: second session is alive before 2FA (200)"
+
+    # Enable 2FA from browser A: setup start + confirm.
+    out="$(gui POST /api/auth/2fa/setup/start "$cookie_a" '{}')"; gui_split "$out"
+    assert_exit "$status" 200 "twofa gui: setup start via GUI -> 200"
+    secret="$(json_field "$body" secret)"
+    code="$(totp_code "$secret")"
+    out="$(gui POST /api/auth/2fa/setup/confirm "$cookie_a" "{\"code\":\"$code\"}")"; gui_split "$out"
+    assert_exit "$status" 200 "twofa gui: setup confirm via GUI -> 200"
+    assert_contains "$body" '"enabled":true' "twofa gui: setup confirm reports enabled"
+    # Browser A keeps working; browser B is revoked (must log in
+    # again, with the new second factor).
+    out="$(gui GET /api/auth/me "$cookie_a")"; gui_split "$out"
+    assert_exit "$status" 200 "twofa gui: enabling session stays alive (200)"
+    out="$(gui GET /api/auth/me "$cookie_b")"; gui_split "$out"
+    assert_exit "$status" 401 "twofa gui: other session revoked on enable (401)"
+    # The account endpoint reports the 2FA state.
+    out="$(gui GET /api/account "$cookie_a")"; gui_split "$out"
+    assert_contains "$body" '"twofa_enabled":true' "twofa gui: account reports twofa_enabled"
+    assert_contains "$body" '"twofa_backup_codes_left":10' "twofa gui: account reports 10 backup codes left"
+
+    # GUI login with 2FA: password step answers pending (200, no
+    # cookie), the second step completes the login.
+    out="$(gui POST /api/auth/login '' '{"username":"usr","password":"UsrPass123"}')"; gui_split "$out"
+    assert_exit "$status" 200 "twofa gui: login with 2FA -> 200 (pending)"
+    assert_contains "$body" '"twofa_required":true' "twofa gui: login answers twofa_required"
+    [[ -z "$(gui_cookie "$out")" ]] && pass "twofa gui: pending login sets no cookie" || fail "twofa gui: pending login sets no cookie"
+    pending="$(json_field "$body" pending_token)"
+    out="$(gui POST /api/auth/login/2fa '' "{\"pending_token\":\"$pending\",\"code\":\"$(totp_code "$secret" -60000)\"}")"; gui_split "$out"
+    assert_exit "$status" 401 "twofa gui: wrong second-step code -> 401"
+    code="$(totp_code "$secret")"
+    out="$(gui POST /api/auth/login/2fa '' "{\"pending_token\":\"$pending\",\"code\":\"$code\"}")"; gui_split "$out"
+    assert_exit "$status" 200 "twofa gui: second login step -> 200"
+    [[ -n "$(gui_cookie "$out")" ]] && pass "twofa gui: second step sets a session cookie" || fail "twofa gui: second step sets a session cookie"
+
+    # Policy change via the GUI Settings API (superadmin only):
+    # a plain user gets 403, the superadmin sets required-all.
+    out="$(gui POST /api/auth/login '' '{"username":"superadmin","password":"'"$SUPER_PASS"'"}')"; gui_split "$out"
+    local super_cookie; super_cookie="$(gui_cookie "$out")"
+    out="$(gui POST /api/settings "$cookie_a" '{"settings":{"TWOFA_POLICY":"required-all"}}')"; gui_split "$out"
+    assert_exit "$status" 403 "twofa gui: non-superadmin cannot change the policy via GUI (403)"
+    out="$(gui POST /api/settings "$super_cookie" '{"settings":{"TWOFA_POLICY":"required-all"}}')"; gui_split "$out"
+    assert_exit "$status" 200 "twofa gui: superadmin changes the policy via GUI (200)"
+    out="$(gui GET /api/settings "$super_cookie")"; gui_split "$out"
+    assert_contains "$body" '"TWOFA_POLICY":"required-all"' "twofa gui: settings read back the new policy"
+    out="$(gui POST /api/settings "$super_cookie" '{"settings":{"TWOFA_POLICY":"optional"}}')"; gui_split "$out"
+    assert_exit "$status" 200 "twofa gui: policy reset to optional (200)"
+
+    stop_all_gui
+    teardown_env
+}
+
 main() {
     chmod a+x "$ROOT/tests/mocks/"* 2>/dev/null || true
     test_syntax
@@ -4567,6 +4977,8 @@ main() {
     test_login_split
     test_modal_tailadmin
     test_gui_api
+    test_twofa
+    test_twofa_gui
     test_cli_user_set_role
     test_master_user_immunity
     test_users_schema_migration

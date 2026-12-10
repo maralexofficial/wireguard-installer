@@ -34,6 +34,8 @@ it is derived automatically.
 | `SMTP_USER` | _(empty)_ | SMTP login user. Empty = no authentication. Editable in the GUI. |
 | `SMTP_FROM` | _(empty)_ | Sender address for reset/test e-mails, e.g. `wireguard@example.com`. Editable in the GUI. |
 | `SMTP_SECURE` | `STARTTLS` | TLS mode: `none`, `STARTTLS` or `TLS`. Editable in the GUI. |
+| `TWOFA_POLICY` | `optional` | Two-factor authentication policy (0.2.13): `optional` (per-user, default — existing behaviour unchanged), `required-all` (every user must set up 2FA at their next login), `required-roles` (only the roles in `TWOFA_REQUIRED_ROLES` must). Editable in the GUI (Settings → Security, superadmin only). Takes effect immediately, no restart — the agent re-reads it on every login. |
+| `TWOFA_REQUIRED_ROLES` | _(empty)_ | Comma-separated role names that must use 2FA when `TWOFA_POLICY=required-roles`, e.g. `superadmin,manager`. Unknown role names match nobody; empty = nobody is required. Editable in the GUI (Settings → Security). |
 
 The SMTP password is **not** a key in this file: it lives in the
 separate file `<base>/smtp-password` (mode 600, see Derived paths

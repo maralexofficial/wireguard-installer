@@ -48,6 +48,15 @@ const SMTP_KEYS = ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_FROM", "SMTP_SEC
 
 type SmtpSecure = "none" | "starttls" | "tls";
 
+// Two-factor policy (0.2.13): TWOFA_POLICY is the mode
+// (optional | required-all | required-roles), TWOFA_REQUIRED_ROLES
+// the comma-separated roles for the required-roles mode. Both are
+// saved through the same settings API as the keys above; they take
+// effect immediately (the agent re-reads them on every login),
+// no restart.
+const TWOFA_KEYS = ["TWOFA_POLICY", "TWOFA_REQUIRED_ROLES"] as const;
+const TWOFA_ROLES = ["superadmin", "developer", "manager", "user"];
+
 // SettingsPage: the GUI alternative to editing installer.conf.
 // Save goes Express -> agent (Dual-Check, settings:write): the
 // agent validates every value, writes installer.conf atomically
@@ -65,6 +74,7 @@ export function SettingsPage() {
   const [smtpPassword, setSmtpPassword] = useState("");
   const [smtpPasswordSet, setSmtpPasswordSet] = useState(false);
   const [smtpPasswordBusy, setSmtpPasswordBusy] = useState(false);
+  const [twofaForm, setTwofaForm] = useState<Record<string, string>>({});
   const [clearPwOpen, setClearPwOpen] = useState(false);
   const [clearPwBusy, setClearPwBusy] = useState(false);
   const [testEmailOpen, setTestEmailOpen] = useState(false);
@@ -80,14 +90,14 @@ export function SettingsPage() {
 
   // Tabs: one settings section at a time (0.2.6). The page was
   // five cards at once, every field with its hint paragraph, and
-  // felt overloaded. The E-Mail tab only exists for superadmins
-  // (settings:write); everyone else never sees it. The active tab
-  // is clamped to a visible one, so a hidden tab can never be
-  // selected. The Overview tab is gone (0.2.8): its read-only
-  // config duplicated the Server page Details card, so its three
-  // unique rows (agent bind address, GUI enabled, agent version)
-  // moved there — the rest is not repeated anywhere.
-  type SettingsTab = "general" | "network" | "server" | "smtp" | "appearance";
+  // felt overloaded. The E-Mail and Security tabs only exist for
+  // superadmins (settings:write); everyone else never sees them.
+  // The active tab is clamped to a visible one, so a hidden tab
+  // can never be selected. The Overview tab is gone (0.2.8): its
+  // read-only config duplicated the Server page Details card, so
+  // its three unique rows (agent bind address, GUI enabled, agent
+  // version) moved there — the rest is not repeated anywhere.
+  type SettingsTab = "general" | "network" | "server" | "smtp" | "appearance" | "security";
   const [tab, setTab] = useState<SettingsTab>("general");
   const ALL_TABS: { id: SettingsTab; label: string }[] = [
     { id: "general", label: t("tabs.general") },
@@ -95,8 +105,11 @@ export function SettingsPage() {
     { id: "server", label: t("tabs.server") },
     { id: "smtp", label: t("tabs.smtp") },
     { id: "appearance", label: t("tabs.appearance") },
+    { id: "security", label: t("tabs.security") },
   ];
-  const visibleTabs = ALL_TABS.filter((entry) => entry.id !== "smtp" || canEdit);
+  // The E-Mail and Security tabs only exist for superadmins
+  // (settings:write); everyone else never sees them.
+  const visibleTabs = ALL_TABS.filter((entry) => entry.id === "general" || entry.id === "network" || entry.id === "server" || entry.id === "appearance" || canEdit);
   const activeTab = visibleTabs.some((entry) => entry.id === tab) ? tab : "general";
 
   const load = useCallback(async () => {
@@ -109,6 +122,9 @@ export function SettingsPage() {
       const smtpNext: Record<string, string> = {};
       for (const key of SMTP_KEYS) smtpNext[key] = data.settings[key] ?? "";
       setSmtpForm(smtpNext);
+      const twofaNext: Record<string, string> = {};
+      for (const key of TWOFA_KEYS) twofaNext[key] = data.settings[key] ?? "";
+      setTwofaForm(twofaNext);
       setSmtpPasswordSet(data.smtp.password_set);
     } catch (e) {
       setError(e instanceof Error ? e.message : t("loadingFailed"));
@@ -127,6 +143,22 @@ export function SettingsPage() {
     setSmtpForm((current) => ({ ...current, [key]: value }));
   }
 
+  function setTwofaField(key: string, value: string) {
+    setTwofaForm((current) => ({ ...current, [key]: value }));
+  }
+
+  // Toggle one role in the TWOFA_REQUIRED_ROLES comma list. Roles
+  // the GUI does not know (custom roles) are preserved as-is on
+  // round-trip — the checkboxes only add or remove their own role.
+  function toggleTwofaRole(role: string) {
+    const current = (twofaForm.TWOFA_REQUIRED_ROLES ?? "")
+      .split(",")
+      .map((r) => r.trim())
+      .filter(Boolean);
+    const next = current.includes(role) ? current.filter((r) => r !== role) : [...current, role];
+    setTwofaField("TWOFA_REQUIRED_ROLES", next.join(","));
+  }
+
   async function onSave(e: FormEvent) {
     e.preventDefault();
     if (!settings) return;
@@ -138,6 +170,9 @@ export function SettingsPage() {
     }
     for (const key of SMTP_KEYS) {
       if (smtpForm[key] !== (settings.settings[key] ?? "")) changes[key] = smtpForm[key];
+    }
+    for (const key of TWOFA_KEYS) {
+      if (twofaForm[key] !== (settings.settings[key] ?? "")) changes[key] = twofaForm[key];
     }
     if (Object.keys(changes).length === 0) {
       toast.success(t("noChanges"));
@@ -452,6 +487,60 @@ export function SettingsPage() {
                 </CardContent>
               </Card>
             )}
+          {activeTab === "security" && canEdit && (
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("twofa.title")}</CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                <p className="text-sm text-gray-500 dark:text-gray-400">{t("twofa.description")}</p>
+                <Field>
+                  <FieldLabel htmlFor="twofa-policy">{t("twofa.mode")}</FieldLabel>
+                  <Select
+                    value={twofaForm.TWOFA_POLICY || "optional"}
+                    onValueChange={(v) => setTwofaField("TWOFA_POLICY", v ?? "optional")}
+                    disabled={!canEdit}
+                  >
+                    <SelectTrigger id="twofa-policy">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="optional">{t("twofa.modeOptional")}</SelectItem>
+                      <SelectItem value="required-all">{t("twofa.modeRequiredAll")}</SelectItem>
+                      <SelectItem value="required-roles">{t("twofa.modeRequiredRoles")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("twofa.modeHint")}</p>
+                </Field>
+                {twofaForm.TWOFA_POLICY === "required-roles" && (
+                  <Field>
+                    <FieldLabel>{t("twofa.roles")}</FieldLabel>
+                    <div className="flex flex-col gap-2">
+                      {TWOFA_ROLES.map((role) => {
+                        const checked = (twofaForm.TWOFA_REQUIRED_ROLES ?? "")
+                          .split(",")
+                          .map((r) => r.trim())
+                          .includes(role);
+                        return (
+                          <label key={role} className="flex items-center gap-2 text-sm text-gray-900 dark:text-white">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleTwofaRole(role)}
+                              disabled={!canEdit}
+                              className="h-4 w-4 accent-brand-500"
+                            />
+                            {role}
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("twofa.rolesHint")}</p>
+                  </Field>
+                )}
+              </CardContent>
+            </Card>
+          )}
           {activeTab === "appearance" && (
             <Card>
               <CardHeader>

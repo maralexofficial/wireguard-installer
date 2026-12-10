@@ -50,6 +50,20 @@
 //                  falls back to the CLI-issued token). The password
 //                  is NOT a setting here — see agent/lib/mail.js.
 //
+// Two-factor authentication (0.2.13, Alex 2026-12-10):
+//   TWOFA_POLICY         optional | required-all | required-roles.
+//                        Default optional: 2FA is opt-in per user.
+//                        required-all forces every user to set up
+//                        2FA at their next login; required-roles
+//                        forces only the roles in
+//                        TWOFA_REQUIRED_ROLES. Effective immediately
+//                        (the agent re-reads installer.conf on
+//                        every login) — no restart.
+//   TWOFA_REQUIRED_ROLES comma-separated role list, e.g.
+//                        superadmin,manager. Only used when the
+//                        policy is required-roles; unknown role
+//                        names match nobody. Effective immediately.
+//
 // Deliberately NOT editable here: AGENT_BIND (localhost only, the
 // agent must never become publicly reachable), BASE (it moves data
 // — changing it is a server-side operation, never a silent GUI
@@ -202,6 +216,30 @@ const EDITABLE = {
   },
   SMTP_SECURE: {
     validate: (v) => (v === 'none' || v === 'starttls' || v === 'tls' ? null : 'must be none, starttls or tls'),
+    restart: 'none',
+  },
+  // Two-factor authentication policy (0.2.13, Alex 2026-12-10):
+  // optional (default, 2FA is opt-in per user), required-all
+  // (every user must set up 2FA at their next login) or
+  // required-roles (only the roles in TWOFA_REQUIRED_ROLES).
+  // Effective immediately — the agent re-reads installer.conf
+  // on every login, so no restart. A role name that does not
+  // exist matches nobody; the GUI offers the four standard
+  // roles, the CLI can set any valid role name.
+  TWOFA_POLICY: {
+    validate: (v) => (v === 'optional' || v === 'required-all' || v === 'required-roles'
+      ? null : 'must be optional, required-all or required-roles'),
+    restart: 'none',
+  },
+  TWOFA_REQUIRED_ROLES: {
+    validate: (v) => {
+      if (v === '') return null;
+      const roles = v.split(',').map((s) => s.trim());
+      if (roles.some((r) => !/^[a-zA-Z0-9_-]{1,32}$/.test(r))) {
+        return 'must be a comma-separated list of role names (letters, digits, hyphen, underscore, 1-32 chars)';
+      }
+      return null;
+    },
     restart: 'none',
   },
 };

@@ -15,6 +15,12 @@
 //   node user-cli.js reset-password <username>
 //   node user-cli.js delete <username>
 //   node user-cli.js ensure-superadmin
+//   node user-cli.js 2fa status <username>
+//   node user-cli.js 2fa reset <username> --yes
+//   (2FA recovery, 0.2.13: status shows whether a user has 2FA
+//   enabled and whether the policy requires it; reset disables
+//   2FA completely — the recovery when the authenticator device
+//   is lost. Reset needs --yes: it removes a security control.)
 //
 // Configuration is loaded exactly like the agent does (installer.conf
 // as data + WG_BASE / WG_INSTALLER_CONF overrides). The password for
@@ -33,6 +39,8 @@ function usage() {
   console.error('  user-cli.js reset-password <username>');
   console.error('  user-cli.js delete <username>');
   console.error('  user-cli.js ensure-superadmin');
+  console.error('  user-cli.js 2fa status <username>');
+  console.error('  user-cli.js 2fa reset <username> --yes');
   process.exit(1);
 }
 
@@ -43,6 +51,13 @@ function parseArgs(argv) {
     if (arg.startsWith('--')) {
       const key = arg.slice(2);
       const value = argv[i + 1];
+      // Boolean flags (currently only --yes, for the destructive
+      // `2fa reset`) take no value — `--yes` alone means true.
+      // Every other flag still needs a value, as before.
+      if (key === 'yes' && (value === undefined || value.startsWith('--'))) {
+        out.flags[key] = 'true';
+        continue;
+      }
       if (value === undefined || value.startsWith('--')) {
         console.error(`Missing value for --${key}`);
         process.exit(1);
@@ -155,6 +170,45 @@ async function main() {
         console.log(result.password);
       } else {
         console.log('Users already exist; no superadmin created.');
+      }
+    } else if (command === '2fa') {
+      // Two-factor authentication recovery (0.2.13). Runs as
+      // root, bypasses GUI permissions by design — this is the
+      // recovery when the authenticator device is lost.
+      const sub = args.positional[0];
+      const username = args.positional[1];
+      if (sub === 'status') {
+        if (!username) usage();
+        const user = await users.getUser(config, username);
+        if (!user) throw new Error(`User not found: ${username}`);
+        const totp = require('./lib/totp');
+        const state = await users.getTotpState(config, username);
+        console.log(`Two-factor authentication for ${username} (role: ${user.role}):`);
+        console.log(`  enabled: ${state.enabled ? 'yes' : 'no'}`);
+        if (state.enabled) {
+          console.log(`  enabled at: ${state.enabledAt || 'unknown'}`);
+          console.log(`  backup codes left: ${state.backupCodesLeft}`);
+        }
+        console.log(`  required by policy: ${totp.twofaRequiredForUser(config, user) ? 'yes' : 'no'}`);
+      } else if (sub === 'reset') {
+        if (!username) usage();
+        // Disabling 2FA removes a security control — it needs
+        // the explicit --yes, never a silent default.
+        if (args.flags.yes !== 'true') {
+          console.error('Refusing to disable two-factor authentication without --yes.');
+          console.error(`Usage: wireguard user 2fa reset ${username} --yes`);
+          process.exit(1);
+        }
+        const state = await users.getTotpState(config, username);
+        if (!state.enabled) {
+          console.log(`Two-factor authentication is not enabled for ${username}; nothing to reset.`);
+        } else {
+          await users.clearTotp(config, username);
+          console.log(`Two-factor authentication disabled for ${username} (secret and backup codes removed).`);
+          console.log('The user logs in with password only now — and must set up 2FA again at the next login when the policy requires it.');
+        }
+      } else {
+        usage();
       }
     } else {
       usage();

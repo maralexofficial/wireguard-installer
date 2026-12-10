@@ -146,10 +146,11 @@ compromised.
   data (`wireguard user create-role`) — never needs an agent code
   change. The single check is `hasPermission()` in
   `agent/lib/permissions.js`.
-- Canonical permissions (27, same list in `docs/AGENT.md` and
+- Canonical permissions (28, same list in `docs/AGENT.md` and
   `agent/lib/permissions.js` — no synonyms):
   `auth:login`, `dashboard:read`, `account:read`, `profile:update`,
-  `email:update`, `password:update`, `users:read`, `users:create`,
+  `email:update`, `password:update`, `two-factor:update`,
+  `users:read`, `users:create`,
   `users:update`, `users:delete`, `users:reset-password`,
   `clients:read`, `clients:create`, `clients:delete`,
   `clients:export`, `server:read`, `server:start`, `server:stop`,
@@ -172,7 +173,12 @@ compromised.
   structural scope applies to GUI sessions (`sessions:read` /
   `sessions:revoke`, 0.2.10): a user lists and revokes only
   their own sessions; anyone else's needs `users:read` on top
-  (manager, superadmin). See `docs/GUI.md`, "GUI sessions".
+  (manager, superadmin). See `docs/GUI.md`, "GUI sessions". And
+  to two-factor authentication (`two-factor:update`, 0.2.13):
+  every role holds it, but a user sets up, disables or
+  regenerates backup codes only for their OWN account — the
+  agent resolves the identity user from the signed identity and
+  ignores any other username in the request.
 - **E-mail is required for every user.** `users.email` is NOT
   NULL + unique, case-insensitive (stored lower-cased). Every
   creation path — `wireguard user create` and `/users` — requires a
@@ -267,6 +273,85 @@ compromised.
   (`settings:write`), needs a confirm, is rate-limited (5 per
   10 minutes per user → 429) and audit-logged; it reports the
   real SMTP error on failure, without leaking credentials.
+
+## Two-factor authentication (0.2.13)
+
+- **TOTP (RFC 6238).** SHA1, 30-second step, 6 digits, ±1 step
+  window for clock skew. Dependency-free in `agent/lib/totp.js`
+  (Node `crypto` HMAC, timing-safe compare). The QR code is
+  rendered by the frontend with the existing `qrcode` dependency
+  (already used for client profiles) — no new dependency.
+- **Secret storage — encrypted, not plaintext.** The TOTP secret
+  is stored AES-256-GCM-encrypted in `users.db`
+  (`users.totp_secret`, format
+  `totp-v1$<iv hex>$<ciphertext hex>$<tag hex>`), beside
+  `totp_enabled` and `totp_enabled_at`. The key is a 32-byte
+  random file `<base>/totp-key` (mode 600), created on first
+  use and never overwritten — a wrong-length key file fails
+  closed (decryption returns null, verification fails) instead
+  of orphaning the secrets. The same AES-256-GCM pattern as the
+  other secrets in this project (the agent token and the SMTP
+  password live in their own mode-600 files, never in
+  `installer.conf`). Backup codes are 10 per user, 8 digits,
+  displayed `XXXX-XXXX`, stored only as SHA-256 hashes in
+  `users.db` (`totp_backup_codes`), one-time use — consumed
+  (deleted) on use; regenerating replaces all of them.
+- **Setup is two-phase.** `setup/start` generates a fresh secret
+  and keeps it as a pending setup in memory only (10-minute
+  TTL, one per username, never persisted, never in the
+  database); only `setup/confirm` with a valid code encrypts
+  and stores it, sets `totp_enabled` and mints the backup
+  codes. An unconfirmed secret simply expires. The `otpauth://`
+  URL carries the app title (issuer) and the username.
+- **Never logged.** Secrets, TOTP codes and backup codes are
+  never written to any log, the journal or the audit log —
+  audit events are only `two-factor-enabled`,
+  `two-factor-disabled` and `two-factor-backup-codes` (who and
+  when, no values). The secret is never returned by any API
+  after setup, and the backup codes only once, at mint time.
+- **Login state machine.** Password OK + 2FA enabled → the
+  login is NOT complete; the agent answers
+  `{ twofa_required: true, pending_token }` (200, no session)
+  and the second step (`POST /api/v1/auth/login/2fa`) verifies
+  the TOTP code — or a backup code, consumed on use. Password
+  OK + policy requires 2FA + none set up → the agent answers
+  `{ twofa_setup_required: true, pending_token }` and the login
+  forces the setup before entering the GUI (no skip). The
+  pending token is a random 32-byte token, single use, 5-minute
+  TTL, in memory only; a login only counts (`last_login_at`)
+  once the second step or the forced setup succeeds. The full
+  contract for clients (including the Android app) is in
+  `docs/AGENT.md`, "Two-factor authentication". If 2FA was
+  disabled between the two steps, the second step fails closed
+  (403).
+- **Policy.** `TWOFA_POLICY` / `TWOFA_REQUIRED_ROLES` in
+  `installer.conf` (superadmin, Settings → Security, effective
+  immediately, no restart): `optional` (default — per-user,
+  existing behaviour unchanged), `required-all`, or
+  `required-roles`. Enforcement is Dual-Check: Express checks
+  first (UX/early response), the agent re-checks
+  authoritatively on every login — Express alone never decides.
+- **Rate limiting.** Failed TOTP codes share the failed-login
+  limit: 5 per username per 10 minutes → 429. No unlimited
+  guessing — 6 digits is 1,000,000 combinations, and 5 tries
+  per 10 minutes makes brute force useless.
+- **Sessions.** Enabling or disabling 2FA revokes the user's
+  OTHER sessions — they must log in again (with the new second
+  factor); the session that changed the setting keeps working.
+  When the policy flips to required, existing sessions keep
+  working until their next login — no forced re-auth (the user
+  cannot be locked out of a running session; the requirement
+  bites at login, where the forced setup has no skip).
+- **Recovery (lost authenticator device).** A superadmin resets
+  2FA from the CLI: `wireguard user 2fa reset <username>
+  --yes` — explicit `--yes` required, because it removes a
+  security control; without it the command refuses. `wireguard
+  user 2fa status <username>` shows whether 2FA is enabled and
+  whether the policy requires it. There is no GUI recovery —
+  deliberately: a logged-in attacker who stole a session must
+  not be able to disable 2FA without the password AND a code.
+  Disabling from the GUI needs both factors for the same
+  reason. Backup codes are the user's own emergency path.
 
 ## GUI settings (editable)
 

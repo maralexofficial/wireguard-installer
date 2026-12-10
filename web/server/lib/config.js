@@ -22,6 +22,7 @@ const KNOWN_KEYS = new Set([
   'GUI_BIND', 'GUI_PORT',
   'APP_TITLE', 'APP_URL', 'APP_LOGO_URL', 'TRUST_PROXY',
   'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_FROM', 'SMTP_SECURE',
+  'TWOFA_POLICY', 'TWOFA_REQUIRED_ROLES',
 ]);
 
 const DEFAULTS = {
@@ -47,6 +48,8 @@ const DEFAULTS = {
   SMTP_USER: '',
   SMTP_FROM: '',
   SMTP_SECURE: 'starttls',
+  TWOFA_POLICY: 'optional',
+  TWOFA_REQUIRED_ROLES: '',
 };
 
 function stripQuotes(value) {

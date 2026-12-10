@@ -8,7 +8,7 @@ const express = require('express');
 const { callAgent, AgentError } = require('../lib/agentClient');
 const { signSession, setSessionCookie, clearSessionCookie, parseCookies, verifySession } = require('../lib/session');
 const { loadRevocations, revokeSessionToken, revokeUserSessions } = require('../lib/revocations');
-const { recordSession, touchSession, reissueSession, removeSession, removeUserSessions, tokenPayload } = require('../lib/sessions');
+const { recordSession, touchSession, reissueSession, removeSession, removeUserSessions, revokeOtherUserSessions, tokenPayload } = require('../lib/sessions');
 const { requireLogin, requirePermission } = require('../lib/auth');
 const { isNonEmptyString } = require('../lib/validate');
 
@@ -19,6 +19,14 @@ function authRouter(config, agentToken, sessionSecret) {
   // session cookie. The agent verifies the password; Express
   // never sees a hash. Wrong credentials -> 401 (from the agent,
   // passed through). Too many failures -> 429 (agent rate limit).
+  // Two-factor authentication (0.2.13): when the agent answers
+  // { twofa_required: true, pending_token } or
+  // { twofa_setup_required: true, pending_token }, NO cookie is
+  // set — the login is not complete. The frontend completes it
+  // with POST /api/auth/login/2fa (code) or with the forced
+  // setup (POST /api/auth/2fa/setup/start-pending +
+  // confirm-pending). The pending token is passed through
+  // untouched; it is useless without the second factor.
   router.post('/login', async (req, res) => {
     const { username, password } = req.body || {};
     if (!isNonEmptyString(username) || !isNonEmptyString(password)) {
@@ -26,6 +34,9 @@ function authRouter(config, agentToken, sessionSecret) {
     }
     try {
       const user = await callAgent(config, agentToken, null, 'POST', '/api/v1/auth/login', { username, password });
+      if (user.twofa_required || user.twofa_setup_required) {
+        return res.json({ twofa_required: Boolean(user.twofa_required), twofa_setup_required: Boolean(user.twofa_setup_required), pending_token: user.pending_token, username: user.username });
+      }
       const token = signSession(sessionSecret, user);
       setSessionCookie(res, token);
       // A login is a session (0.2.10): record who logged in from
@@ -35,7 +46,143 @@ function authRouter(config, agentToken, sessionSecret) {
         username: user.username, userId: user.user_id, token,
         ip: req.ip, userAgent: req.headers['user-agent'],
       });
-      return res.json({ user_id: user.user_id, username: user.username, role: user.role, email: user.email || null, must_change_password: user.must_change_password, first_login_skipped: Boolean(user.first_login_skipped) });
+      return res.json({ user_id: user.user_id, username: user.username, role: user.role, email: user.email || null, must_change_password: user.must_change_password, first_login_skipped: Boolean(user.first_login_skipped), twofa_enabled: Boolean(user.twofa_enabled), twofa_required: Boolean(user.twofa_required) });
+    } catch (e) {
+      if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
+      return res.status(500).json({ error: 'internal', message: 'Internal error.' });
+    }
+  });
+
+  // POST /api/auth/login/2fa {pending_token, code}: the second
+  // login step (0.2.13). The agent verifies the TOTP code (or a
+  // backup code, consumed on use) against the pending login and
+  // returns the full user record — then this route signs the
+  // session cookie and records the session, exactly like a
+  // password-only login. A wrong code -> 401, too many failed
+  // codes -> 429 (both from the agent, passed through).
+  router.post('/login/2fa', async (req, res) => {
+    const { pending_token, code } = req.body || {};
+    if (!isNonEmptyString(pending_token) || !isNonEmptyString(code)) {
+      return res.status(400).json({ error: 'invalid_request', message: 'pending_token and code are required.' });
+    }
+    try {
+      const user = await callAgent(config, agentToken, null, 'POST', '/api/v1/auth/login/2fa', { pending_token, code });
+      const token = signSession(sessionSecret, user);
+      setSessionCookie(res, token);
+      recordSession(config, {
+        username: user.username, userId: user.user_id, token,
+        ip: req.ip, userAgent: req.headers['user-agent'],
+      });
+      return res.json({ user_id: user.user_id, username: user.username, role: user.role, email: user.email || null, must_change_password: user.must_change_password, first_login_skipped: Boolean(user.first_login_skipped), twofa_enabled: Boolean(user.twofa_enabled), twofa_required: Boolean(user.twofa_required) });
+    } catch (e) {
+      if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
+      return res.status(500).json({ error: 'internal', message: 'Internal error.' });
+    }
+  });
+
+  // Two-factor setup (0.2.13). The logged-in pair
+  // (start/confirm) needs a session + two-factor:update; the
+  // pending pair (start-pending/confirm-pending) is the forced
+  // setup at login — no session yet, the pending token (from
+  // /login, after the password was verified) is the credential.
+  // confirm-pending completes the login: it returns the full
+  // user record plus the backup codes, and this route signs the
+  // session cookie and records the session like a login.
+  router.post('/2fa/setup/start', requireLogin(sessionSecret, config), requirePermission('two-factor:update'), async (req, res) => {
+    try {
+      const data = await callAgent(config, agentToken, req.user, 'POST', '/api/v1/auth/2fa/setup/start', {});
+      return res.json(data);
+    } catch (e) {
+      if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
+      return res.status(500).json({ error: 'internal', message: 'Internal error.' });
+    }
+  });
+
+  router.post('/2fa/setup/confirm', requireLogin(sessionSecret, config), requirePermission('two-factor:update'), async (req, res) => {
+    const { code } = req.body || {};
+    if (!isNonEmptyString(code)) {
+      return res.status(400).json({ error: 'invalid_request', message: 'code is required.' });
+    }
+    try {
+      const data = await callAgent(config, agentToken, req.user, 'POST', '/api/v1/auth/2fa/setup/confirm', { code });
+      // Enabling 2FA revokes the user's OTHER sessions: they
+      // must log in again with the new second factor. The
+      // current session (this browser) keeps working.
+      const payload = tokenPayload(parseCookies(req).wg_session);
+      revokeOtherUserSessions(config, req.user.username, payload && payload.sid);
+      return res.json(data);
+    } catch (e) {
+      if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
+      return res.status(500).json({ error: 'internal', message: 'Internal error.' });
+    }
+  });
+
+  router.post('/2fa/setup/start-pending', async (req, res) => {
+    const { pending_token } = req.body || {};
+    if (!isNonEmptyString(pending_token)) {
+      return res.status(400).json({ error: 'invalid_request', message: 'pending_token is required.' });
+    }
+    try {
+      const data = await callAgent(config, agentToken, null, 'POST', '/api/v1/auth/2fa/setup/start-pending', { pending_token });
+      return res.json(data);
+    } catch (e) {
+      if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
+      return res.status(500).json({ error: 'internal', message: 'Internal error.' });
+    }
+  });
+
+  router.post('/2fa/setup/confirm-pending', async (req, res) => {
+    const { pending_token, code } = req.body || {};
+    if (!isNonEmptyString(pending_token) || !isNonEmptyString(code)) {
+      return res.status(400).json({ error: 'invalid_request', message: 'pending_token and code are required.' });
+    }
+    try {
+      const user = await callAgent(config, agentToken, null, 'POST', '/api/v1/auth/2fa/setup/confirm-pending', { pending_token, code });
+      const token = signSession(sessionSecret, user);
+      setSessionCookie(res, token);
+      recordSession(config, {
+        username: user.username, userId: user.user_id, token,
+        ip: req.ip, userAgent: req.headers['user-agent'],
+      });
+      return res.json({ user_id: user.user_id, username: user.username, role: user.role, email: user.email || null, must_change_password: user.must_change_password, first_login_skipped: Boolean(user.first_login_skipped), twofa_enabled: Boolean(user.twofa_enabled), twofa_required: Boolean(user.twofa_required), backup_codes: user.backup_codes || [] });
+    } catch (e) {
+      if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
+      return res.status(500).json({ error: 'internal', message: 'Internal error.' });
+    }
+  });
+
+  // POST /api/auth/2fa/disable {password, code}: disable 2FA —
+  // needs the current password AND a valid code (both factors,
+  // because disabling removes a security control). The user's
+  // other sessions are revoked afterwards (same as on enable).
+  router.post('/2fa/disable', requireLogin(sessionSecret, config), requirePermission('two-factor:update'), async (req, res) => {
+    const { password, code } = req.body || {};
+    if (!isNonEmptyString(password) || !isNonEmptyString(code)) {
+      return res.status(400).json({ error: 'invalid_request', message: 'password and code are required.' });
+    }
+    try {
+      const data = await callAgent(config, agentToken, req.user, 'POST', '/api/v1/auth/2fa/disable', { password, code });
+      const payload = tokenPayload(parseCookies(req).wg_session);
+      revokeOtherUserSessions(config, req.user.username, payload && payload.sid);
+      return res.json(data);
+    } catch (e) {
+      if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
+      return res.status(500).json({ error: 'internal', message: 'Internal error.' });
+    }
+  });
+
+  // POST /api/auth/2fa/backup-codes {code}: regenerate the
+  // backup codes — needs a valid TOTP code (a backup code cannot
+  // mint new backup codes). The old codes die; the new ones are
+  // returned once.
+  router.post('/2fa/backup-codes', requireLogin(sessionSecret, config), requirePermission('two-factor:update'), async (req, res) => {
+    const { code } = req.body || {};
+    if (!isNonEmptyString(code)) {
+      return res.status(400).json({ error: 'invalid_request', message: 'code is required.' });
+    }
+    try {
+      const data = await callAgent(config, agentToken, req.user, 'POST', '/api/v1/auth/2fa/backup-codes', { code });
+      return res.json(data);
     } catch (e) {
       if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
       return res.status(500).json({ error: 'internal', message: 'Internal error.' });

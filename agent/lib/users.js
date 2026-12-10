@@ -41,6 +41,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { ROLE_PERMISSIONS, ROLES, ROLE_DESCRIPTIONS, PERMISSIONS } = require('./permissions');
+const totp = require('./totp');
 
 const IDENTITY_TTL_MS = 15 * 60 * 1000;
 const RESET_TTL_MS = 60 * 60 * 1000;
@@ -76,6 +77,17 @@ CREATE TABLE IF NOT EXISTS role_permissions (
   role TEXT NOT NULL,
   permission TEXT NOT NULL,
   PRIMARY KEY (role, permission)
+);
+-- Two-factor authentication (0.2.13): the encrypted TOTP
+-- secret lives on the user row (totp_secret, AES-256-GCM, see
+-- lib/totp.js); backup codes live here as SHA-256 hashes only,
+-- one row per code, deleted on use (single use) and replaced
+-- wholesale on regenerate.
+CREATE TABLE IF NOT EXISTS totp_backup_codes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  code_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 `;
 
@@ -122,6 +134,19 @@ async function migrateUsersSchema(config) {
   const hasMaster = info.split('\n').some((line) => line.split('|')[1] === 'is_master');
   if (!hasMaster) {
     await sqlite3(dbPath, 'ALTER TABLE users ADD COLUMN is_master INTEGER NOT NULL DEFAULT 0;');
+  }
+  // Two-factor authentication (0.2.13): the encrypted TOTP
+  // secret + enabled flag + enabled timestamp. Same pattern as
+  // is_master above: add when missing, never touch existing data.
+  const columns = info.split('\n').map((line) => line.split('|')[1]);
+  if (!columns.includes('totp_secret')) {
+    await sqlite3(dbPath, 'ALTER TABLE users ADD COLUMN totp_secret TEXT;');
+  }
+  if (!columns.includes('totp_enabled')) {
+    await sqlite3(dbPath, 'ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!columns.includes('totp_enabled_at')) {
+    await sqlite3(dbPath, 'ALTER TABLE users ADD COLUMN totp_enabled_at TEXT;');
   }
   const masters = await sqlite3(dbPath, 'SELECT COUNT(*) FROM users WHERE is_master = 1;');
   if ((Number.parseInt(masters.trim(), 10) || 0) === 0) {
@@ -264,7 +289,7 @@ function verifyPassword(password, stored) {
 
 // --- users -----------------------------------------------------------------
 
-const USER_COLUMNS = 'id, username, password_hash, role, must_change_password, password_changed_at, reset_token_hash, reset_expires_at, created_at, email, display_name, last_login_at, first_login_skipped, is_master';
+const USER_COLUMNS = 'id, username, password_hash, role, must_change_password, password_changed_at, reset_token_hash, reset_expires_at, created_at, email, display_name, last_login_at, first_login_skipped, is_master, totp_secret, totp_enabled, totp_enabled_at';
 
 async function getUser(config, username) {
   const dbPath = usersDbPath(config);
@@ -288,6 +313,9 @@ function rowToUser(line) {
     last_login_at: f[11] || null,
     first_login_skipped: f[12] === '1',
     is_master: f[13] === '1',
+    totp_secret: f[14] || null,
+    totp_enabled: f[15] === '1',
+    totp_enabled_at: f[16] || null,
   };
 }
 
@@ -711,6 +739,108 @@ async function resetPassword(config, username, token, newPassword) {
   await setPassword(config, username, newPassword, false);
 }
 
+// --- two-factor authentication (0.2.13) ---------------------------------
+// The TOTP secret is stored AES-256-GCM-encrypted (see
+// lib/totp.js) — never plaintext, never logged. Backup codes are
+// stored as SHA-256 hashes only, one row per code, deleted on
+// use. All of these act on the identity user only; the agent
+// routes enforce the two-factor:update permission, the CLI runs
+// as root and bypasses GUI permissions by design.
+
+async function getTotpState(config, username) {
+  const user = await getUser(config, username);
+  if (!user) return { enabled: false, hasSecret: false, enabledAt: null, backupCodesLeft: 0 };
+  return {
+    enabled: Boolean(user.totp_enabled),
+    hasSecret: Boolean(user.totp_secret),
+    enabledAt: user.totp_enabled_at || null,
+    backupCodesLeft: await countBackupCodes(config, user.id),
+  };
+}
+
+// setTotpSecret(config, username, encryptedSecret): activate 2FA
+// for a user after a confirmed setup code. The secret arrives
+// already encrypted (totp.encryptSecret) — this function never
+// sees a plaintext secret.
+async function setTotpSecret(config, username, encryptedSecret) {
+  const user = await getUser(config, username);
+  if (!user) throw new Error(`User not found: ${username}`);
+  const now = dbDate(new Date());
+  await sqlite3(usersDbPath(config),
+    `UPDATE users SET totp_secret = '${sqlEscape(encryptedSecret)}', totp_enabled = 1, totp_enabled_at = '${now}', updated_at = '${now}' WHERE username = '${sqlEscape(username)}';`);
+}
+
+// clearTotp(config, username): disable 2FA completely — secret,
+// flag, timestamp and every backup code are gone. Used by the
+// GUI disable flow and the CLI reset (lost device).
+async function clearTotp(config, username) {
+  const user = await getUser(config, username);
+  if (!user) throw new Error(`User not found: ${username}`);
+  const now = dbDate(new Date());
+  await sqlite3(usersDbPath(config),
+    `UPDATE users SET totp_secret = NULL, totp_enabled = 0, totp_enabled_at = NULL, updated_at = '${now}' WHERE username = '${sqlEscape(username)}';`);
+  await sqlite3(usersDbPath(config),
+    `DELETE FROM totp_backup_codes WHERE user_id = ${user.id};`);
+  return { disabled: username };
+}
+
+// replaceBackupCodes(config, userId, hashes): delete every old
+// backup code and store the new hashes. Returns how many were
+// stored. Called on activation and on regenerate.
+async function replaceBackupCodes(config, userId, hashes) {
+  await ensureUsersDb(config);
+  await sqlite3(usersDbPath(config),
+    `DELETE FROM totp_backup_codes WHERE user_id = ${Number(userId)};`);
+  const now = dbDate(new Date());
+  for (const hash of hashes) {
+    await sqlite3(usersDbPath(config),
+      `INSERT INTO totp_backup_codes (user_id, code_hash, created_at) VALUES (${Number(userId)}, '${sqlEscape(hash)}', '${now}');`);
+  }
+  return hashes.length;
+}
+
+async function countBackupCodes(config, userId) {
+  const dbPath = usersDbPath(config);
+  if (!fs.existsSync(dbPath)) return 0;
+  const out = await sqlite3(dbPath,
+    `SELECT COUNT(*) FROM totp_backup_codes WHERE user_id = ${Number(userId)};`);
+  return Number.parseInt(out.trim(), 10) || 0;
+}
+
+// consumeBackupCode(config, userId, codeHash): delete the matching
+// code row and report whether one existed. A used code is gone —
+// it can never be presented twice.
+async function consumeBackupCode(config, userId, codeHash) {
+  const dbPath = usersDbPath(config);
+  const out = await sqlite3(dbPath,
+    `SELECT id FROM totp_backup_codes WHERE user_id = ${Number(userId)} AND code_hash = '${sqlEscape(codeHash)}' LIMIT 1;`);
+  const id = Number.parseInt((out.trim().split('\n')[0] || ''), 10);
+  if (!id) return false;
+  await sqlite3(dbPath, `DELETE FROM totp_backup_codes WHERE id = ${id};`);
+  return true;
+}
+
+// verifyUserCode(config, user, code): the second factor for a
+// login (or a disable). A 6-digit code is checked as TOTP
+// against the decrypted secret; an 8-digit code is checked as a
+// backup code (hash match, consumed on success). Anything else
+// is false. A failed TOTP verification never touches the backup
+// codes, and a backup code is never tried as TOTP. Returns a
+// boolean — the caller decides the error (401) and the rate
+// limit, and never logs the presented code.
+async function verifyUserCode(config, user, code) {
+  if (!user || !user.totp_enabled) return false;
+  const presented = String(code || '');
+  if (/^\d{6}$/.test(presented)) {
+    const secret = user.totp_secret ? totp.decryptSecret(config, user.totp_secret) : null;
+    if (!secret) return false;
+    return totp.verifyTotp(secret, presented);
+  }
+  const hash = totp.backupCodeHash(presented);
+  if (!hash) return false;
+  return consumeBackupCode(config, user.id, hash);
+}
+
 // --- permissions ------------------------------------------------------------
 
 // userPermissions(config, role): permissions for a role, read from
@@ -755,5 +885,12 @@ module.exports = {
   authenticate,
   createResetToken,
   resetPassword,
+  getTotpState,
+  setTotpSecret,
+  clearTotp,
+  replaceBackupCodes,
+  countBackupCodes,
+  consumeBackupCode,
+  verifyUserCode,
   userPermissions,
 };

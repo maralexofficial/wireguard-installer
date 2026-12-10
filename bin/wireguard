@@ -10,7 +10,7 @@ if [[ -f "$VERSION_FILE" ]]; then
 elif [[ -f /usr/local/lib/wireguard-installer/VERSION ]]; then
     VERSION="$(cat /usr/local/lib/wireguard-installer/VERSION)"
 else
-    VERSION="0.2.12"
+    VERSION="0.2.13"
 fi
 
 # Resolve the lib directory: next to this script in a checkout, or in
@@ -89,7 +89,8 @@ Usage:
                               only runs when the GUI is enabled.
   wireguard user create <name> --role <role> [--password <pw>] [--email <mail>] [--display-name <name>]|list|
     set-role <name> --role <role>|set-email <name> <email>|create-role <role> --permissions <p1,p2,...>|list-roles|
-    reset-password <name>|delete <name>
+    reset-password <name>|delete <name>|2fa status <name>|
+    2fa reset <name> --yes
                               Manage GUI users (only when the GUI is
                               enabled; no self-registration in the GUI).
                               Roles: user, manager, developer,

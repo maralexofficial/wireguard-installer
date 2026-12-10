@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.13] - 2026-12-10
+
+### Two-factor authentication (TOTP), optional per user, mandatory by policy
+
+Alex (2026-12-10 22:16 CET): "optional pro nutzer aber ich möchte das man im gui einstellen kann das es auch pflicht ist für alle nutzer... oder zb pro rolle aktivierbar.." — plus TOTP via authenticator app, QR setup on the Security page, backup codes for emergencies, CLI reset if the device is lost.
+
+- **TOTP setup (`/security` → Zwei-Faktor-Authentifizierung):** the "in Vorbereitung" tab is now the real 2FA tab — status (enabled/disabled, required by policy or optional), setup wizard (QR code + manual key, confirm with a code from the app), backup codes shown ONCE (10 codes), disable (current password + valid code) and backup-code regeneration (TOTP code only). Enabling or disabling revokes the user's other sessions (the current one stays).
+- **Login second step:** password OK + 2FA enabled → the login page asks for the 6-digit code (or a backup code, consumed on use) before any session exists. Password OK + policy requires 2FA + none set up → the login forces the setup (QR + code confirm, backup codes shown once) with no skip. The login API signals the state machine clearly (`twofa_required` / `twofa_setup_required` + `pending_token`, all HTTP 200) so the Android app can implement the second step later — the contract is in `docs/AGENT.md`.
+- **Policy (superadmin, Settings → Security):** `optional` (default — existing behaviour unchanged), `required-all` (every user must set up 2FA at their next login) or `required-roles` (per-role toggles for superadmin, developer, manager, user). Stored as `TWOFA_POLICY` / `TWOFA_REQUIRED_ROLES` in `installer.conf`, effective immediately, no restart. Enforcement is Dual-Check: Express checks first, the agent re-checks authoritatively on every login. A policy flip to required leaves existing sessions working until their next login (no forced re-auth).
+- **Storage:** TOTP secret AES-256-GCM-encrypted in `users.db` (key file `<base>/totp-key`, mode 600, created on first use, never overwritten; a wrong-length key file fails closed). Backup codes stored only as SHA-256 hashes, one-time use. Secrets, codes and backup codes are never logged and never appear in audit log details (only `two-factor-enabled` / `two-factor-disabled` / `two-factor-backup-codes`).
+- **Rate limiting:** failed TOTP codes share the failed-login limit (5 per username per 10 minutes → 429).
+- **CLI recovery:** `wireguard user 2fa status <username>` and `wireguard user 2fa reset <username> --yes` (refuses without `--yes`).
+- **New canonical permission `two-factor:update` (28 total):** held by every role, structural own-account scope — a user manages 2FA only for their own account.
+- **i18n:** full de/en/ru strings for the 2FA tab, the policy tab and the login second step (`security.json`, `settings.json`, `auth.json`).
+
 ## [0.2.12] - 2026-12-10
 
 ### i18n interpolation fix, client detail label, logo preview hint
