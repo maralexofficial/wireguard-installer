@@ -89,8 +89,15 @@ function authRouter(config, agentToken, sessionSecret) {
   // user record plus the backup codes, and this route signs the
   // session cookie and records the session like a login.
   router.post('/2fa/setup/start', requireLogin(sessionSecret, config), requirePermission('two-factor:update'), async (req, res) => {
+    // Step 1 of the stepped setup modal (0.2.14): the current
+    // password travels with the start call and is verified by
+    // the agent before any secret is generated.
+    const { password } = req.body || {};
+    if (!isNonEmptyString(password)) {
+      return res.status(400).json({ error: 'invalid_request', message: 'password is required.' });
+    }
     try {
-      const data = await callAgent(config, agentToken, req.user, 'POST', '/api/v1/auth/2fa/setup/start', {});
+      const data = await callAgent(config, agentToken, req.user, 'POST', '/api/v1/auth/2fa/setup/start', { password });
       return res.json(data);
     } catch (e) {
       if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });

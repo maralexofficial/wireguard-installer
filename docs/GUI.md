@@ -586,7 +586,7 @@ visible.
 | `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). Details renders as a real table since 0.2.9 (Eigenschaft \| Wert header, horizontally scrollable on mobile, values whitespace-nowrap so the endpoint never wraps letter by letter; the agent-bind note is a second line inside its value cell). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
 | `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. Each row expands to that user's GUI sessions (0.2.10, `sessions:read` / `revoke`). | `users:read` / `create` / `update` / `delete` / `reset-password` |
 | `/account` | Own account in tabs (Profil \| E-Mail \| Darstellung, 0.2.11): username, display name, e-mail. Appearance (theme + language, moved from the topbar in 0.2.10, Darstellung tab since 0.2.11). Every role. | `account:read` / `profile:update` / `email:update` |
-| `/security` | Own security in tabs (Sitzungen \| Passwort \| Zwei-Faktor-Authentifizierung, 0.2.11; real 2FA tab since 0.2.13): own GUI sessions with per-session logout, password-change button (opens the stepped modal), 2FA setup/disable/backup codes. Every role. | `account:read` / `password:update` / `sessions:read` / `sessions:revoke` / `two-factor:update` |
+| `/security` | Own security in tabs (Sitzungen \| Passwort \| Zwei-Faktor-Authentifizierung, 0.2.11; real 2FA tab since 0.2.13): own GUI sessions with per-session logout, password-change button (opens the stepped modal), 2FA setup in a stepped modal (0.2.14: current password, QR + masked manual key, code, backup codes with a required saved-checkbox)/disable/backup codes. Every role. | `account:read` / `password:update` / `sessions:read` / `sessions:revoke` / `two-factor:update` |
 | `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance, Security (0.2.13: the 2FA policy — optional / required for all / required per role). The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. Language switcher. | `settings:read` / `settings:write` |
 
 Destructive actions (revoke, server restart, user delete) need
@@ -711,8 +711,10 @@ logout), Passwort (button opens a stepped modal — step 1
 current password, step 2 new password, step 3 repeat; same
 rules and same success flow as the `/change-password` page,
 which stays untouched for the first-login gate),
-Zwei-Faktor-Authentifizierung (coming-soon
-note only — the real 2FA tab was built in 0.2.13). The
+Zwei-Faktor-Authentifizierung (the real 2FA tab since 0.2.13;
+setup in a stepped modal since 0.2.14 — step 1 current
+password, step 2 QR + masked manual key, step 3 code, step 4
+backup codes with a required saved-checkbox). The
 `/users` expandable session rows are untouched. New i18n
 namespace `security.json` (de/en/ru) and `tabs.*` keys in
 `account.json`; `sessions.*` + `password.*` moved out of

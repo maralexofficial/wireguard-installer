@@ -320,6 +320,17 @@ export function SettingsPage() {
     return t("smtp.secureStarttls");
   }
 
+  // policyLabel: the trigger text for the 2FA policy (0.2.14).
+  // A bare <SelectValue /> shows the raw stored value
+  // ("optional" / "required-all" / "required-roles") — the same
+  // render-function form the language switcher, theme and SMTP
+  // selects use is needed here to show the readable label.
+  function policyLabel(value: string | null | undefined): string {
+    if (value === "required-all") return t("twofa.modeRequiredAll");
+    if (value === "required-roles") return t("twofa.modeRequiredRoles");
+    return t("twofa.modeOptional");
+  }
+
   function smtpSecureField() {
     return (
       <Field>
@@ -502,7 +513,9 @@ export function SettingsPage() {
                     disabled={!canEdit}
                   >
                     <SelectTrigger id="twofa-policy">
-                      <SelectValue />
+                      <SelectValue>
+                        {(value: string | null) => policyLabel(value ?? twofaForm.TWOFA_POLICY ?? "optional")}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="optional">{t("twofa.modeOptional")}</SelectItem>

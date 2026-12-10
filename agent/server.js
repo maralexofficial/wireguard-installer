@@ -14,16 +14,36 @@
 const http = require('http');
 const { loadConfig } = require('./lib/config');
 const { handle } = require('./lib/router');
-const { maybeLogInitialSuperadmin } = require('./lib/users');
+const { maybeLogInitialSuperadmin, ensureUsersDbOnce } = require('./lib/users');
 const { startSampler } = require('./lib/history');
 
-function main() {
+async function main() {
   let config;
   try {
     config = loadConfig();
   } catch (err) {
     process.stderr.write(`wireguard-agent: ${err.message}\n`);
     process.exit(1);
+  }
+
+  // Schema migration at startup (0.2.14 — the 0.2.13 lockout,
+  // node1 2026-12-10): an upgraded users.db MUST be migrated
+  // before the agent serves logins. Before 0.2.14 the migration
+  // only ran on write paths, so after the 0.2.13 upgrade every
+  // login failed with "no such column: totp_secret" — and since
+  // the login failed, recordLoginAt never ran, so nothing ever
+  // healed it. A failed migration is logged LOUDLY and the
+  // agent still starts: health and non-user endpoints stay
+  // available, and every user read retries the migration once
+  // (see ensureUsersDbOnce), so a transient failure heals
+  // without a restart. Logins fail closed until the migration
+  // succeeds — they are never served against a stale schema.
+  // Refusing to start instead would take the whole agent down
+  // (including health) and put systemd into a restart loop.
+  try {
+    await ensureUsersDbOnce(config);
+  } catch (err) {
+    process.stderr.write(`wireguard-agent: users.db migration failed: ${err.message} — logins will fail until the database is repaired.\n`);
   }
 
   // One-time notice with the initial superadmin example

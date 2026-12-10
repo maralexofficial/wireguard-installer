@@ -141,15 +141,39 @@ export function TwoFactorSetup({
 // BackupCodesView: the one-time display of fresh backup codes.
 // The codes are shown here and nowhere else — the caller must
 // make the user save them before continuing (Done).
+// Optional props (0.2.14, stepped setup modal): showDownload
+// adds a .txt download, requireSaved adds a REQUIRED checkbox
+// ("I saved the backup codes") that gates the Done button.
+// Defaults keep the old behaviour (login forced setup and the
+// regenerate view: copy-all + Done, no download, no checkbox).
 export function BackupCodesView({
   codes,
   onDone,
+  showDownload = false,
+  requireSaved = false,
 }: {
   codes: string[];
   onDone: () => void;
+  showDownload?: boolean;
+  requireSaved?: boolean;
 }) {
   const { t } = useTranslation("security");
   const toast = useToast();
+  const [saved, setSaved] = useState(false);
+
+  function download() {
+    const header = t("twoFactor.backupCodesFileHeader");
+    const blob = new Blob([`${header}\n${codes.join("\n")}\n`], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "wireguard-installer-backup-codes.txt";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <p className="text-sm font-medium text-gray-900 dark:text-white">{t("twoFactor.backupCodesTitle")}</p>
@@ -164,6 +188,17 @@ export function BackupCodesView({
           </li>
         ))}
       </ul>
+      {requireSaved && (
+        <label className="flex items-start gap-2 text-sm text-gray-900 dark:text-white">
+          <input
+            type="checkbox"
+            checked={saved}
+            onChange={(e) => setSaved(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 accent-brand-500"
+          />
+          {t("twoFactor.backupCodesSavedConfirm")}
+        </label>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
@@ -174,7 +209,12 @@ export function BackupCodesView({
         >
           {t("twoFactor.backupCodesCopy")}
         </Button>
-        <Button type="button" onClick={onDone}>
+        {showDownload && (
+          <Button type="button" variant="outline" onClick={download}>
+            {t("twoFactor.backupCodesDownload")}
+          </Button>
+        )}
+        <Button type="button" onClick={onDone} disabled={requireSaved && !saved}>
           {t("twoFactor.backupCodesDone")}
         </Button>
       </div>

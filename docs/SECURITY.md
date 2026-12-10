@@ -50,15 +50,21 @@ only client storage.
   together with the GUI.
 - SQLite input is escaped (`sql_escape`) and built from validated
   values only; user names cannot break out of a query.
-- **Schema migration (0.2.5):** `ensureUsersDb` runs
-  `migrateUsersSchema` on every start: missing columns are added
+- **Schema migration (0.2.5, fixed 0.2.14):** `ensureUsersDb` runs
+  `migrateUsersSchema`: missing columns are added
   with `ALTER TABLE ... ADD COLUMN` (idempotent, safe on fresh
   and old databases) and backfilled. The first column managed
   this way is `is_master` — see "Master user" below. Before
   0.2.5 there was no migration at all (`CREATE TABLE IF NOT
   EXISTS` only), so a database created by 0.1.0 would silently
   keep the old schema. Future columns go in the same place —
-  never drop or rewrite data.
+  never drop or rewrite data. **The migration runs at agent
+  startup and on every user read** (0.2.14): before 0.2.14 it
+  ran only on write paths, so after the 0.2.13 upgrade every
+  login failed with `no such column: totp_secret` and nothing
+  ever healed it (live lockout on node1, 2026-12-10). The agent
+  now migrates before serving logins; a failed startup
+  migration is logged loudly while user reads retry it.
 
 ## The privileged agent (Phase 2)
 
@@ -302,7 +308,28 @@ compromised.
   database); only `setup/confirm` with a valid code encrypts
   and stores it, sets `totp_enabled` and mints the backup
   codes. An unconfirmed secret simply expires. The `otpauth://`
-  URL carries the app title (issuer) and the username.
+  URL carries the app title (issuer) and the username. Since
+  0.2.14 `setup/start` also requires the current password in
+  the request body (verified server-side — missing → 400,
+  wrong → 401); the stepped setup modal asks for it in step 1
+  before any secret exists, so a stolen session alone cannot
+  enrol a second factor.
+- **Setup UI is a stepped modal (0.2.14).** The Security tab
+  opens a 4-step modal (like the password-change modal):
+  1. current password, 2. QR code + manual key (masked by
+  default, reveal toggle + copy button), 3. 6-digit code,
+  4. backup codes with copy-all + .txt download and a
+  required "I saved the backup codes" checkbox gating
+  Finish. 2FA is activated at step 3 (confirm) — step 4 is
+  the mandatory backup-code confirmation; closing the modal
+  after step 3 leaves 2FA active (the codes were shown and
+  can be regenerated). The login forced setup keeps the
+  inline wizard (no password step — the pending login token
+  proves the password was just verified). The policy
+  dropdown in Settings → Security shows readable labels
+  ("Freiwillig (pro Benutzer)" / "Pflicht für alle Benutzer"
+  / "Pflicht pro Rolle"), the stored values stay the raw
+  `optional` / `required-all` / `required-roles`.
 - **Never logged.** Secrets, TOTP codes and backup codes are
   never written to any log, the journal or the audit log —
   audit events are only `two-factor-enabled`,

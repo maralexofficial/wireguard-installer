@@ -1370,7 +1370,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.13" "cli: version is 0.2.13"
+    assert_contains "$out" "wireguard-installer 0.2.14" "cli: version is 0.2.14"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -2645,8 +2645,8 @@ test_account_tabs_security() {
     assert_contains "$(cat "$security")" "revokeOwnSession" "security: per-session logout lives here"
     assert_contains "$(cat "$security")" "<ChangePasswordModal" "security: password button opens the stepped modal"
     assert_not_contains "$(cat "$security")" 'navigate("/change-password")' "security: password button no longer navigates to the change page"
-    assert_contains "$(cat "$security")" "TwoFactorSetup" "security: 2FA tab is the real setup wizard now (0.2.13)"
-    assert_contains "$(cat "$security")" "twofaSetupStart" "security: 2FA setup starts via the API"
+    assert_contains "$(cat "$security")" "<TwoFactorSetupModal" "security: 2FA tab opens the stepped setup modal (0.2.14)"
+    assert_contains "$(cat "$security")" "setupOpen" "security: modal open state"
     assert_contains "$(cat "$security")" "twofaDisable" "security: 2FA disable via the API"
     assert_contains "$(cat "$security")" "twofaRegenerateBackupCodes" "security: backup codes regenerate via the API"
     assert_not_contains "$(cat "$security")" "comingSoon" "security: no coming-soon note anymore"
@@ -3593,6 +3593,126 @@ test_users_schema_migration() {
     [[ "$rc" != "0" ]] && pass "migration: deleting the master exits non-zero" || fail "migration: deleting the master exits non-zero"
     out="$(wg_cli user set-role legacy --role manager 2>&1)"
     assert_contains "$out" "role: manager" "migration: non-master superadmin can still be demoted"
+    teardown_env
+}
+
+# test_users_schema_upgrade: the 0.2.13 lockout (live on node1,
+# 2026-12-10, Alex locked out of the GUI): after upgrading to
+# 0.2.13, GUI login AND `wireguard user reset-password` failed
+# with "no such column: totp_secret", because migrateUsersSchema
+# only ran on write paths — never at agent startup and never on
+# reads — so an existing pre-0.2.13 users.db was never migrated
+# and nothing ever healed it (the failed login never reached
+# recordLoginAt). The fixture is a 0.2.12 database (no totp
+# columns/table, and no is_master either, to cover the 0.2.5
+# path too). Three phases, each proving one migration trigger:
+# (A) the agent migrates at STARTUP — the first login after the
+# upgrade is the incident path; (B) the CLI migrates on a read
+# path — reset-password on the unmigrated database; (C) a plain
+# getUser migrates — the read-path safety net, no agent involved.
+# No write-path CLI call happens between the downgrade and the
+# step under test in any phase, or the test would prove nothing.
+test_users_schema_upgrade() {
+    if ! command -v node >/dev/null 2>&1; then fail "upgrade: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "upgrade: sqlite3 is not installed"; return 0; fi
+    setup_env
+    printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
+    local port=51899
+    local out status body agent_pid="" token
+    api() { node "$ROOT/tests/agent_http.js" "$port" "$1" "$2" "${3:-}" "${4:-}" "${5:-}"; }
+    split() {
+        status="$(printf '%s' "$1" | head -n 1)"
+        body="$(printf '%s' "$1" | tail -n +2)"
+    }
+    start_agent() {
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        agent_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/agent_http.js" "$port" GET /health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    stop_agent() {
+        if [[ -n "${agent_pid:-}" ]]; then
+            kill "$agent_pid" 2>/dev/null || true
+            wait "$agent_pid" 2>/dev/null || true
+            agent_pid=""
+        fi
+    }
+    # downgrade_db: roll the database back to the pre-0.2.13 (and
+    # pre-0.2.5) schema — drop the columns the 0.2.5/0.2.13 code
+    # added and the backup-codes table. (SQLite DROP COLUMN
+    # needs 3.35+.)
+    downgrade_db() {
+        sqlite3 "$BASE/users.db" "ALTER TABLE users DROP COLUMN is_master; ALTER TABLE users DROP COLUMN totp_secret; ALTER TABLE users DROP COLUMN totp_enabled; ALTER TABLE users DROP COLUMN totp_enabled_at; DROP TABLE totp_backup_codes;" >/dev/null 2>&1
+    }
+    assert_downgraded() {
+        assert_not_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "totp_secret" "upgrade: fixture has no totp columns (pre-0.2.13 schema)"
+        assert_not_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "is_master" "upgrade: fixture has no is_master column (pre-0.2.5 schema)"
+        assert_not_contains "$(sqlite3 "$BASE/users.db" "SELECT name FROM sqlite_master WHERE type='table' AND name='totp_backup_codes';")" "totp_backup_codes" "upgrade: fixture has no backup codes table"
+    }
+    assert_migrated() {
+        assert_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "totp_secret" "upgrade: migration adds totp_secret"
+        assert_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "totp_enabled" "upgrade: migration adds totp_enabled"
+        assert_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "totp_enabled_at" "upgrade: migration adds totp_enabled_at"
+        assert_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "is_master" "upgrade: migration adds is_master"
+        assert_contains "$(sqlite3 "$BASE/users.db" "SELECT name FROM sqlite_master WHERE type='table' AND name='totp_backup_codes';")" "totp_backup_codes" "upgrade: migration recreates the backup codes table"
+        assert_exit "$(sqlite3 "$BASE/users.db" "SELECT is_master FROM users WHERE username='superadmin';")" 1 "upgrade: migrated superadmin is the master"
+    }
+
+    token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
+    ensure_superadmin
+    # Phase A: the agent migrates at startup; the first login
+    # after the upgrade is the incident path.
+    downgrade_db
+    assert_downgraded
+    if ! start_agent; then fail "upgrade: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
+    out="$(api POST /api/v1/auth/login "$token" '' "{\"username\":\"superadmin\",\"password\":\"$SUPER_PASS\"}")"; split "$out"
+    assert_exit "$status" 200 "upgrade: login on the old-schema db succeeds (200)"
+    assert_contains "$body" "user_id" "upgrade: login returns the full user record"
+    assert_not_contains "$body" "no such column" "upgrade: login has no missing-column error"
+    out="$(wg_cli user reset-password superadmin 2>&1)"
+    assert_contains "$out" "Reset token for superadmin" "upgrade: CLI reset-password prints a token"
+    assert_not_contains "$out" "no such column" "upgrade: CLI reset-password has no missing-column error"
+    out="$(wg_cli user 2fa status superadmin 2>&1)"
+    assert_contains "$out" "enabled: no" "upgrade: CLI 2fa status works on the migrated db"
+    out="$(wg_cli user list 2>&1)"
+    assert_contains "$out" "superadmin" "upgrade: CLI list works on the migrated db"
+    assert_migrated
+    stop_agent
+
+    # Phase B: the CLI migrates on a read path — reset-password
+    # on the unmigrated database, with no agent running at all.
+    downgrade_db
+    assert_downgraded
+    out="$(wg_cli user reset-password superadmin 2>&1)"
+    assert_contains "$out" "Reset token for superadmin" "upgrade: CLI reset-password migrates the unmigrated db"
+    assert_not_contains "$out" "no such column" "upgrade: CLI reset-password on old schema has no missing-column error"
+    assert_migrated
+
+    # Phase C: a plain getUser migrates — the read-path safety
+    # net, no agent and no CLI write path involved.
+    downgrade_db
+    assert_downgraded
+    cat > "$TMP/read_net.js" <<'EOF'
+const assert = require('node:assert');
+const users = require(process.argv[2]);
+const config = { BASE: process.argv[3] };
+(async () => {
+  const user = await users.getUser(config, 'superadmin');
+  assert.ok(user, 'getUser returns the user on the old-schema db');
+  assert.strictEqual(user.username, 'superadmin', 'username is superadmin');
+  console.log('read-path migration ok');
+})().catch((e) => { console.error(e.message); process.exit(1); });
+EOF
+    out="$(node "$TMP/read_net.js" "$ROOT/agent/lib/users.js" "$BASE" 2>&1)"; local rc=$?
+    [[ "$rc" == "0" ]] && pass "upgrade: getUser on the old-schema db succeeds" || fail "upgrade: getUser on the old-schema db succeeds ($out)"
+    assert_contains "$out" "read-path migration ok" "upgrade: read-path script reports success"
+    assert_migrated
+
     teardown_env
 }
 
@@ -4633,7 +4753,15 @@ EOF
     # Setup: start returns the otpauth URL + secret; confirm with
     # a wrong code fails, with the real code activates 2FA and
     # mints 10 backup codes (shown once).
+    # Step 1 of the stepped setup modal (0.2.14): setup/start
+    # verifies the CURRENT PASSWORD server-side before it mints
+    # a secret — a missing or wrong password never reaches
+    # step 2.
     out="$(api POST /api/v1/auth/2fa/setup/start "$token" "$usr_idt" '{}')"; split "$out"
+    assert_exit "$status" 400 "twofa: setup start without a password -> 400"
+    out="$(api POST /api/v1/auth/2fa/setup/start "$token" "$usr_idt" '{"password":"WrongPass123"}')"; split "$out"
+    assert_exit "$status" 401 "twofa: setup start with a wrong password -> 401"
+    out="$(api POST /api/v1/auth/2fa/setup/start "$token" "$usr_idt" '{"password":"UsrPass123"}')"; split "$out"
     assert_exit "$status" 200 "twofa: setup start -> 200"
     assert_contains "$body" "otpauth://totp/" "twofa: setup start returns the otpauth URL"
     secret="$(json_field "$body" secret)"
@@ -4690,7 +4818,7 @@ EOF
 
     # Rate limiting: a fresh user with 2FA — 5 wrong codes are
     # 401, the 6th is 429 (same limit as failed logins).
-    out="$(api POST /api/v1/auth/2fa/setup/start "$token" "$lim_idt" '{}')"; split "$out"
+    out="$(api POST /api/v1/auth/2fa/setup/start "$token" "$lim_idt" '{"password":"LimPass123"}')"; split "$out"
     secret="$(json_field "$body" secret)"
     code="$(totp_code "$secret")"
     out="$(api POST /api/v1/auth/2fa/setup/confirm "$token" "$lim_idt" "{\"code\":\"$code\"}")"; split "$out"
@@ -4866,8 +4994,13 @@ test_twofa_gui() {
     out="$(gui GET /api/auth/me "$cookie_b")"; gui_split "$out"
     assert_exit "$status" 200 "twofa gui: second session is alive before 2FA (200)"
 
-    # Enable 2FA from browser A: setup start + confirm.
-    out="$(gui POST /api/auth/2fa/setup/start "$cookie_a" '{}')"; gui_split "$out"
+    # Enable 2FA from browser A: setup start + confirm. Step 1
+    # of the modal verifies the current password server-side —
+    # a wrong password blocks the setup (401) before any secret
+    # is minted.
+    out="$(gui POST /api/auth/2fa/setup/start "$cookie_a" '{"password":"WrongPass123"}')"; gui_split "$out"
+    assert_exit "$status" 401 "twofa gui: setup start with a wrong password -> 401"
+    out="$(gui POST /api/auth/2fa/setup/start "$cookie_a" '{"password":"UsrPass123"}')"; gui_split "$out"
     assert_exit "$status" 200 "twofa gui: setup start via GUI -> 200"
     secret="$(json_field "$body" secret)"
     code="$(totp_code "$secret")"
@@ -4911,6 +5044,39 @@ test_twofa_gui() {
     assert_contains "$body" '"TWOFA_POLICY":"required-all"' "twofa gui: settings read back the new policy"
     out="$(gui POST /api/settings "$super_cookie" '{"settings":{"TWOFA_POLICY":"optional"}}')"; gui_split "$out"
     assert_exit "$status" 200 "twofa gui: policy reset to optional (200)"
+
+    # Stepped setup modal (0.2.14 amendment): the Security tab
+    # opens a 4-step modal like the password modal — no inline
+    # wizard anymore. Step 1 verifies the current password
+    # server-side (proved above: wrong password -> 401), step 2
+    # shows the QR + a manual key masked by default, step 4
+    # gates Finish on the "saved" checkbox; the policy dropdown
+    # shows readable labels, not raw values.
+    local modal="$ROOT/web/frontend/src/components/TwoFactorSetupModal.tsx"
+    local setup_tsx="$ROOT/web/frontend/src/components/TwoFactorSetup.tsx"
+    local settings_page="$ROOT/web/frontend/src/pages/Settings.tsx"
+    local security_page="$ROOT/web/frontend/src/pages/Security.tsx"
+    assert_contains "$(cat "$modal")" "Dialog" "twofa gui: setup modal renders a real dialog"
+    assert_contains "$(cat "$modal")" "step" "twofa gui: setup modal has a step state"
+    assert_contains "$(cat "$modal")" 'api.twofaSetupStart(password)' "twofa gui: step 1 verifies the password via setup/start"
+    assert_contains "$(cat "$modal")" 'twoFactor.modal.wrongPassword' "twofa gui: step 1 shows an error for a wrong password"
+    assert_contains "$(cat "$modal")" 'type={keyVisible ? "text" : "password"}' "twofa gui: step 2 manual key is masked by default"
+    assert_contains "$(cat "$modal")" 'twoFactor.modal.keyShow' "twofa gui: step 2 manual key has a reveal toggle"
+    assert_contains "$(cat "$modal")" 'twoFactor.modal.keyCopy' "twofa gui: step 2 manual key has a copy button"
+    assert_contains "$(cat "$modal")" 'api.twofaSetupConfirm(code.trim())' "twofa gui: step 3 confirms the code like the wizard"
+    assert_contains "$(cat "$modal")" "requireSaved" "twofa gui: step 4 requires the saved-codes checkbox"
+    assert_contains "$(cat "$modal")" "showDownload" "twofa gui: step 4 offers the backup codes download"
+    assert_contains "$(cat "$setup_tsx")" "requireSaved && !saved" "twofa gui: checkbox gates the Finish button"
+    assert_contains "$(cat "$security_page")" "<TwoFactorSetupModal" "twofa gui: Security tab renders the setup modal"
+    assert_contains "$(cat "$security_page")" "setupOpen" "twofa gui: modal open state"
+    assert_not_contains "$(cat "$security_page")" "settingUp" "twofa gui: no inline setup wizard state anymore"
+    assert_not_contains "$(cat "$security_page")" "start={startSetup}" "twofa gui: no inline setup wizard callbacks anymore"
+    assert_contains "$(cat "$settings_page")" "policyLabel" "twofa gui: policy dropdown shows readable labels"
+    assert_contains "$(cat "$settings_page")" '{(value: string | null) => policyLabel(value ?? twofaForm.TWOFA_POLICY ?? "optional")}' "twofa gui: policy dropdown renders the label, not the raw value"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/de/security.json")" "backupCodesSavedConfirm" "twofa gui: checkbox string exists (de)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/en/security.json")" "backupCodesSavedConfirm" "twofa gui: checkbox string exists (en)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/ru/security.json")" "backupCodesSavedConfirm" "twofa gui: checkbox string exists (ru)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/de/security.json")" "modal" "twofa gui: modal strings exist (de)"
 
     stop_all_gui
     teardown_env
@@ -4982,6 +5148,7 @@ main() {
     test_cli_user_set_role
     test_master_user_immunity
     test_users_schema_migration
+    test_users_schema_upgrade
     test_gui_revocations_unprivileged
     test_migrate_dry_run
     test_migrate_file

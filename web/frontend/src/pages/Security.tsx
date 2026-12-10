@@ -15,7 +15,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { Field, FieldLabel } from "../components/ui/field";
 import { Input } from "../components/ui/input";
 import { Spinner } from "../components/ui/spinner";
-import { TwoFactorSetup, BackupCodesView } from "../components/TwoFactorSetup";
+import { TwoFactorSetupModal } from "../components/TwoFactorSetupModal";
+import { BackupCodesView } from "../components/TwoFactorSetup";
 
 // SecurityPage: the logged-in user's OWN security — every role
 // reaches it (route guard: account:read, same as /account).
@@ -38,10 +39,12 @@ import { TwoFactorSetup, BackupCodesView } from "../components/TwoFactorSetup";
 //   second entry point for voluntary changes from here.
 // - Zwei-Faktor-Authentifizierung (0.2.13, TOTP): the real
 //   tab — status (enabled/disabled, required by policy or
-//   optional), setup wizard (QR + manual key + code confirm,
-//   backup codes shown once), disable (password + code) and
-//   backup-code regeneration (TOTP code). Status comes from
-//   GET /api/account (agent), never from the session payload.
+//   optional), setup in a stepped MODAL (0.2.14, like the
+//   password-change modal: current password, QR + masked manual
+//   key, code, backup codes with a required "saved" checkbox),
+//   disable (password + code) and backup-code regeneration
+//   (TOTP code). Status comes from GET /api/account (agent),
+//   never from the session payload.
 type SecurityTab = "sessions" | "password" | "twoFactor";
 
 export function SecurityPage() {
@@ -69,7 +72,7 @@ export function SecurityPage() {
   // twofa_enabled / twofa_required / twofa_backup_codes_left.
   const [account, setAccount] = useState<Account | null>(null);
   const [twofaError, setTwofaError] = useState<string | null>(null);
-  const [settingUp, setSettingUp] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [disabling, setDisabling] = useState(false);
   const [disablePassword, setDisablePassword] = useState("");
   const [disableCode, setDisableCode] = useState("");
@@ -89,11 +92,9 @@ export function SecurityPage() {
     }
   }, [t]);
 
-  // The wizard's callbacks must be stable (it calls start() in
-  // an effect); the api methods are module-level functions.
-  const startSetup = useCallback(() => api.twofaSetupStart(), []);
-  const confirmSetup = useCallback((code: string) => api.twofaSetupConfirm(code), []);
-
+  // The setup modal calls the api methods itself (they are
+  // module-level functions); the tab only opens it and reloads
+  // the account when the setup finishes.
   const ALL_TABS: TabItem[] = [
     { id: "sessions", label: t("tabs.sessions") },
     { id: "password", label: t("tabs.password") },
@@ -244,24 +245,20 @@ export function SecurityPage() {
                   </p>
                 )}
                 {newBackupCodes && <BackupCodesView codes={newBackupCodes} onDone={() => setNewBackupCodes(null)} />}
-                {!account.twofa_enabled && !settingUp && (
+                {!account.twofa_enabled && (
                   <div>
-                    <Button type="button" onClick={() => setSettingUp(true)}>
+                    <Button type="button" onClick={() => setSetupOpen(true)}>
                       {t("twoFactor.enableButton")}
                     </Button>
                   </div>
                 )}
-                {!account.twofa_enabled && settingUp && (
-                  <TwoFactorSetup
-                    start={startSetup}
-                    confirm={confirmSetup}
-                    onDone={() => {
-                      setSettingUp(false);
-                      loadAccount();
-                    }}
-                    onCancel={() => setSettingUp(false)}
-                  />
-                )}
+                <TwoFactorSetupModal
+                  open={setupOpen}
+                  onOpenChange={setSetupOpen}
+                  onDone={() => {
+                    void loadAccount();
+                  }}
+                />
                 {account.twofa_enabled && !disabling && !regenerating && (
                   <div className="flex flex-wrap gap-2">
                     <Button type="button" variant="outline" onClick={() => setDisabling(true)}>

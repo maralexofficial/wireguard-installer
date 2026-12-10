@@ -416,9 +416,22 @@ async function startSetupForUser(config, user) {
   return { otpauth_url: totp.otpauthUrl(totp.issuerName(config), user.username, secret), secret };
 }
 
-async function handleTwoFaSetupStart(ctx) {
+async function handleTwoFaSetupStart(ctx, body) {
+  // Step 1 of the stepped setup modal (0.2.14): the current
+  // password is verified HERE, server-side, before anything
+  // else proceeds — a frontend-only check would be worthless.
+  // Missing password -> 400, wrong password -> 401 (same shape
+  // as handleTwoFaDisable). The pending secret is only created
+  // after the password checks out.
+  const password = body && body.password;
+  if (typeof password !== 'string' || !password) {
+    throw new ApiError(400, 'invalid_request', 'password is required.');
+  }
   const user = await users.getUser(ctx.config, ctx.identity.username);
   if (!user) throw new ApiError(404, 'not_found', 'Account not found.');
+  if (!users.verifyPassword(password, user.password_hash)) {
+    throw new ApiError(401, 'invalid_credentials', 'Current password is wrong.');
+  }
   return startSetupForUser(ctx.config, user);
 }
 
@@ -964,7 +977,7 @@ async function handle(req, res, config) {
     let result;
     if (route.handler === 'login') result = await handleLogin(ctx, body);
     else if (route.handler === 'loginTwoFa') result = await handleLoginTwoFa(ctx, body);
-    else if (route.handler === 'twoFaSetupStart') result = await handleTwoFaSetupStart(ctx);
+    else if (route.handler === 'twoFaSetupStart') result = await handleTwoFaSetupStart(ctx, body);
     else if (route.handler === 'twoFaSetupConfirm') result = await handleTwoFaSetupConfirm(ctx, body);
     else if (route.handler === 'twoFaSetupStartPending') result = await handleTwoFaSetupStartPending(ctx, body);
     else if (route.handler === 'twoFaSetupConfirmPending') result = await handleTwoFaSetupConfirmPending(ctx, body);

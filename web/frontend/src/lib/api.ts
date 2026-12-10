@@ -214,8 +214,11 @@ export const api = {
   // logged-in user (Security page); the pending pair is the
   // forced setup at login (no session yet). confirm-pending
   // completes the login and returns the UserInfo + backup codes.
-  twofaSetupStart: () =>
-    request<TwoFactorSetupStart>("/api/auth/2fa/setup/start", { method: "POST", body: JSON.stringify({}) }),
+  // The session start takes the current password (0.2.14, step
+  // 1 of the stepped modal) — the agent verifies it before any
+  // secret is generated.
+  twofaSetupStart: (password: string) =>
+    request<TwoFactorSetupStart>("/api/auth/2fa/setup/start", { method: "POST", body: JSON.stringify({ password }) }),
   twofaSetupConfirm: (code: string) =>
     request<{ enabled: boolean } & TwoFactorBackupCodes>("/api/auth/2fa/setup/confirm", {
       method: "POST",

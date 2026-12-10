@@ -185,6 +185,33 @@ async function ensureUsersDb(config) {
   return dbPath;
 }
 
+// ensureUsersDbOnce(config): the schema migration, run at most
+// once per agent process (0.2.14 — the 0.2.13 lockout, see
+// server.js). ensureUsersDb is idempotent but expensive (dozens
+// of sqlite3 spawns: schema + migration + role/permission seeds),
+// and getUserById runs on EVERY agent request that carries an
+// identity token, so the read paths must not pay for a full
+// ensure on every call. The promise is shared: a success is
+// cached for the life of the process; a failure clears the
+// cache, so the next caller retries — a transient failure
+// (locked database, slow disk) heals without a restart.
+// Note the limit: this is a safety net for a failed or skipped
+// startup migration, not a per-read migration. A database
+// replaced under a RUNNING agent (e.g. an old backup restored
+// by hand) is not re-migrated until the agent restarts —
+// restoring a database without restarting the agent is an
+// operator error, and the startup migration is the primary fix.
+let usersDbEnsured = null;
+async function ensureUsersDbOnce(config) {
+  if (!usersDbEnsured) {
+    usersDbEnsured = ensureUsersDb(config).catch((err) => {
+      usersDbEnsured = null;
+      throw err;
+    });
+  }
+  return usersDbEnsured;
+}
+
 // listRoles(config): registered roles (standard + custom), with
 // their descriptions. A role is known exactly when it is here.
 async function listRoles(config) {
@@ -294,6 +321,12 @@ const USER_COLUMNS = 'id, username, password_hash, role, must_change_password, p
 async function getUser(config, username) {
   const dbPath = usersDbPath(config);
   if (!fs.existsSync(dbPath)) return null;
+  // Safety net (0.2.14): migrate an old database before reading
+  // it — a read must never fail with "no such column" on a
+  // database an older version created. The file-exists guard
+  // above keeps the read semantics: a missing database is still
+  // "no user", never an implicit create.
+  await ensureUsersDbOnce(config);
   const out = await sqlite3(dbPath,
     `SELECT ${USER_COLUMNS} FROM users WHERE username = '${sqlEscape(username)}';`);
   const line = out.trim().split('\n')[0];
@@ -325,6 +358,7 @@ function rowToUser(line) {
 async function getUserById(config, id) {
   const dbPath = usersDbPath(config);
   if (!fs.existsSync(dbPath)) return null;
+  await ensureUsersDbOnce(config);
   const out = await sqlite3(dbPath,
     `SELECT ${USER_COLUMNS} FROM users WHERE id = ${Number(id)};`);
   const line = out.trim().split('\n')[0];
@@ -339,6 +373,7 @@ async function getUserById(config, id) {
 async function getUserByEmail(config, email) {
   const dbPath = usersDbPath(config);
   if (!fs.existsSync(dbPath)) return null;
+  await ensureUsersDbOnce(config);
   const value = String(email || '').trim().toLowerCase();
   if (!value) return null;
   const out = await sqlite3(dbPath,
@@ -351,6 +386,7 @@ async function getUserByEmail(config, email) {
 async function listUsers(config) {
   const dbPath = usersDbPath(config);
   if (!fs.existsSync(dbPath)) return [];
+  await ensureUsersDbOnce(config);
   const out = await sqlite3(dbPath,
     `SELECT username, role, must_change_password, created_at, last_login_at, email, display_name, is_master FROM users ORDER BY username;`);
   return out.trim().split('\n').filter(Boolean).map((line) => {
@@ -362,6 +398,7 @@ async function listUsers(config) {
 async function countUsers(config) {
   const dbPath = usersDbPath(config);
   if (!fs.existsSync(dbPath)) return 0;
+  await ensureUsersDbOnce(config);
   const out = await sqlite3(dbPath, 'SELECT COUNT(*) FROM users;');
   return Number.parseInt(out.trim(), 10) || 0;
 }
@@ -861,6 +898,7 @@ module.exports = {
   USERS_SCHEMA,
   usersDbPath,
   ensureUsersDb,
+  ensureUsersDbOnce,
   hashPassword,
   verifyPassword,
   getUser,

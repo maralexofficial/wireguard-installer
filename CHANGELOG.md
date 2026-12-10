@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.14] - 2026-12-10
+
+### Fix the 0.2.13 upgrade lockout: migrate users.db at agent startup
+
+Live incident on node1 (2026-12-10 ~23:26 CET, Alex locked out of the GUI): after updating to 0.2.13, GUI login failed with "Invalid username or password" even though the password was correct, and `wireguard user reset-password superadmin` failed with `Error: in prepare, no such column: totp_secret`. The running agent was 0.2.13, but `/etc/wireguard/users.db` had no `totp_*` columns.
+
+- **Root cause:** `migrateUsersSchema` only ran inside `ensureUsersDb`, which only write paths call (create/delete/update user, `ensureSuperadmin`, TOTP functions). It never ran at agent startup and never on read paths — so on an existing pre-0.2.13 database the first post-upgrade read (GUI login via `getUser`, CLI reset via `getUser`) failed, and since the login failed, `recordLoginAt` never ran either, so nothing ever healed it. The same latent flaw applied to every future column (and `is_master` from 0.2.5 only healed by luck via a later write path). The suite missed it because tests use fresh databases; no test ever exercised an upgrade from an old-schema database.
+- **Fix:** the agent now migrates `users.db` at startup (`agent/server.js`, before listening), and the user read paths (`getUser`, `getUserById`, `getUserByEmail`, `listUsers`, `countUsers`) migrate as a safety net first — at most once per process, via a shared promise, so the per-request `getUserById` does not pay for a full ensure on every call. A failed startup migration is logged loudly and the agent still starts (health and non-user endpoints stay available); user reads retry the migration, so a transient failure heals without a restart. Logins fail closed until the migration succeeds.
+- **Regression test `test_users_schema_upgrade`:** builds a 0.2.12 database (no `totp_*` columns/table, and no `is_master` either, to cover the 0.2.5 path), then proves all three migration triggers — agent startup migrates before the first login (200, full user record), the CLI migrates on a read path (`reset-password` prints a token, `2fa status` and `list` work), and a plain `getUser` migrates with no agent involved. The test fails on the 0.2.13 tree (login 401, reset-password "no such column", nothing healed) and passes on 0.2.14.
+
+### Two-factor setup as a stepped modal + readable policy labels
+
+Alex (2026-12-10 23:44 CET, phone screenshots of the live 0.2.13 2FA UI): the policy field showed the raw values "optional" / "required-all" / "required-roles", and the inline setup on the Security tab should become a stepped modal like the password-change modal.
+
+- **Policy dropdown:** Settings → Security now shows readable labels ("Freiwillig (pro Benutzer)" / "Pflicht für alle Benutzer" / "Pflicht pro Rolle", en/ru equivalents); the stored values stay the raw `optional` / `required-all` / `required-roles`.
+- **Setup modal (4 steps, like the password-change modal):** 1. current password — verified server-side by `setup/start` before any secret exists (missing → 400, wrong → 401), so a stolen session alone cannot enrol a second factor; 2. QR code + manual key, masked by default with a reveal toggle and a copy button; 3. 6-digit code from the app — confirm activates 2FA (existing server state machine unchanged: secret encrypted, backup codes minted, other sessions revoked); 4. backup codes with copy-all + .txt download and a required "I saved the backup codes" checkbox gating Finish. 2FA is activated at step 3, step 4 is the mandatory backup-code confirmation — closing the modal after step 3 leaves 2FA active (the codes were shown and can be regenerated). The login forced setup keeps the inline wizard (no password step — the pending login token proves the password was just verified).
+- **Tests:** `test_twofa` / `test_twofa_gui` pass the current password to `setup/start` and assert the 400/401 gate; `test_twofa_gui` also asserts the modal source-level (dialog, step state, masked key, reveal/copy, checkbox gating the Finish button) and the policy dropdown label form.
+
 ## [0.2.13] - 2026-12-10
 
 ### Two-factor authentication (TOTP), optional per user, mandatory by policy
