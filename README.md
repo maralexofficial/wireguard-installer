@@ -284,6 +284,7 @@ Default base: `/etc/wireguard`.
 | `<base>/agent-identity-secret` | Shared HMAC secret for user identity tokens (600) |
 | `<base>/express-session-secret` | HMAC secret for GUI login sessions (600) |
 | `<base>/express-session-revocations.json` | Revoked GUI sessions (600) |
+| `<base>/express-sessions.json` | GUI session registry: every login (user, device/browser/OS, IP, since, last seen) — stores only the sha256 of the token signature, never the token (600) |
 | `/usr/local/bin/wireguard` | The CLI |
 | `/usr/local/lib/wireguard-installer/lib/` | CLI library modules |
 | `/usr/local/lib/wireguard-installer/agent/` | Privileged agent (Node.js, always installed) |

@@ -19,7 +19,7 @@
 // tomorrow is automatically included for superadmin, and for no
 // one else.
 //
-// Canonical permission list (25) — the same list is documented in
+// Canonical permission list (27) — the same list is documented in
 // docs/SECURITY.md; do not invent synonyms:
 //   auth:login, dashboard:read, account:read, profile:update,
 //   email:update, password:update,
@@ -28,12 +28,22 @@
 //   clients:read, clients:create, clients:delete, clients:export,
 //   server:read, server:start, server:stop, server:restart,
 //   server:logs, server:sync, server:doctor,
-//   settings:read, settings:write
+//   settings:read, settings:write,
+//   sessions:read, sessions:revoke
+//
+// Sessions (0.2.10): a GUI login is a session — who is logged in
+// from where (device, IP). `sessions:read` lists sessions,
+// `sessions:revoke` logs one out. Every role holds both, but the
+// SCOPE is structural, like profile:update: a `user` may only see
+// and revoke their OWN sessions (their own account); anyone
+// else's sessions need `users:read` on top (manager, superadmin).
+// The agent route declares the sessions permission; the handler
+// enforces the scope. See docs/ARCHITECTURE.md.
 //
 // Standard roles (the only four seeded by default):
 //   user       - log in, see the dashboard (read-only status view),
 //                manage ONLY their own account (profile, e-mail,
-//                password). Nothing else.
+//                password, own sessions). Nothing else.
 //   manager    - everything `user` has, PLUS users:* (manage ALL
 //                users) AND clients:* (manage WireGuard peers).
 //                No server, no settings.
@@ -56,11 +66,13 @@ const PERMISSIONS = [
   'server:read', 'server:start', 'server:stop', 'server:restart',
   'server:logs', 'server:sync', 'server:doctor',
   'settings:read', 'settings:write',
+  'sessions:read', 'sessions:revoke',
 ];
 
 const USER_PERMISSIONS = [
   'auth:login', 'dashboard:read', 'account:read', 'profile:update',
   'email:update', 'password:update',
+  'sessions:read', 'sessions:revoke',
 ];
 
 const ROLE_PERMISSIONS = {

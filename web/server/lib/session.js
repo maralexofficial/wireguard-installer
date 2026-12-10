@@ -8,6 +8,14 @@
 //   first_login_skipped, iat, exp }.
 // TTL is 8 hours. There is no server-side session store.
 //
+// The sid (0.2.10) is the session's stable id: one browser is
+// one session. It is generated at login and KEPT when a route
+// re-issues the cookie (e-mail/username change, first-login
+// skip), so the session registry (lib/sessions.js) can follow a
+// re-issued cookie to the same record. Cookies issued before
+// 0.2.10 carry no sid — they keep working, they just have no
+// registry record and are not listed (they expire within 8h).
+//
 // This is NOT the agent identity token: the session cookie only
 // proves "this browser logged in as this user" to Express. For
 // every agent call Express signs a FRESH, short-lived (15 min)
@@ -26,7 +34,11 @@ function b64urlEncode(buf) {
   return Buffer.from(buf).toString('base64url');
 }
 
-function signSession(secret, user, ttlSeconds) {
+function newSessionId() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+function signSession(secret, user, ttlSeconds, sid) {
   const now = Math.floor(Date.now() / 1000);
   const payload = {
     uid: Number(user.id || user.user_id),
@@ -35,6 +47,7 @@ function signSession(secret, user, ttlSeconds) {
     email: typeof user.email === 'string' ? user.email : null,
     must_change_password: Boolean(user.must_change_password),
     first_login_skipped: Boolean(user.first_login_skipped),
+    sid: typeof sid === 'string' && sid ? sid : newSessionId(),
     iat: now,
     exp: now + (ttlSeconds || SESSION_TTL_S),
   };
@@ -115,6 +128,7 @@ module.exports = {
   SESSION_TTL_S,
   COOKIE_NAME,
   signSession,
+  newSessionId,
   verifySession,
   parseCookies,
   setSessionCookie,

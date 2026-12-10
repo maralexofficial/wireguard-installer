@@ -66,6 +66,19 @@ export interface Account {
   last_login_at: string | null;
 }
 
+export interface GuiSession {
+  id: string;
+  username: string;
+  device: string;
+  browser: string;
+  os: string;
+  ip: string | null;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  current: boolean;
+}
+
 export interface DashboardSummary {
   server: {
     interface: string;
@@ -269,6 +282,23 @@ export const api = {
     ),
   deleteUser: (username: string) =>
     request<{ deleted: string }>(`/api/users/${encodeURIComponent(username)}`, { method: "DELETE" }),
+
+  // GUI sessions (0.2.10): which browsers are logged in, from
+  // where. Own sessions via /api/account/sessions, anyone's via
+  // /api/users/:username/sessions (manager/superadmin only).
+  // Revoking returns whether it was the caller's CURRENT session
+  // — then the frontend logs out locally (the cookie is already
+  // dead) and shows the logout toast on /login.
+  listOwnSessions: () => request<{ sessions: GuiSession[] }>("/api/account/sessions"),
+  revokeOwnSession: (id: string) =>
+    request<{ revoked: string; current: boolean }>(`/api/account/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listUserSessions: (username: string) =>
+    request<{ sessions: GuiSession[] }>(`/api/users/${encodeURIComponent(username)}/sessions`),
+  revokeUserSession: (username: string, id: string) =>
+    request<{ revoked: string; current: boolean }>(
+      `/api/users/${encodeURIComponent(username)}/sessions/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
 
   settings: () => request<Settings>("/api/settings"),
   // Branding for the login page (no session yet): the app title

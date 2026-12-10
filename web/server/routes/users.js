@@ -15,8 +15,11 @@
 //   POST /:name/reset-token  users:reset-password
 const express = require('express');
 const { callAgent, AgentError } = require('../lib/agentClient');
-const { requireLogin, requirePermission, requirePasswordChanged } = require('../lib/auth');
-const { signSession, setSessionCookie } = require('../lib/session');
+const { requireLogin, requirePermission, requirePasswordChanged, freshIdentity } = require('../lib/auth');
+const { signSession, setSessionCookie, parseCookies } = require('../lib/session');
+const { revokeSessionHash } = require('../lib/revocations');
+const { listSessions, getSession, removeSession, touchSession, reissueSession, tokenPayload } = require('../lib/sessions');
+const { hasPermission } = require('../../../agent/lib/permissions');
 const { validName, validEmail, isNonEmptyString } = require('../lib/validate');
 
 function usersRouter(config, agentToken, sessionSecret) {
@@ -96,10 +99,15 @@ function usersRouter(config, agentToken, sessionSecret) {
       // Changing your OWN e-mail here must refresh the session
       // the same way /api/account/email does — otherwise the old
       // cookie keeps the previous address (see routes/account.js).
+      // The session id is kept, so the session record follows
+      // this browser instead of starting a second session.
       if (req.params.username === req.user.username && typeof data.email === 'string') {
-        setSessionCookie(res, signSession(sessionSecret, {
+        const oldToken = parseCookies(req).wg_session;
+        const newToken = signSession(sessionSecret, {
           ...req.user, user_id: req.user.uid, email: data.email,
-        }));
+        }, undefined, req.user.sid);
+        setSessionCookie(res, newToken);
+        reissueSession(config, oldToken, newToken, req);
       }
       return res.json(data);
     } catch (e) {
@@ -132,6 +140,77 @@ function usersRouter(config, agentToken, sessionSecret) {
     try {
       const data = await callAgent(config, agentToken, req.user, 'DELETE', `/api/v1/users/${encodeURIComponent(req.params.username)}`);
       return res.json(data);
+    } catch (e) {
+      return forwardError(res, e);
+    }
+  });
+
+  // GET /api/users/:username/sessions: one user's GUI sessions
+  // (0.2.10) — for manager/superadmin to see who is logged in
+  // where. Scope (Dual-Check part 2 via the agent's fresh
+  // permissions, see lib/auth.js freshIdentity): the caller may
+  // list their OWN sessions with sessions:read, anyone else's
+  // only with users:read on top. A `user` asking for someone
+  // else's sessions gets 403, never the list.
+  router.get('/:username/sessions', requirePermission('sessions:read'), async (req, res) => {
+    const username = req.params.username;
+    if (!validName(username)) {
+      return res.status(400).json({ error: 'invalid_name', message: 'Invalid username.' });
+    }
+    try {
+      const fresh = await freshIdentity(config, agentToken, req.user);
+      if (!hasPermission(fresh.permissions, 'sessions:read')) {
+        return res.status(403).json({ error: 'forbidden', message: 'Missing permission: sessions:read' });
+      }
+      if (username !== req.user.username && !hasPermission(fresh.permissions, 'users:read')) {
+        return res.status(403).json({ error: 'forbidden', message: 'Missing permission: users:read' });
+      }
+      const token = parseCookies(req).wg_session;
+      touchSession(config, token);
+      const payload = tokenPayload(token);
+      return res.json({ sessions: listSessions(config, username, payload && payload.sid) });
+    } catch (e) {
+      return forwardError(res, e);
+    }
+  });
+
+  // DELETE /api/users/:username/sessions/:id: log ONE session of
+  // a user out (0.2.10). Same scope as the list route. The record
+  // is removed AND its token hash is revoked, so the cookie stops
+  // working immediately. Revoking someone else's session is
+  // written to the journal (username, session id, actor) — the
+  // agent audit log cannot see it, because the registry is
+  // Express-side. A missing id, or an id of another user the
+  // caller may not touch, answers the same 404: no session
+  // enumeration.
+  router.delete('/:username/sessions/:id', requirePermission('sessions:revoke'), async (req, res) => {
+    const username = req.params.username;
+    const id = req.params.id;
+    if (!validName(username)) {
+      return res.status(400).json({ error: 'invalid_name', message: 'Invalid username.' });
+    }
+    if (!/^[a-f0-9]{32}$/.test(id)) {
+      return res.status(400).json({ error: 'invalid_request', message: 'Invalid session id.' });
+    }
+    try {
+      const fresh = await freshIdentity(config, agentToken, req.user);
+      if (!hasPermission(fresh.permissions, 'sessions:revoke')) {
+        return res.status(403).json({ error: 'forbidden', message: 'Missing permission: sessions:revoke' });
+      }
+      if (username !== req.user.username && !hasPermission(fresh.permissions, 'users:read')) {
+        return res.status(403).json({ error: 'forbidden', message: 'Missing permission: users:read' });
+      }
+      const record = getSession(config, id);
+      if (!record || record.username !== username) {
+        return res.status(404).json({ error: 'not_found', message: 'Session not found.' });
+      }
+      removeSession(config, id);
+      revokeSessionHash(config, record.token_hash, record.expires_at);
+      if (username !== req.user.username) {
+        process.stderr.write(`web: session revoked: user=${username} session=${id} by=${req.user.username}\n`);
+      }
+      const payload = tokenPayload(parseCookies(req).wg_session);
+      return res.json({ revoked: id, current: payload ? payload.sid === id : false });
     } catch (e) {
       return forwardError(res, e);
     }

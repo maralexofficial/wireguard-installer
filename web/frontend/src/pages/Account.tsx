@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
-import { api, formatDateTime, ApiError, isValidEmail, isValidUsername, type Account } from "../lib/api";
+import { api, formatDateTime, ApiError, isValidEmail, isValidUsername, type Account, type GuiSession } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { useTheme, type ThemeMode } from "../lib/theme";
 import { PageHeader } from "../components/Layout";
+import { LanguageSwitcher } from "../components/LanguageSwitcher";
+import { SessionList } from "../components/SessionList";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useToast } from "../components/Toast";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Field, FieldLabel } from "../components/ui/field";
 import { Input } from "../components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Spinner } from "../components/ui/spinner";
 
 // AccountPage: the logged-in user's OWN account — the only place
@@ -21,8 +26,11 @@ import { Spinner } from "../components/ui/spinner";
 export function AccountPage() {
   const { t } = useTranslation("account");
   const { t: tc, i18n } = useTranslation("common");
+  const { t: tAuth } = useTranslation("auth");
   const toast = useToast();
-  const { refresh } = useAuth();
+  const { refresh, logout } = useAuth();
+  const navigate = useNavigate();
+  const { mode, setMode } = useTheme();
   const [account, setAccount] = useState<Account | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [username, setUsername] = useState("");
@@ -31,6 +39,12 @@ export function AccountPage() {
   const [usernameBusy, setUsernameBusy] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const [emailBusy, setEmailBusy] = useState(false);
+  // Sessions (0.2.10): this browser's and every other login of
+  // the same user, with a per-session logout.
+  const [sessions, setSessions] = useState<GuiSession[] | null>(null);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [revokeSession, setRevokeSession] = useState<GuiSession | null>(null);
+  const [revokeSessionBusy, setRevokeSessionBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -44,9 +58,55 @@ export function AccountPage() {
     }
   }, [t]);
 
+  const loadSessions = useCallback(async () => {
+    try {
+      setSessions((await api.listOwnSessions()).sessions);
+    } catch (e) {
+      setSessionsError(e instanceof Error ? e.message : t("sessions.failed"));
+    }
+  }, [t]);
+
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    loadSessions();
+  }, [loadSessions]);
+
+  async function onRevokeSession() {
+    if (!revokeSession) return;
+    setRevokeSessionBusy(true);
+    try {
+      const result = await api.revokeOwnSession(revokeSession.id);
+      toast.success(t("sessions.revoked"));
+      setRevokeSession(null);
+      setSessions((prev) => (prev ?? []).filter((s) => s.id !== revokeSession.id));
+      // Revoking the CURRENT session logs you out: the cookie is
+      // already dead, so go to /login — the logout toast shows
+      // there (the viewport lives at the app root).
+      if (result.current) {
+        await logout();
+        toast.success(tAuth("logout.success"));
+        navigate("/login");
+      }
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : t("sessions.revokeFailed"));
+    } finally {
+      setRevokeSessionBusy(false);
+    }
+  }
+
+  // themeLabel: the select trigger text for a theme mode. Same
+  // Base UI defect as the role/language selects: a bare
+  // SelectValue falls back to the raw value when the popup is
+  // closed, so the label is resolved explicitly.
+  function themeLabel(value: string | null | undefined): string {
+    if (value === "light") return t("appearance.theme.light");
+    if (value === "dark") return t("appearance.theme.dark");
+    if (value === "auto") return t("appearance.theme.auto");
+    return "";
+  }
 
   async function onSaveUsername(e: FormEvent) {
     e.preventDefault();
@@ -205,7 +265,65 @@ export function AccountPage() {
             </p>
           </CardContent>
         </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>{t("appearance.title")}</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <p className="text-sm text-gray-500 dark:text-gray-400">{t("appearance.description")}</p>
+            <Field>
+              <FieldLabel htmlFor="theme">{t("appearance.theme.label")}</FieldLabel>
+              <Select value={mode} onValueChange={(v) => setMode((v ?? "light") as ThemeMode)}>
+                <SelectTrigger id="theme">
+                  <SelectValue>{(value: string | null) => themeLabel(value ?? mode)}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="light">{t("appearance.theme.light")}</SelectItem>
+                  <SelectItem value="dark">{t("appearance.theme.dark")}</SelectItem>
+                  <SelectItem value="auto">{t("appearance.theme.auto")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("appearance.theme.hint")}</p>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="language">{t("appearance.language.label")}</FieldLabel>
+              <div>
+                <LanguageSwitcher />
+              </div>
+              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("appearance.language.hint")}</p>
+            </Field>
+          </CardContent>
+        </Card>
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle>{tc("sessions.title")}</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <p className="text-sm text-gray-500 dark:text-gray-400">{t("sessions.description")}</p>
+            {sessionsError && (
+              <Alert variant="destructive">
+                <AlertDescription>{sessionsError}</AlertDescription>
+              </Alert>
+            )}
+            <SessionList
+              sessions={sessions}
+              revokingId={revokeSessionBusy ? (revokeSession?.id ?? null) : null}
+              onRevoke={(session) => setRevokeSession(session)}
+            />
+          </CardContent>
+        </Card>
       </div>
+      <ConfirmDialog
+        open={revokeSession !== null}
+        onOpenChange={(open) => {
+          if (!open) setRevokeSession(null);
+        }}
+        title={t("sessions.revokeTitle", { device: revokeSession?.device ?? "" })}
+        description={t("sessions.revokeDescription")}
+        confirmLabel={t("sessions.revokeConfirm")}
+        busy={revokeSessionBusy}
+        onConfirm={onRevokeSession}
+      />
     </div>
   );
 }

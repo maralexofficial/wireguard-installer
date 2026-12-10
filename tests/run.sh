@@ -1353,7 +1353,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.9" "cli: version is 0.2.9"
+    assert_contains "$out" "wireguard-installer 0.2.10" "cli: version is 0.2.10"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -2510,6 +2510,314 @@ test_gravatar() {
     assert_not_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" "const initials =" "layout: no separate initials avatar left in the header"
 }
 
+# test_useragent: the session list parses the browser's
+# User-Agent into device/browser/OS (web/server/lib/userAgent.js)
+# — dependency-free, best effort: anything unparseable or missing
+# renders as unknown and never blocks a login. The parsing itself
+# is checked for real by tests/useragent-check.js.
+test_useragent() {
+    if ! command -v node >/dev/null 2>&1; then fail "useragent: node is not installed"; return 0; fi
+    local out
+    out="$(node "$ROOT/tests/useragent-check.js" 2>&1)" || { printf '%s\n' "$out"; fail "useragent: parse check failed"; return 0; }
+    local count
+    count="$(printf '%s' "$out" | grep -c '^\[PASS\]')"
+    PASS=$((PASS + count))
+    printf '%s\n' "$out" | grep '^\[PASS\]'
+    assert_contains "$(cat "$ROOT/web/server/lib/sessions.js")" "parseUserAgent(userAgent)" "sessions: registry parses the User-Agent at record time"
+    assert_not_contains "$(cat "$ROOT/web/server/lib/sessions.js")" "user_agent:" "sessions: raw User-Agent is not stored (parsed fields only)"
+}
+
+# test_sessions_lib: the GUI session registry
+# (web/server/lib/sessions.js) — record, list, touch, re-issue,
+# remove, per-user purge, expiry pruning. The token itself must
+# never land in the file, only the sha256 of its signature. The
+# registry itself is checked for real by tests/sessions-check.js.
+test_sessions_lib() {
+    if ! command -v node >/dev/null 2>&1; then fail "sessions lib: node is not installed"; return 0; fi
+    local out
+    out="$(node "$ROOT/tests/sessions-check.js" 2>&1)" || { printf '%s\n' "$out"; fail "sessions lib: registry check failed"; return 0; }
+    local count
+    count="$(printf '%s' "$out" | grep -c '^\[PASS\]')"
+    PASS=$((PASS + count))
+    printf '%s\n' "$out" | grep '^\[PASS\]'
+    assert_contains "$(cat "$ROOT/web/server/lib/config.js")" "SESSIONS_FILE" "sessions: config derives the registry path"
+    assert_contains "$(cat "$ROOT/lib/web.sh")" "_web_ensure_sessions_file" "sessions: installer pre-creates the registry file"
+    assert_contains "$(cat "$ROOT/update.sh")" "express-sessions.json" "sessions: update.sh repairs the registry file"
+    assert_contains "$(cat "$ROOT/web/server/lib/session.js")" "sid:" "sessions: token payload carries the stable session id"
+}
+
+# test_responsive_action_buttons: table row actions show icon
+# only on a phone and icon + text on a wider screen (0.2.10,
+# Alex 2026-12-10). ONE shared component (ActionButton) carries
+# the pattern — never a per-page copy. The label is hidden below
+# the sm breakpoint and always present as aria-label + title,
+# so an icon-only button stays usable with a screen reader.
+test_responsive_action_buttons() {
+    local btn="$ROOT/web/frontend/src/components/ActionButton.tsx"
+    local users="$ROOT/web/frontend/src/pages/Users.tsx"
+    local clients="$ROOT/web/frontend/src/pages/Clients.tsx"
+    local list="$ROOT/web/frontend/src/components/SessionList.tsx"
+    assert_contains "$(cat "$btn")" 'className="hidden sm:inline"' "action buttons: label hidden below sm, shown from sm up"
+    assert_contains "$(cat "$btn")" "aria-label={label}" "action buttons: icon-only state keeps an accessible label"
+    assert_contains "$(cat "$btn")" "title={title ?? label}" "action buttons: icon-only state keeps a tooltip"
+    assert_contains "$(cat "$users")" "<ActionButton" "users: row actions use the shared ActionButton"
+    assert_contains "$(cat "$clients")" "<ActionButton" "clients: row actions use the shared ActionButton"
+    assert_contains "$(cat "$list")" "<ActionButton" "sessions: revoke uses the shared ActionButton"
+    assert_contains "$(cat "$users")" "PencilIcon" "users: edit role has an icon"
+    assert_contains "$(cat "$users")" "KeyIcon" "users: password reset has an icon"
+    assert_contains "$(cat "$users")" "TrashIcon" "users: delete has an icon"
+    assert_contains "$(cat "$clients")" "EyeIcon" "clients: details has an icon"
+    assert_contains "$(cat "$clients")" "TrashIcon" "clients: revoke has an icon"
+    if [[ "$(grep -c 'size="xs"' "$users")" == "0" ]]; then pass "users: no bare xs Button left in the row actions"; else fail "users: no bare xs Button left in the row actions"; fi
+    if [[ "$(grep -c 'size="xs"' "$clients")" == "0" ]]; then pass "clients: no bare xs Button left in the row actions"; else fail "clients: no bare xs Button left in the row actions"; fi
+    if [[ "$(grep -c 'ActionButton' "$users")" -ge "3" ]]; then pass "users: all three row actions use ActionButton"; else fail "users: all three row actions use ActionButton"; fi
+}
+
+# test_topbar_account: the topbar holds only the menu button,
+# the title and the user menu (0.2.10 — Alex: "Topbar ist mir
+# zu voll"). The theme toggle and the language switcher moved to
+# /account (Appearance), where they apply immediately and persist
+# exactly as before. The login page keeps its own toggles — it
+# has no header.
+test_topbar_account() {
+    local layout="$ROOT/web/frontend/src/components/Layout.tsx"
+    local account="$ROOT/web/frontend/src/pages/Account.tsx"
+    local login="$ROOT/web/frontend/src/pages/Login.tsx"
+    assert_not_contains "$(cat "$layout")" "LanguageSwitcher" "topbar: no language switcher in the header"
+    assert_not_contains "$(cat "$layout")" "useTheme" "topbar: no theme toggle in the header"
+    assert_not_contains "$(cat "$layout")" "switchToDark" "topbar: no theme switch strings in the header"
+    assert_contains "$(cat "$account")" "<LanguageSwitcher />" "account: language switcher lives on the Account page"
+    assert_contains "$(cat "$account")" "setMode" "account: theme select sets the mode directly"
+    assert_contains "$(cat "$account")" 'appearance.theme.light' "account: theme select offers light/dark/auto"
+    assert_contains "$(cat "$account")" "<SessionList" "account: own sessions live on the Account page"
+    assert_contains "$(cat "$login")" "<LanguageSwitcher />" "login: login page keeps its own language switcher"
+    assert_contains "$(cat "$login")" "cycle}" "login: login page keeps its own theme toggle"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/theme.ts")" "setMode" "theme: hook exposes setMode for the Account select"
+}
+
+# test_sessions: per-user GUI sessions (0.2.10). Every login
+# records a session — user, device/browser/OS parsed from the
+# User-Agent, IP, since, last seen — in
+# <base>/express-sessions.json, persisted across backend
+# restarts. The list shows on /account (own sessions) and on
+# /users (expandable row; manager/superadmin only for other
+# users). Revoking a session invalidates the cookie immediately:
+# the registry stores only the sha256 of the token signature,
+# the revocation list does the invalidation, and the token
+# itself never appears in the file. The scope comes from a
+# fresh agent lookup (GET /api/v1/auth/me), never from the
+# role inside the token.
+test_sessions() {
+    if ! command -v node >/dev/null 2>&1; then fail "sessions: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "sessions: sqlite3 is not installed"; return 0; fi
+    if [[ ! -d "$ROOT/web/server/node_modules" ]]; then
+        (cd "$ROOT/web/server" && npm ci --no-audit --no-fund >/dev/null 2>&1) \
+            || { fail "sessions: npm ci for the backend failed"; return 0; }
+    fi
+    setup_env
+    printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\nGUI_BIND=127.0.0.1\nGUI_PORT=51898\n' >> "$BASE/installer.conf"
+    export WG_AGENT_PORT=51899 WG_GUI_PORT=51898 WG_GUI_BIND=127.0.0.1
+    local gui_port=51898 agent_port=51899
+    local out status body agent_pid="" gui_pid=""
+    local usr_cookie="" usr_cookie2="" usr_cookie3="" usr_cookie4=""
+    local usr_iphone_cookie="" mgr_cookie="" token=""
+    local usr_id="" mgr_id="" sid_iphone="" sid_mgr=""
+
+    gui() { node "$ROOT/tests/gui_http.js" "$gui_port" "$1" "$2" "${3:-}" "${4:-}"; }
+    # gui_ua <method> <path> [cookie] [body] [user-agent]: like
+    # gui, but the request carries a real browser User-Agent so
+    # the session list can parse a device from it.
+    gui_ua() { node "$ROOT/tests/gui_http.js" "$gui_port" "$1" "$2" "${3:-}" "${4:-}" "${5:-}"; }
+    gui_split() {
+        status="$(printf '%s' "$1" | head -n 1)"
+        body="$(printf '%s' "$1" | grep -v '^Set-Cookie:' | tail -n +2)"
+    }
+    gui_cookie() {
+        printf '%s' "$1" | grep '^Set-Cookie:' | sed 's/^Set-Cookie: //; s/;.*//' | head -n 1
+    }
+    # gui_login_ua <username> <password> <var> <user-agent>
+    gui_login_ua() {
+        local _out _cookie
+        _out="$(gui_ua POST /api/auth/login '' "{\"username\":\"$1\",\"password\":\"$2\"}" "$4")"
+        gui_split "$_out"
+        _cookie="$(gui_cookie "$_out")"
+        if [[ "$status" != "200" ]]; then fail "sessions: login as $1 -> $status (expected 200)"; return 1; fi
+        printf -v "$3" '%s' "$_cookie"
+        return 0
+    }
+    # session_count <json>: how many sessions a list body holds.
+    # The routes answer { sessions: [...] }, not a bare array.
+    session_count() {
+        printf '%s' "$1" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const a=Array.isArray(j)?j:(j.sessions||[]);process.stdout.write(String(a.length))})"
+    }
+    # session_id <json> <device>: the id of the session with
+    # that parsed device name.
+    session_id() {
+        printf '%s' "$1" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const a=Array.isArray(j)?j:(j.sessions||[]);const x=a.find(v=>v.device==='$2');process.stdout.write(x?x.id:'')})"
+    }
+    api() { node "$ROOT/tests/agent_http.js" "$agent_port" "$1" "$2" "${3:-}" "${4:-}" "${5:-}"; }
+    sign() { node "$ROOT/tests/agent_identity.js" "$BASE/agent-identity-secret" "$1" "$2" "$3" "${4:-}"; }
+    start_agent_gui() {
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        agent_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/agent_http.js" "$agent_port" GET /health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    start_gui() {
+        node "$ROOT/web/server/server.js" >>"$TMP/gui.log" 2>&1 &
+        gui_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/gui_http.js" "$gui_port" GET /api/health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    stop_all() {
+        if [[ -n "${gui_pid:-}" ]]; then kill "$gui_pid" 2>/dev/null || true; wait "$gui_pid" 2>/dev/null || true; gui_pid=""; fi
+        if [[ -n "${agent_pid:-}" ]]; then kill "$agent_pid" 2>/dev/null || true; wait "$agent_pid" 2>/dev/null || true; agent_pid=""; fi
+    }
+
+    local chrome_ua='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36'
+    local iphone_ua='Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'
+
+    # The installer pre-creates the registry (BASE 710 keeps the
+    # backend from creating files itself).
+    # shellcheck disable=SC1091
+    source "$ROOT/lib/web.sh"
+    _web_ensure_sessions_file
+    assert_file "$BASE/express-sessions.json" "sessions: installer pre-creates the registry file"
+    if [[ "$(stat -c %a "$BASE/express-sessions.json")" == "600" ]]; then pass "sessions: registry file is mode 600"; else fail "sessions: registry file is mode 600"; fi
+
+    wg_cli agent token-create >/dev/null 2>&1
+    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    wg_cli user create mgr --role manager --password 'MgrPass123' --email 'mgr@example.com' >/dev/null 2>&1
+    wg_cli user create usr --role user --password 'UsrPass123' --email 'usr@example.com' >/dev/null 2>&1
+    usr_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='usr';")"
+    mgr_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='mgr';")"
+    token="$(cat "$BASE/agent-token")"
+    if ! start_agent_gui; then fail "sessions: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
+    if ! start_gui; then fail "sessions: backend did not start (see $TMP/gui.log)"; stop_all; teardown_env; return 0; fi
+
+    # Agent /me (the fresh identity lookup the session routes
+    # rely on): returns the caller's fresh user + permissions.
+    out="$(api GET /api/v1/auth/me "$token" "$(sign "$usr_id" usr user)")"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: agent /api/v1/auth/me 200"
+    assert_contains "$body" '"username":"usr"' "sessions: agent /me reports the caller"
+    assert_contains "$body" '"sessions:read"' "sessions: agent /me reports the fresh sessions:read permission"
+    assert_contains "$body" '"sessions:revoke"' "sessions: agent /me reports the fresh sessions:revoke permission"
+    out="$(api GET /api/v1/auth/me "$token" "$(sign "$usr_id" usr manager)")"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: agent /me still 200 with a forged role in the token"
+    assert_contains "$body" '"role":"user"' "sessions: agent /me returns the real role, not the forged one"
+
+    # Two logins from two devices: Chrome on Windows, Safari on
+    # an iPhone. Both create a registry record.
+    gui_login_ua usr UsrPass123 usr_cookie "$chrome_ua" || { stop_all; teardown_env; return 0; }
+    gui_login_ua usr UsrPass123 usr_iphone_cookie "$iphone_ua" || { stop_all; teardown_env; return 0; }
+    out="$(gui GET /api/account/sessions "$usr_cookie")"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: own list 200"
+    assert_contains "$body" '"device":"Windows PC"' "sessions: Chrome on Windows parses to Windows PC"
+    assert_contains "$body" '"browser":"Chrome 139"' "sessions: Chrome version is parsed"
+    assert_contains "$body" '"device":"iPhone"' "sessions: Safari on iPhone parses to iPhone"
+    assert_contains "$body" '"browser":"Safari 18"' "sessions: Safari version is parsed"
+    assert_contains "$body" '"current":true' "sessions: the list marks the current session"
+    assert_contains "$body" '"ip":"127.0.0.1"' "sessions: the list shows the request IP"
+    if [[ "$(session_count "$body")" == "2" ]]; then pass "sessions: two logins -> two sessions"; else fail "sessions: two logins -> two sessions"; fi
+    assert_not_contains "$body" "token_hash" "sessions: the list never exposes the token hash"
+
+    # The registry file holds parsed device strings — never the
+    # token or its signature.
+    assert_contains "$(cat "$BASE/express-sessions.json")" "Windows PC" "sessions: registry file stores the parsed device"
+    local sig
+    sig="${usr_cookie##*.}"
+    assert_not_contains "$(cat "$BASE/express-sessions.json")" "$sig" "sessions: registry file never contains the token signature"
+
+    # A user sees only their own sessions, via both routes.
+    out="$(gui GET /api/users/usr/sessions "$usr_cookie")"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: user reads own sessions via /users (200)"
+    if [[ "$(session_count "$body")" == "2" ]]; then pass "sessions: /users own list holds both sessions"; else fail "sessions: /users own list holds both sessions"; fi
+    out="$(gui GET /api/users/mgr/sessions "$usr_cookie")"; gui_split "$out"
+    assert_exit "$status" 403 "sessions: user cannot list another user's sessions (403)"
+    out="$(gui GET /api/users/nobody/sessions "$usr_cookie")"; gui_split "$out"
+    assert_exit "$status" 403 "sessions: user asking for an unknown user still gets 403 (scope first, no existence leak)"
+
+    # A manager lists another user's sessions and revokes one:
+    # the revoked browser is dead immediately, the other stays.
+    gui_login_ua mgr MgrPass123 mgr_cookie "$chrome_ua" || { stop_all; teardown_env; return 0; }
+    out="$(gui GET /api/users/nobody/sessions "$mgr_cookie")"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: manager asking for an unknown user gets an empty list, not a 404 (registry query, no user lookup)"
+    assert_contains "$body" '"sessions":[]' "sessions: unknown user has no sessions"
+    out="$(gui GET /api/users/usr/sessions "$mgr_cookie")"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: manager lists another user's sessions (200)"
+    if [[ "$(session_count "$body")" == "2" ]]; then pass "sessions: manager sees both usr sessions"; else fail "sessions: manager sees both usr sessions"; fi
+    sid_iphone="$(session_id "$body" "iPhone")"
+    [[ -n "$sid_iphone" ]] && pass "sessions: iPhone session id found" || fail "sessions: iPhone session id found"
+    out="$(gui DELETE "/api/users/usr/sessions/$sid_iphone" "$mgr_cookie")"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: manager revokes another user's session (200)"
+    assert_contains "$body" "\"revoked\":\"$sid_iphone\"" "sessions: revoke reports the revoked session id"
+    assert_contains "$body" '"current":false' "sessions: revoking someone else's session is not current"
+    out="$(gui GET /api/account/sessions "$usr_cookie")"; gui_split "$out"
+    if [[ "$(session_count "$body")" == "1" ]]; then pass "sessions: revoked session disappears from the list"; else fail "sessions: revoked session disappears from the list"; fi
+    out="$(gui GET /api/auth/me "$usr_iphone_cookie")"; gui_split "$out"
+    assert_exit "$status" 401 "sessions: revoked cookie is dead immediately (401)"
+
+    # Revoking your own current session logs you out.
+    out="$(gui GET /api/account/sessions "$usr_cookie")"; gui_split "$out"
+    local sid_chrome
+    sid_chrome="$(session_id "$body" "Windows PC")"
+    out="$(gui DELETE "/api/account/sessions/$sid_chrome" "$usr_cookie")"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: revoke own current session (200)"
+    assert_contains "$body" '"current":true' "sessions: revoke reports the session was current"
+    out="$(gui GET /api/auth/me "$usr_cookie")"; gui_split "$out"
+    assert_exit "$status" 401 "sessions: own current session revoked -> logged out (401)"
+    out="$(gui GET /api/account/sessions "$usr_cookie")"; gui_split "$out"
+    assert_exit "$status" 401 "sessions: list with a revoked cookie -> 401"
+
+    # Re-issue keeps ONE session: the e-mail change re-issues
+    # the cookie with the same sid (no duplicate session) and
+    # the old cookie dies.
+    gui_login_ua usr UsrPass123 usr_cookie2 "$chrome_ua" || { stop_all; teardown_env; return 0; }
+    out="$(gui PATCH /api/account/email "$usr_cookie2" '{"email":"usr2@example.com"}')"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: e-mail change re-issues (200)"
+    usr_cookie3="$(gui_cookie "$out")"
+    [[ -n "$usr_cookie3" ]] && pass "sessions: e-mail change sets a new cookie" || fail "sessions: e-mail change sets a new cookie"
+    out="$(gui GET /api/auth/me "$usr_cookie2")"; gui_split "$out"
+    assert_exit "$status" 401 "sessions: old cookie dies on re-issue (401)"
+    out="$(gui GET /api/account/sessions "$usr_cookie3")"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: list with the re-issued cookie (200)"
+    if [[ "$(session_count "$body")" == "1" ]]; then pass "sessions: re-issue keeps one session, no duplicate"; else fail "sessions: re-issue keeps one session, no duplicate"; fi
+    assert_contains "$body" '"current":true' "sessions: re-issued session is current"
+
+    # Logout removes the record.
+    out="$(gui POST /api/auth/logout "$usr_cookie3")"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: logout (200)"
+    out="$(gui GET /api/users/usr/sessions "$mgr_cookie")"; gui_split "$out"
+    assert_exit "$status" 200 "sessions: manager lists usr after logout (200)"
+    if [[ "$(session_count "$body")" == "0" ]]; then pass "sessions: logout removes the record"; else fail "sessions: logout removes the record"; fi
+
+    # A user cannot revoke another user's session.
+    gui_login_ua usr UsrPass123 usr_cookie4 "$chrome_ua" || { stop_all; teardown_env; return 0; }
+    out="$(gui GET /api/users/mgr/sessions "$mgr_cookie")"; gui_split "$out"
+    sid_mgr="$(session_id "$body" "Windows PC")"
+    out="$(gui DELETE "/api/users/mgr/sessions/$sid_mgr" "$usr_cookie4")"; gui_split "$out"
+    assert_exit "$status" 403 "sessions: user cannot revoke another user's session (403)"
+    out="$(gui GET /api/users/mgr/sessions "$mgr_cookie")"; gui_split "$out"
+    if [[ "$(session_count "$body")" == "1" ]]; then pass "sessions: blocked revoke leaves the session alive"; else fail "sessions: blocked revoke leaves the session alive"; fi
+    out="$(gui DELETE /api/account/sessions/00000000000000000000000000000000 "$usr_cookie4")"; gui_split "$out"
+    assert_exit "$status" 404 "sessions: revoking an unknown session -> 404"
+    out="$(gui DELETE /api/account/sessions/not-a-session-id "$usr_cookie4")"; gui_split "$out"
+    assert_exit "$status" 400 "sessions: revoking a malformed session id -> 400"
+
+    stop_all
+    teardown_env
+}
+
 # test_toast_viewport_root: toasts must be visible on EVERY page,
 # including /login and /forgot-password, which sit outside Layout.
 # The viewport therefore lives exactly once at the app root in
@@ -3327,6 +3635,14 @@ test_gui_api() {
     assert_contains "$body" '"username":"usr"' "gui: own account is usr"
     out="$(gui PATCH /api/account/email "$usr_cookie" '{"email":"usr2@example.com"}')"; gui_split "$out"
     assert_exit "$status" 200 "gui: user changes own e-mail (200)"
+    # The e-mail change re-issues the session cookie — adopt it
+    # like a browser (0.2.10: the superseded cookie is revoked
+    # at re-issue, so the old one stops working).
+    local old_usr_cookie="$usr_cookie"
+    usr_cookie="$(gui_cookie "$out")"
+    [[ -n "$usr_cookie" ]] && pass "gui: e-mail change re-issues the session cookie" || fail "gui: e-mail change re-issues the session cookie"
+    out="$(gui GET /api/auth/me "$old_usr_cookie")"; gui_split "$out"
+    assert_exit "$status" 401 "gui: superseded cookie dies on re-issue (401)"
     out="$(gui PATCH /api/account/email "$usr_cookie" '{"email":"bad"}')"; gui_split "$out"
     assert_exit "$status" 400 "gui: invalid own e-mail rejected (400)"
     # Rename your own account (0.2.5): the username is editable
@@ -4034,6 +4350,11 @@ main() {
     test_i18n_init_gate
     test_language_switcher_label
     test_gravatar
+    test_useragent
+    test_sessions_lib
+    test_responsive_action_buttons
+    test_topbar_account
+    test_sessions
     test_toast_viewport_root
     test_logparse
     test_history

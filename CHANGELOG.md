@@ -4,6 +4,59 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.10] - 2026-12-10
+
+### Responsive icon action buttons, per-user sessions with revoke, theme and language moved to account
+
+Alex (2026-12-10, phone screenshot of `/users`): "Mobile
+fände ich Icons auf den action Buttons besser! Am Computer
+bzw mit mehr Platz gerne Text!", "pro User Sessions zu sehen
+die er aktuell eingeloggt ist im gui .. mit Geräten wenn
+verfügbar" (with per-session logout: "Ja, mit Abmelden pro
+Session"), and "Die DARK light toggle und sprach toggle bzw
+select sollen auch in Account übergehen. Topbar ist mir zu
+voll".
+
+- **Responsive action buttons:** table row actions show
+  icon-only on mobile and icon + text on desktop, via one
+  shared `ActionButton` component (`hidden sm:inline` label,
+  always `aria-label` + `title`). Applied to the Users table
+  (Rolle ändern / Passwort zurücksetzen / Löschen), the
+  Clients table (Details / Revoke) and the session lists
+  (Abmelden). Behavior identical, only the presentation
+  changes with the viewport width.
+- **Per-user GUI sessions:** every login is recorded in
+  `<base>/express-sessions.json` (mode 600, Express-side —
+  only Express holds the session HMAC secret, so the agent
+  owns no session data): user, device / browser / OS parsed
+  from the User-Agent (dependency-free), IP, login time, last
+  seen. Only the sha256 of the token signature is stored,
+  never the token or the raw User-Agent. New canonical
+  permissions `sessions:read` / `sessions:revoke` (27 total);
+  scope is structural — a user sees and revokes only their
+  own sessions, anyone else's needs `users:read` on top.
+  Revoking a session removes its record and revokes its token
+  hash, so the cookie stops working immediately; revoking
+  your own current session logs you out. A re-issue
+  (e-mail/username change, first-login skip) keeps the same
+  session id and revokes the superseded cookie, so a later
+  revoke really kills the session. UI: own sessions on
+  `/account`, per-user expandable rows on `/users` (fetched
+  lazily on expand). New agent endpoint
+  `GET /api/v1/auth/me` returns the caller's fresh user +
+  permissions for the Dual-Check. Sessions started before
+  0.2.10 carry no session id and are not listed (expire
+  within 8 hours).
+- **Topbar cleanup:** the theme toggle and the language
+  switcher moved from the header to `/account` (Appearance
+  section: theme as a TailAdmin Select, Hell / Dunkel /
+  Automatisch; language reuses the `LanguageSwitcher`).
+  Both apply immediately and persist exactly as before
+  (`localStorage` `wg-theme` / `wg-lang`). The topbar keeps
+  only the hamburger, the title and the avatar user menu.
+  The login page keeps its own theme toggle + language
+  switcher (it sits outside `Layout` and has no topbar).
+
 ## [0.2.9] - 2026-12-10
 
 ### Server and client details as real tables

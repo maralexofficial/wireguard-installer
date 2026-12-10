@@ -14,6 +14,7 @@
 // issued before the user's last password change/reset, is rejected.
 const { verifySession, parseCookies } = require('./session');
 const { loadRevocations } = require('./revocations');
+const { callAgent, AgentError } = require('./agentClient');
 // The role matrix is the agent's own: one source of truth, no
 // second copy in Express to drift.
 const { hasPermission, rolePermissions } = require('../../../agent/lib/permissions');
@@ -44,6 +45,27 @@ function requirePermission(permission) {
   };
 }
 
+// freshIdentity(config, agentToken, reqUser): Dual-Check part 2
+// for routes whose DATA the agent does not own. The GUI session
+// registry is Express-side (the agent cannot verify session
+// tokens — it never sees the session secret), so there is no
+// agent route to re-check a sessions permission against. Instead
+// Express calls GET /api/v1/auth/me, which re-loads the caller
+// and their permissions fresh from users.db, and enforces the
+// scope on that answer: own sessions, or anyone's with
+// users:read. Returns { username, role, permissions }. Throws
+// AgentError when the agent refuses (deleted user, demoted role,
+// agent down) — the route must fail closed, never fall back to
+// the role inside the session cookie.
+async function freshIdentity(config, agentToken, reqUser) {
+  const me = await callAgent(config, agentToken, reqUser, 'GET', '/api/v1/auth/me');
+  return {
+    username: me.username,
+    role: me.role,
+    permissions: Array.isArray(me.permissions) ? me.permissions : [],
+  };
+}
+
 // requirePasswordChanged: first-login gate. A first-login change
 // is pending while the initial password has not been changed OR
 // the e-mail is still the placeholder superadmin@local — unless
@@ -64,4 +86,4 @@ function requirePasswordChanged(req, res, next) {
   return next();
 }
 
-module.exports = { requireLogin, requirePermission, requirePasswordChanged };
+module.exports = { requireLogin, requirePermission, requirePasswordChanged, freshIdentity, AgentError };

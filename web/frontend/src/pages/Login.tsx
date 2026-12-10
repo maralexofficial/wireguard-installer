@@ -18,7 +18,7 @@ import { MoonIcon, SunIcon } from "../icons";
 // the app logo, the app title and a tagline. Below the lg
 // breakpoint the panel is hidden and only the form shows.
 // The form side follows the stored page theme (light / dark /
-// auto, same hook as the header toggle); the branded panel stays
+// auto, same hook as the Account page); the branded panel stays
 // dark navy in both modes, like the demo.
 //
 // Deliberately NOT copied from the demo: social sign-in

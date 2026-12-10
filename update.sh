@@ -434,6 +434,24 @@ if getent passwd "${WG_WEB_USER:-wireguard-gui}" >/dev/null 2>&1; then
 fi
 chmod 600 "$_rev_file" 2>/dev/null || true
 unset _rev_file
+# Session registry (0.2.10): the backend must be able to WRITE
+# <base>/express-sessions.json on every login, logout and session
+# revoke — same BASE 710 trap as the revocations file. Installs
+# predating 0.2.10 never created it; without it every login
+# still works (recording is best-effort) but no session is ever
+# listed. Create it here when missing (content is the empty
+# registry) and fix owner/mode when present. Mirrors
+# _web_ensure_sessions_file in lib/web.sh (install / GUI-on
+# path); kept inline because update.sh is standalone.
+_ses_file="$BASE/express-sessions.json"
+if [[ ! -f "$_ses_file" ]]; then
+    printf '%s\n' '{"sessions":[]}' > "$_ses_file" 2>/dev/null || true
+fi
+if getent passwd "${WG_WEB_USER:-wireguard-gui}" >/dev/null 2>&1; then
+    chown "${WG_WEB_USER:-wireguard-gui}:${WG_WEB_USER:-wireguard-gui}" "$_ses_file" 2>/dev/null || true
+fi
+chmod 600 "$_ses_file" 2>/dev/null || true
+unset _ses_file
 # Re-apply the executable bits on the installed entry points (a
 # snapshot push writes every file as 0644).
 chmod 755 "$WG_BIN" "$LIB_DIR/update.sh"

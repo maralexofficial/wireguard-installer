@@ -8,6 +8,7 @@ const express = require('express');
 const { callAgent, AgentError } = require('../lib/agentClient');
 const { signSession, setSessionCookie, clearSessionCookie, parseCookies, verifySession } = require('../lib/session');
 const { loadRevocations, revokeSessionToken, revokeUserSessions } = require('../lib/revocations');
+const { recordSession, touchSession, reissueSession, removeSession, removeUserSessions, tokenPayload } = require('../lib/sessions');
 const { requireLogin, requirePermission } = require('../lib/auth');
 const { isNonEmptyString } = require('../lib/validate');
 
@@ -25,7 +26,15 @@ function authRouter(config, agentToken, sessionSecret) {
     }
     try {
       const user = await callAgent(config, agentToken, null, 'POST', '/api/v1/auth/login', { username, password });
-      setSessionCookie(res, signSession(sessionSecret, user));
+      const token = signSession(sessionSecret, user);
+      setSessionCookie(res, token);
+      // A login is a session (0.2.10): record who logged in from
+      // where, so /users and /account can show it. Recording never
+      // blocks the login — the cookie is already set.
+      recordSession(config, {
+        username: user.username, userId: user.user_id, token,
+        ip: req.ip, userAgent: req.headers['user-agent'],
+      });
       return res.json({ user_id: user.user_id, username: user.username, role: user.role, email: user.email || null, must_change_password: user.must_change_password, first_login_skipped: Boolean(user.first_login_skipped) });
     } catch (e) {
       if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
@@ -37,8 +46,13 @@ function authRouter(config, agentToken, sessionSecret) {
   // the cookie stops working even if the client keeps sending
   // it) and discard the cookie. There is no server-side session
   // store; the revocation list is the store (see lib/revocations).
+  // The session record is removed too, so the logout is visible
+  // in the session list immediately.
   router.post('/logout', (req, res) => {
-    revokeSessionToken(config, parseCookies(req).wg_session);
+    const token = parseCookies(req).wg_session;
+    const payload = tokenPayload(token);
+    if (payload && payload.sid) removeSession(config, payload.sid);
+    revokeSessionToken(config, token);
     clearSessionCookie(res);
     return res.json({ logged_out: true });
   });
@@ -47,6 +61,10 @@ function authRouter(config, agentToken, sessionSecret) {
   router.get('/me', (req, res) => {
     const user = verifySession(sessionSecret, parseCookies(req).wg_session, loadRevocations(config));
     if (!user) return res.status(401).json({ error: 'unauthorized', message: 'Login required.' });
+    // Last active, advisory: the app calls /me on load, so a
+    // touch here keeps last_seen_at honest without a file write
+    // on every API call.
+    touchSession(config, parseCookies(req).wg_session);
     return res.json({ user_id: user.uid, username: user.username, role: user.role, email: user.email || null, must_change_password: user.must_change_password, first_login_skipped: Boolean(user.first_login_skipped) });
   });
 
@@ -73,6 +91,9 @@ function authRouter(config, agentToken, sessionSecret) {
       // survive on the timestamp alone.
       revokeSessionToken(config, parseCookies(req).wg_session);
       revokeUserSessions(config, req.user.username);
+      // The sessions die with the password: drop their records
+      // too, so the session list does not show dead sessions.
+      removeUserSessions(config, req.user.username);
       clearSessionCookie(res);
       return res.json({ password_changed: true });
     } catch (e) {
@@ -102,6 +123,7 @@ function authRouter(config, agentToken, sessionSecret) {
       await callAgent(config, agentToken, null, 'POST', '/api/v1/auth/reset-password', { username, reset_token, new_password });
       // A reset is a password change: every session of this user dies.
       revokeUserSessions(config, username);
+      removeUserSessions(config, username);
       return res.json({ password_reset: true });
     } catch (e) {
       if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });
@@ -120,9 +142,15 @@ function authRouter(config, agentToken, sessionSecret) {
   router.post('/skip-first-login', requireLogin(sessionSecret, config), requirePermission('password:update'), async (req, res) => {
     try {
       const data = await callAgent(config, agentToken, req.user, 'POST', '/api/v1/auth/skip-first-login', {});
-      setSessionCookie(res, signSession(sessionSecret, {
+      const oldToken = parseCookies(req).wg_session;
+      // The cookie is re-issued with the cleared gate values —
+      // with the SAME session id, so the session record follows
+      // this browser instead of starting a second session.
+      const newToken = signSession(sessionSecret, {
         ...req.user, user_id: req.user.uid, must_change_password: false, first_login_skipped: true,
-      }));
+      }, undefined, req.user.sid);
+      setSessionCookie(res, newToken);
+      reissueSession(config, oldToken, newToken, req);
       return res.json(data);
     } catch (e) {
       if (e instanceof AgentError) return res.status(e.status).json({ error: e.code, message: e.message });

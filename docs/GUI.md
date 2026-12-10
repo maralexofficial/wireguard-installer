@@ -175,6 +175,68 @@ sit outside `Layout`. Logout toasts "Logged out." the same
 way. Login success deliberately gets no toast: landing on the
 dashboard is the confirmation.
 
+### GUI sessions (0.2.10)
+
+Every login is recorded as a session, so the GUI can show who
+is logged in from where — `<base>/express-sessions.json`
+(mode 600), the Express-side companion to the revocation list
+above (see `docs/ARCHITECTURE.md` for why the registry lives
+in Express, not the agent):
+
+- **What is stored:** user, session id, device / browser / OS
+  parsed from the User-Agent at record time (dependency-free,
+  `web/server/lib/userAgent.js`), IP, login time, last seen,
+  expiry. The token itself is NEVER stored — only the sha256
+  of its signature part, the same hash the revocation list
+  uses as its key. The raw User-Agent string is not stored
+  either, only the parsed fields. A missing or unparseable
+  User-Agent renders as unknown and never blocks a login.
+- **Lifetime:** a session expires with its cookie (8 hours);
+  expired records are pruned on every write and never listed.
+  Records survive backend restarts (it is a file, not
+  memory). Sessions started before 0.2.10 carry no session id
+  in their cookie, so they are not listed and expire within 8
+  hours of the update.
+- **Re-issue keeps one session:** an e-mail/username change
+  or a first-login skip re-issues the cookie with the same
+  session id, so the record follows the browser instead of
+  starting a second session — and the superseded cookie is
+  revoked at re-issue time, so it cannot outlive the session
+  it belonged to. (Without that, revoking the session later
+  would only kill the new token.)
+- **Revoke:** revoking a session removes its record AND adds
+  its token hash to the revocation list, so the cookie stops
+  working immediately; the session disappears from the list.
+  Revoking your own current session logs you out (with the
+  existing logout toast on the login page). A password
+  change/reset purges all of the user's records (the tokens
+  die with the password); logout removes the record.
+- **Scope (Dual-Check):** the new permissions are
+  `sessions:read` and `sessions:revoke` (every role holds
+  both, but the scope is structural, like `profile:update`):
+  a user sees and revokes only their OWN sessions; anyone
+  else's needs `users:read` on top (manager, superadmin).
+  The agent re-checks the fresh permissions on every
+  sessions request (`GET /api/v1/auth/me`) — the role inside
+  the token is never trusted. Revoking someone else's session
+  is written to the journal (`web: session revoked: ...`),
+  because the agent audit log cannot see the Express-side
+  registry. `last_seen_at` is advisory (updated on
+  `/api/auth/me` and on the list fetch, not on every API
+  call, so no file write per request).
+- **UI:** `/account` shows the caller's own sessions
+  (Gerät | IP | Angemeldet seit | Zuletzt aktiv | Aktionen,
+  "Diese Sitzung" badge, per-row "Abmelden"); `/users` shows
+  the same list in an expandable row per user (one row open
+  at a time, fetched lazily on expand, manager/superadmin
+  only for other users).
+
+The installer and `update.sh` pre-create the registry file
+owned by the backend user, mode 600
+(`_web_ensure_sessions_file` in `lib/web.sh`) — the same
+BASE-710 trap as the revocations file: the backend can never
+create files in BASE itself.
+
 ### First login and forgot password
 
 - **Initial superadmin credentials (example data):**
@@ -254,6 +316,15 @@ optional password; a generated password is shown once), change role and
 e-mail, delete (confirm dialog; never yourself, never the last
 superadmin — the agent enforces both and the UI surfaces its
 error) and reset password (issues a one-time token, see above).
+Row actions (Rolle ändern / Passwort zurücksetzen / Löschen)
+are icon-only on a phone and icon + text on a wider screen —
+one shared `ActionButton` component (`hidden sm:inline` label,
+always `aria-label` + `title`), not per-page copy-paste (0.2.10,
+Alex: "Mobile fände ich Icons auf den action Buttons besser!
+Am Computer bzw mit mehr Platz gerne Text!"). Each row expands
+to that user's GUI sessions (device, IP, since, last active,
+per-session "Abmelden"; see "GUI sessions" above) — one row
+open at a time, fetched lazily on expand.
 The master user shows a "Master" badge and his edit/delete
 buttons are disabled — he cannot be deleted, his role cannot be
 changed and other admins cannot edit his profile (see
@@ -284,6 +355,24 @@ change their password (`password:update`, on
 `/change-password`). The routes act on the session user only —
 there is no way to address another user's account here. A
 `user` role can change nothing except this page.
+
+**Appearance (0.2.10).** The theme toggle (Hell / Dunkel /
+Automatisch) and the language switcher moved from the topbar
+to `/account` (Alex: "Topbar ist mir zu voll") — the topbar
+now holds only the hamburger, the title and the avatar user
+menu. The theme is a TailAdmin Select that sets the mode
+directly (`useTheme().setMode`, same `lib/theme.ts` logic);
+the language reuses the existing `LanguageSwitcher`. Both
+apply immediately and persist exactly as before
+(`localStorage` `wg-theme` / `wg-lang`). The login page keeps
+its own theme toggle + language switcher — it sits outside
+`Layout` and has no topbar.
+
+**Sessions (0.2.10).** `/account` also lists the caller's own
+GUI sessions (same `SessionList` as on `/users`, with the
+"Diese Sitzung" badge and a per-row "Abmelden"); revoking
+the current session logs the user out. See "GUI sessions"
+above.
 
 ### Settings (`/settings`, superadmin writes)
 
@@ -442,11 +531,11 @@ visible.
 | `/forgot-password` | Reset by e-mail when SMTP is configured (generic "check your inbox" response); CLI-token form as fallback when SMTP is not configured. | — |
 | `/change-password` | Forced first-login change page (password + e-mail away from `superadmin@local`), shown once; skip only with a confirmed dialog. | logged in |
 | `/` | Dashboard: server state, client count, connected clients, doctor issues (summary endpoint). | `dashboard:read` |
-| `/clients` | Client table: search, pagination, add, revoke (confirm), export. | `clients:read` / `create` / `delete` / `export` |
+| `/clients` | Client table: search, pagination, add, revoke (confirm), export. Row actions (Details / Revoke) are icon-only on a phone and icon + text on a wider screen (shared `ActionButton`, 0.2.10). | `clients:read` / `create` / `delete` / `export` |
 | `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. Connection history (0.2.7): sessions, total connected time, last connections and a traffic graph (7/30/90 days). The details card is a real table since 0.2.9 (Eigenschaft \| Wert, same DataTable as the Server Details — the public key cell wraps with break-all instead of nowrap, it is one long token). | `clients:read` / `delete` / `export` |
 | `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). Details renders as a real table since 0.2.9 (Eigenschaft \| Wert header, horizontally scrollable on mobile, values whitespace-nowrap so the endpoint never wraps letter by letter; the agent-bind note is a second line inside its value cell). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
-| `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. | `users:read` / `create` / `update` / `delete` / `reset-password` |
-| `/account` | Own account: display name, e-mail, password change. Every role. | `account:read` / `profile:update` / `email:update` / `password:update` |
+| `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. Each row expands to that user's GUI sessions (0.2.10, `sessions:read` / `revoke`). | `users:read` / `create` / `update` / `delete` / `reset-password` |
+| `/account` | Own account: display name, e-mail, password change. Appearance (theme + language, moved from the topbar in 0.2.10) and own GUI sessions with per-session logout. Every role. | `account:read` / `profile:update` / `email:update` / `password:update` / `sessions:read` / `sessions:revoke` |
 | `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance. The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. Language switcher. | `settings:read` / `settings:write` |
 
 Destructive actions (revoke, server restart, user delete) need
@@ -547,6 +636,21 @@ active) are kept — they are a real security notice, not
 placeholder copy. Code comments and `docs/` may still mention
 commands and files; they are not shown to the user.
 
+**0.2.10 responsive action buttons and topbar cleanup.**
+Table row actions use one shared `ActionButton` component
+(`components/ActionButton.tsx`): the icon is always visible,
+the label is `<span className="hidden sm:inline">` — icon-only
+on a phone, icon + text from the `sm` breakpoint up — with
+`aria-label` and `title` always set, so the icon-only state
+stays usable with a screen reader and a tooltip. Used by the
+Users table (Rolle ändern / Passwort zurücksetzen / Löschen),
+the Clients table (Details / Revoke) and the session lists
+(Abmelden). The topbar holds only the hamburger, the title
+and the avatar user menu: the theme toggle and the language
+switcher moved to `/account` (Appearance section, see above).
+The login page keeps its own toggles — it sits outside
+`Layout` and has no topbar.
+
 ## Mobile-first (binding rule)
 
 Alex uses the GUI on his phone. Tables **stay tables** on
@@ -618,11 +722,15 @@ for auth (except the auth entry points). Error shape:
 | `GET /api/account` | `account:read` | Own profile only. |
 | `PATCH /api/account/profile` | `profile:update` | `{display_name}` — own account only. |
 | `PATCH /api/account/email` | `email:update` | `{email}` — own account only. |
+| `GET /api/account/sessions` | `sessions:read` | Own GUI sessions: `{sessions: [{id, username, device, browser, os, ip, created_at, last_seen_at, expires_at, current}]}`. Never a token or token hash. |
+| `DELETE /api/account/sessions/:id` | `sessions:revoke` | Revokes one own session immediately → `{revoked: <id>, current}`; revoking the current session logs the caller out. |
 | `GET /api/users` | `users:read` | |
 | `POST /api/users` | `users:create` | `{username, role, password?, email, display_name?}` — e-mail is REQUIRED → generated password shown once when omitted. |
 | `PATCH /api/users/:username` | `users:update` | `{role?, email?, display_name?}` → change role/e-mail. E-mail must stay valid, unique and non-empty. Not your own role, not the last superadmin. |
 | `POST /api/users/:username/reset-token` | `users:reset-password` | Issues a one-time reset token (1 hour, single use) — same flow as `wireguard user reset-password`. |
 | `DELETE /api/users/:username` | `users:delete` | Cannot delete your own account or the last superadmin. |
+| `GET /api/users/:username/sessions` | `sessions:read` (+ `users:read` for anyone else's) | One user's GUI sessions, same shape as `/api/account/sessions`. Own sessions need only `sessions:read`; anyone else's needs `users:read` on top. Unknown usernames answer an empty list, never a 404. |
+| `DELETE /api/users/:username/sessions/:id` | `sessions:revoke` (+ `users:read` for anyone else's) | Revokes one session of that user → `{revoked: <id>, current}`; revoking someone else's session is written to the journal. A missing id, or an id of another user, answers 404 (no session enumeration); a malformed id answers 400. |
 
 > **Why `?confirm=YES` on DELETE:** a DELETE body sent
 > chunked without `Content-Length` is silently dropped by

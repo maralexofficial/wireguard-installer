@@ -107,6 +107,7 @@ function loadConfig() {
     IDENTITY_SECRET_FILE: process.env.WG_AGENT_IDENTITY_SECRET_FILE || path.join(cfg.BASE, 'agent-identity-secret'),
     SESSION_SECRET_FILE: process.env.WG_EXPRESS_SESSION_SECRET_FILE || path.join(cfg.BASE, 'express-session-secret'),
     REVOCATIONS_FILE: path.join(cfg.BASE, 'express-session-revocations.json'),
+    SESSIONS_FILE: path.join(cfg.BASE, 'express-sessions.json'),
   };
 }
 

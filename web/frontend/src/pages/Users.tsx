@@ -1,15 +1,19 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
+import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
-import { api, formatDateTime, ApiError, isValidEmail, type GuiUser } from "../lib/api";
+import { api, formatDateTime, ApiError, isValidEmail, type GuiUser, type GuiSession } from "../lib/api";
 import { STANDARD_ROLES } from "../lib/permissions";
 import { useAuth } from "../lib/auth";
 import { PageHeader } from "../components/Layout";
 import { DataTable, EmptyRow } from "../components/DataTable";
+import { ActionButton } from "../components/ActionButton";
+import { SessionList } from "../components/SessionList";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useToast } from "../components/Toast";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { ChevronDownIcon, KeyIcon, PencilIcon, TrashIcon } from "../icons";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Field, FieldLabel } from "../components/ui/field";
@@ -38,7 +42,9 @@ const ROLES = STANDARD_ROLES;
 export function UsersPage() {
   const { t } = useTranslation("users");
   const { t: tc, i18n } = useTranslation("common");
-  const { user } = useAuth();
+  const { t: tAuth } = useTranslation("auth");
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
   const toast = useToast();
   const [users, setUsers] = useState<GuiUser[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +74,16 @@ export function UsersPage() {
   const [resetName, setResetName] = useState<string | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
   const [resetResult, setResetResult] = useState<{ username: string; token: string; expires_at: string } | null>(null);
+
+  // Sessions (0.2.10): which browsers are logged in as a user.
+  // One expanded row at a time; the list is fetched lazily when
+  // the row opens, so the page does not load every user's
+  // sessions up front.
+  const [expandedUser, setExpandedUser] = useState<string | null>(null);
+  const [userSessions, setUserSessions] = useState<Record<string, GuiSession[]>>({});
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [revokeSession, setRevokeSession] = useState<{ username: string; session: GuiSession } | null>(null);
+  const [revokeSessionBusy, setRevokeSessionBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -187,6 +203,50 @@ export function UsersPage() {
     }
   }
 
+  async function onToggleSessions(username: string) {
+    if (expandedUser === username) {
+      setExpandedUser(null);
+      return;
+    }
+    setExpandedUser(username);
+    setSessionsLoading(true);
+    try {
+      const data = await api.listUserSessions(username);
+      setUserSessions((prev) => ({ ...prev, [username]: data.sessions }));
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : t("sessions.failed"));
+      setExpandedUser(null);
+    } finally {
+      setSessionsLoading(false);
+    }
+  }
+
+  async function onRevokeSession() {
+    if (!revokeSession) return;
+    setRevokeSessionBusy(true);
+    try {
+      const result = await api.revokeUserSession(revokeSession.username, revokeSession.session.id);
+      toast.success(t("sessions.revoked", { username: revokeSession.username }));
+      setRevokeSession(null);
+      setUserSessions((prev) => ({
+        ...prev,
+        [revokeSession.username]: (prev[revokeSession.username] ?? []).filter((s) => s.id !== revokeSession.session.id),
+      }));
+      // Revoking your OWN current session logs you out: the
+      // cookie is already dead, so reload the page state by
+      // going to /login — the logout toast shows there.
+      if (result.current) {
+        await logout();
+        toast.success(tAuth("logout.success"));
+        navigate("/login");
+      }
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : t("sessions.revokeFailed"));
+    } finally {
+      setRevokeSessionBusy(false);
+    }
+  }
+
   // roleLabel: the trigger text for a role ("user — Dashboard +
   // eigenes Konto"). The trigger must show this label, never the
   // raw role code: a bare SelectValue falls back to the raw
@@ -259,63 +319,81 @@ export function UsersPage() {
               )}
               {users && users.length === 0 && <EmptyRow colSpan={7}>{t("noUsers")}</EmptyRow>}
               {users?.map((u) => (
-                <TableRow key={u.username} className="border-b border-gray-100 last:border-0 dark:border-gray-800">
-                  <TableCell className="min-w-28 px-4 py-3 font-medium whitespace-nowrap">
-                    {u.username}
-                    {u.is_master ? (
-                      <Badge variant="light" color="info" className="ml-2">
-                        {t("master")}
-                      </Badge>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="min-w-24 px-4 py-3 whitespace-nowrap">{u.role}</TableCell>
-                  <TableCell className="min-w-40 px-4 py-3 whitespace-nowrap">{u.email}</TableCell>
-                  <TableCell className="min-w-32 px-4 py-3 whitespace-nowrap">
-                    {formatDateTime(u.created_at, i18n.language)}
-                  </TableCell>
-                  <TableCell className="min-w-32 px-4 py-3 whitespace-nowrap">
-                    {u.last_login_at ? formatDateTime(u.last_login_at, i18n.language) : tc("never")}
-                  </TableCell>
-                  <TableCell className="min-w-28 px-4 py-3 whitespace-nowrap">
-                    {u.must_change_password ? (
-                      <Badge variant="light" color="warning">
-                        {t("mustChange")}
-                      </Badge>
-                    ) : (
-                      <span className="text-sm text-gray-500">{t("passwordSet")}</span>
-                    )}
-                  </TableCell>
-                  <TableCell className="min-w-44 px-4 py-3">
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        disabled={u.username === user?.username || u.is_master}
-                        title={u.is_master ? t("masterLocked") : undefined}
-                        onClick={() => {
-                          setEditUser(u);
-                          setEditRole(u.role);
-                          setEditEmail(u.email);
-                          setEditError(null);
-                        }}
-                      >
-                        {t("editRole")}
-                      </Button>
-                      <Button variant="outline" size="xs" onClick={() => setResetName(u.username)}>
-                        {t("resetPassword")}
-                      </Button>
-                      <Button
-                        variant="destructive"
-                        size="xs"
-                        disabled={u.username === user?.username || u.is_master}
-                        title={u.is_master ? t("masterLocked") : undefined}
-                        onClick={() => setDeleteName(u.username)}
-                      >
-                        {t("delete")}
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
+                <Fragment key={u.username}>
+                  <TableRow className="border-b border-gray-100 last:border-0 dark:border-gray-800">
+                    <TableCell className="min-w-28 px-4 py-3 font-medium whitespace-nowrap">
+                      {u.username}
+                      {u.is_master ? (
+                        <Badge variant="light" color="info" className="ml-2">
+                          {t("master")}
+                        </Badge>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="min-w-24 px-4 py-3 whitespace-nowrap">{u.role}</TableCell>
+                    <TableCell className="min-w-40 px-4 py-3 whitespace-nowrap">{u.email}</TableCell>
+                    <TableCell className="min-w-32 px-4 py-3 whitespace-nowrap">
+                      {formatDateTime(u.created_at, i18n.language)}
+                    </TableCell>
+                    <TableCell className="min-w-32 px-4 py-3 whitespace-nowrap">
+                      {u.last_login_at ? formatDateTime(u.last_login_at, i18n.language) : tc("never")}
+                    </TableCell>
+                    <TableCell className="min-w-28 px-4 py-3 whitespace-nowrap">
+                      {u.must_change_password ? (
+                        <Badge variant="light" color="warning">
+                          {t("mustChange")}
+                        </Badge>
+                      ) : (
+                        <span className="text-sm text-gray-500">{t("passwordSet")}</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="min-w-44 px-4 py-3">
+                      <div className="flex flex-wrap gap-2">
+                        <ActionButton
+                          icon={PencilIcon}
+                          label={t("editRole")}
+                          disabled={u.username === user?.username || u.is_master}
+                          title={u.is_master ? t("masterLocked") : undefined}
+                          onClick={() => {
+                            setEditUser(u);
+                            setEditRole(u.role);
+                            setEditEmail(u.email);
+                            setEditError(null);
+                          }}
+                        />
+                        <ActionButton
+                          icon={KeyIcon}
+                          label={t("resetPassword")}
+                          onClick={() => setResetName(u.username)}
+                        />
+                        <ActionButton
+                          icon={TrashIcon}
+                          label={t("delete")}
+                          variant="destructive"
+                          disabled={u.username === user?.username || u.is_master}
+                          title={u.is_master ? t("masterLocked") : undefined}
+                          onClick={() => setDeleteName(u.username)}
+                        />
+                        <ActionButton
+                          icon={ChevronDownIcon}
+                          label={t("sessions.toggle")}
+                          iconClassName={expandedUser === u.username ? "rotate-180 transition-transform" : "transition-transform"}
+                          onClick={() => void onToggleSessions(u.username)}
+                        />
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                  {expandedUser === u.username && (
+                    <TableRow className="border-b border-gray-100 bg-gray-50 last:border-0 dark:border-gray-800 dark:bg-gray-800/50">
+                      <TableCell colSpan={7} className="px-4 py-3">
+                        <SessionList
+                          sessions={sessionsLoading ? null : (userSessions[u.username] ?? [])}
+                          revokingId={revokeSessionBusy ? (revokeSession?.session.id ?? null) : null}
+                          onRevoke={(session) => setRevokeSession({ username: u.username, session })}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </Fragment>
               ))}
             </TableBody>
           </DataTable>
@@ -516,6 +594,20 @@ export function UsersPage() {
         confirmLabel={t("reset.confirm")}
         busy={resetBusy}
         onConfirm={onResetPassword}
+      />
+
+      <ConfirmDialog
+        open={revokeSession !== null}
+        onOpenChange={(open) => {
+          if (!open) setRevokeSession(null);
+        }}
+        title={t("sessions.revokeTitle", {
+          username: revokeSession?.username ?? "",
+        })}
+        description={t("sessions.revokeDescription")}
+        confirmLabel={t("sessions.revokeConfirm")}
+        busy={revokeSessionBusy}
+        onConfirm={onRevokeSession}
       />
 
       <Dialog open={resetResult !== null} onOpenChange={(open) => { if (!open) setResetResult(null); }}>

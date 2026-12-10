@@ -3,14 +3,11 @@ import { Link, NavLink, Outlet, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
-import { useTheme } from "../lib/theme";
 import { api } from "../lib/api";
 import { useToast } from "./Toast";
 import { AppLogo } from "./AppLogo";
-import { LanguageSwitcher } from "./LanguageSwitcher";
 import { ScrollToTop } from "./ScrollToTop";
 import { UserAvatar } from "./UserAvatar";
-import { Button } from "./ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,8 +22,6 @@ import {
   GearIcon,
   LayoutGridIcon,
   LogOutIcon,
-  MoonIcon,
-  SunIcon,
   UserCircleIcon,
   UserIcon,
   UsersIcon,
@@ -76,8 +71,12 @@ const NAV_GROUPS: { labelKey: string; items: NavItem[] }[] = [
 // "W" mark + the configurable APP_TITLE (from /api/settings,
 // re-read on every settings GET) instead of a hardcoded name, so
 // renaming the app in Settings takes effect without a rebuild.
-// The language switcher lives here so it is reachable from every
-// page; the choice persists in localStorage (see lib/i18n.ts).
+// The header holds only the menu button, the title and the user
+// menu (0.2.10 — Alex: "Topbar ist mir zu voll"): the theme
+// toggle and the language switcher moved to /account
+// (Appearance), where they apply immediately and persist exactly
+// as before (localStorage wg-theme / wg-lang). The login page
+// keeps its own toggles — it has no header.
 export function Layout() {
   const { t } = useTranslation("common");
   const { t: tAuth } = useTranslation("auth");
@@ -85,7 +84,6 @@ export function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const { mode, dark, cycle } = useTheme();
   const [appTitle, setAppTitle] = useState(t("appName"));
   const [appLogoUrl, setAppLogoUrl] = useState("");
 
@@ -195,21 +193,6 @@ export function Layout() {
             {appTitle}
           </Link>
           <div className="ml-auto flex items-center gap-1">
-            <LanguageSwitcher />
-            <Button
-              variant="outline"
-              size="icon-lg"
-              type="button"
-              onClick={cycle}
-              aria-label={
-                mode === "light" ? t("switchToDark") : mode === "dark" ? t("switchToAuto") : t("switchToLight")
-              }
-              title={
-                mode === "light" ? t("switchToDark") : mode === "dark" ? t("switchToAuto") : t("switchToLight")
-              }
-            >
-              {dark ? <SunIcon /> : <MoonIcon />}
-            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800">
                 <UserAvatar email={user?.email ?? ""} username={user?.username ?? "?"} />

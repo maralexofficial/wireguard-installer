@@ -146,7 +146,7 @@ compromised.
   data (`wireguard user create-role`) — never needs an agent code
   change. The single check is `hasPermission()` in
   `agent/lib/permissions.js`.
-- Canonical permissions (25, same list in `docs/AGENT.md` and
+- Canonical permissions (27, same list in `docs/AGENT.md` and
   `agent/lib/permissions.js` — no synonyms):
   `auth:login`, `dashboard:read`, `account:read`, `profile:update`,
   `email:update`, `password:update`, `users:read`, `users:create`,
@@ -154,7 +154,8 @@ compromised.
   `clients:read`, `clients:create`, `clients:delete`,
   `clients:export`, `server:read`, `server:start`, `server:stop`,
   `server:restart`, `server:logs`, `server:sync`, `server:doctor`,
-  `settings:read`, `settings:write`.
+  `settings:read`, `settings:write`, `sessions:read`,
+  `sessions:revoke`.
 - Standard roles (the only four seeded by default):
   `user` (log in, see the dashboard, manage only their own
   account), `manager` (everything `user` has, plus `users:*` and
@@ -167,7 +168,11 @@ compromised.
   (profile, e-mail, password). The account routes act on the
   signed identity user only — there is no way to address
   another user's account through them. Changing someone else's
-  account needs `users:update` (manager/superadmin).
+  account needs `users:update` (manager/superadmin). The same
+  structural scope applies to GUI sessions (`sessions:read` /
+  `sessions:revoke`, 0.2.10): a user lists and revokes only
+  their own sessions; anyone else's needs `users:read` on top
+  (manager, superadmin). See `docs/GUI.md`, "GUI sessions".
 - **E-mail is required for every user.** `users.email` is NOT
   NULL + unique, case-insensitive (stored lower-cased). Every
   creation path — `wireguard user create` and `/users` — requires a

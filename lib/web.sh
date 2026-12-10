@@ -66,6 +66,26 @@ _web_ensure_revocations_file() {
     chmod 600 "$file" 2>/dev/null || true
 }
 
+# _web_ensure_sessions_file: the GUI backend (wireguard-gui)
+# must WRITE <base>/express-sessions.json on every login,
+# logout and session revoke (see web/server/lib/sessions.js) —
+# but BASE is 710 (group traverse-only, no write), so the
+# backend can never CREATE the file itself. Same trap as the
+# revocations file (0.2.5): pre-create it HERE (root, at install
+# / GUI-on / update time), owned by the backend user, mode 600;
+# an existing file keeps its content and only gets its owner/mode
+# fixed. Best effort, never fatal.
+_web_ensure_sessions_file() {
+    local file="$BASE/express-sessions.json"
+    if [[ ! -f "$file" ]]; then
+        printf '%s\n' '{"sessions":[]}' > "$file" 2>/dev/null || return 0
+    fi
+    if getent passwd "$WEB_USER" >/dev/null 2>&1; then
+        chown "$WEB_USER:$WEB_USER" "$file" 2>/dev/null || true
+    fi
+    chmod 600 "$file" 2>/dev/null || true
+}
+
 # _web_grant_secret_access: the backend user must read installer.conf
 # (loadConfig at startup), the agent token and the identity secret.
 # Group wireguard-gui + 640 keeps them unreadable for everyone else.
@@ -111,6 +131,10 @@ _web_grant_secret_access() {
     # file (see _web_ensure_revocations_file) — BASE 710 alone
     # would leave every password change and logout at 500.
     _web_ensure_revocations_file
+    # Session registry: the backend must be able to WRITE this
+    # file on every login, logout and session revoke (see
+    # _web_ensure_sessions_file) — same BASE 710 trap.
+    _web_ensure_sessions_file
 }
 
 # _web_backend_npm_ci <dir>: backend `npm ci` in a directory,

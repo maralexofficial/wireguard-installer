@@ -17,3 +17,7 @@ export { ChevronDownIcon } from "./chevron-down";
 export { ChevronUpIcon } from "./chevron-up";
 export { ChevronRightIcon } from "./chevron-right";
 export { LogOutIcon } from "./log-out";
+export { PencilIcon } from "./pencil";
+export { KeyIcon } from "./key";
+export { TrashIcon } from "./trash";
+export { EyeIcon } from "./eye";

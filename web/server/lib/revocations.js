@@ -59,6 +59,19 @@ function revokeSessionToken(config, token) {
   saveRevocations(config, data);
 }
 
+// revokeSessionHash(config, hash, exp): log a session out by the
+// token-hash the session registry stores (see lib/sessions.js).
+// The sessions routes revoke a session they never see the token
+// of — the registry only holds the hash — so the hash goes
+// straight into the revocation list. Same effect as
+// revokeSessionToken for that token.
+function revokeSessionHash(config, hash, exp) {
+  if (!hash || typeof hash !== 'string') return;
+  const data = loadRevocations(config);
+  data.tokens[hash] = Number(exp) || Math.floor(Date.now() / 1000);
+  saveRevocations(config, data);
+}
+
 // revokeUserSessions(config, username): kill every session of a
 // user issued before now (password change / reset).
 function revokeUserSessions(config, username) {
@@ -85,4 +98,4 @@ function isSessionRevoked(revocations, token, payload) {
   return false;
 }
 
-module.exports = { loadRevocations, saveRevocations, revokeSessionToken, revokeUserSessions, isSessionRevoked };
+module.exports = { loadRevocations, saveRevocations, revokeSessionToken, revokeSessionHash, revokeUserSessions, isSessionRevoked };

@@ -151,9 +151,17 @@ function sendError(res, status, code, message) {
 //   forgot-password by e-mail - POST /api/v1/auth/forgot-password-request
 //                    (no identity; same generic response whether the
 //                    address exists or not — no user enumeration).
+//   auth:me        - GET /api/v1/auth/me (0.2.10): the caller's OWN
+//                    fresh identity + permissions, re-loaded from
+//                    users.db. Express calls it as the Dual-Check
+//                    part 2 for the GUI session routes, whose data
+//                    (the Express session registry) the agent does
+//                    not own. No permission declared: it returns
+//                    only the caller's own record.
 const ROUTES = [
   { method: 'GET', pattern: /^\/health$/, permission: null, identity: false, handler: (ctx) => ({ status: 'ok', version: ctx.config.VERSION }) },
   { method: 'POST', pattern: /^\/api\/v1\/auth\/login$/, permission: null, identity: false, handler: 'login' },
+  { method: 'GET', pattern: /^\/api\/v1\/auth\/me$/, permission: null, identity: true, handler: 'getMe' },
   { method: 'POST', pattern: /^\/api\/v1\/auth\/change-password$/, permission: 'password:update', identity: true, handler: 'changePassword' },
   { method: 'POST', pattern: /^\/api\/v1\/auth\/skip-first-login$/, permission: 'password:update', identity: true, handler: 'skipFirstLogin' },
   { method: 'POST', pattern: /^\/api\/v1\/auth\/reset-password$/, permission: null, identity: false, handler: 'resetPassword' },
@@ -304,6 +312,23 @@ async function handleGetAccount(ctx) {
   const user = await users.getUser(ctx.config, ctx.identity.username);
   if (!user) throw new ApiError(404, 'not_found', 'Account not found.');
   return publicProfile(user);
+}
+
+// handleGetMe: the caller's OWN fresh identity + permissions
+// (0.2.10). Express calls this as the Dual-Check part 2 for the
+// GUI session routes: the session cookie only proves "this
+// browser logged in as this user" — the role inside it can be
+// stale (a demoted manager keeps an 8-hour cookie). This
+// endpoint re-loads the user and permissions from users.db, so
+// Express can enforce the sessions scope (own sessions, or
+// anyone's with users:read) on fresh data. It returns only the
+// caller's own record — no permission is needed to see oneself,
+// so the route declares none.
+async function handleGetMe(ctx) {
+  const user = await users.getUser(ctx.config, ctx.identity.username);
+  if (!user) throw new ApiError(404, 'not_found', 'Account not found.');
+  const permissions = await users.userPermissions(ctx.config, user.role);
+  return { ...publicProfile(user), permissions };
 }
 
 async function handleUpdateOwnProfile(ctx, body) {
@@ -696,6 +721,7 @@ async function handle(req, res, config) {
     else if (route.handler === 'createUser') result = await handleCreateUser(ctx, body);
     else if (route.handler === 'updateUser') result = await handleUpdateUser(ctx, body, match);
     else if (route.handler === 'getAccount') result = await handleGetAccount(ctx);
+    else if (route.handler === 'getMe') result = await handleGetMe(ctx);
     else if (route.handler === 'updateOwnProfile') result = await handleUpdateOwnProfile(ctx, body);
     else if (route.handler === 'updateOwnEmail') result = await handleUpdateOwnEmail(ctx, body);
     else if (route.handler === 'updateOwnUsername') result = await handleUpdateOwnUsername(ctx, body);

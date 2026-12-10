@@ -6,11 +6,13 @@ import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
 import { DataTable, EmptyRow } from "../components/DataTable";
+import { ActionButton } from "../components/ActionButton";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useToast } from "../components/Toast";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { EyeIcon, TrashIcon } from "../icons";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Field, FieldLabel } from "../components/ui/field";
 import { Input } from "../components/ui/input";
@@ -167,13 +169,18 @@ export function ClientsPage() {
                 <TableCell className={bodyCell}>{formatBytes(client.transfer_tx)}</TableCell>
                 <TableCell className="px-4 py-3">
                   <div className="flex gap-2">
-                    <Button variant="outline" size="xs" onClick={() => navigate(`/clients/${encodeURIComponent(client.name)}`)}>
-                      {t("details")}
-                    </Button>
+                    <ActionButton
+                      icon={EyeIcon}
+                      label={t("details")}
+                      onClick={() => navigate(`/clients/${encodeURIComponent(client.name)}`)}
+                    />
                     {canDelete && (
-                      <Button variant="destructive" size="xs" onClick={() => setRevokeName(client.name)}>
-                        {t("revoke")}
-                      </Button>
+                      <ActionButton
+                        icon={TrashIcon}
+                        label={t("revoke")}
+                        variant="destructive"
+                        onClick={() => setRevokeName(client.name)}
+                      />
                     )}
                   </div>
                 </TableCell>

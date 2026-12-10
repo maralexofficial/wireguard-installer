@@ -149,16 +149,20 @@ data (`wireguard user create-role`), never a code change.
 | `developer` | everything `user` has, plus `server:read/start/stop/restart/logs/sync/doctor` — server only |
 | `superadmin` | `*` (wildcard: everything, including permissions invented later) |
 
-Canonical permissions (25): `auth:login`, `dashboard:read`,
+Canonical permissions (27): `auth:login`, `dashboard:read`,
 `account:read`, `profile:update`, `email:update`,
 `password:update`, `users:read`, `users:create`, `users:update`,
 `users:delete`, `users:reset-password`, `clients:read`,
 `clients:create`, `clients:delete`, `clients:export`,
 `server:read`, `server:start`, `server:stop`, `server:restart`,
 `server:logs`, `server:sync`, `server:doctor`, `settings:read`,
-`settings:write`. Consequence, by design: `clients:*` is held
+`settings:write`, `sessions:read`, `sessions:revoke`.
+Consequence, by design: `clients:*` is held
 by manager and superadmin only; `settings:*` by superadmin
-only.
+only. `sessions:*` is held by every role, but the scope is
+structural — a `user` sees and revokes only their own
+sessions; anyone else's needs `users:read` on top (see
+`docs/GUI.md`, "GUI sessions").
 
 A **WireGuard peer is NOT a user.** Peers live in the client
 registry (files), users live in the separate
@@ -235,6 +239,7 @@ agent token **and** a signed identity with the listed permission.
 | `POST /api/v1/auth/skip-first-login` | `password:update` | `{}` → `{ skipped: true }`. The CONFIRMED skip of the first-login change page; audit-logged as `first-login-skipped`. Only while a change is pending, otherwise 400. |
 | `POST /api/v1/auth/forgot-password-request` | — | `{ email }` → `{ request_received: true, smtp_configured }`. Same response for known/unknown addresses (no enumeration). When SMTP is configured and the address belongs to a user, a one-time reset token is created and mailed. Rate-limited: 5 per address per 10 minutes. |
 | `GET /api/v1/auth/smtp-status` | — | `{ configured, password_set, host, port, from, secure, user }` — never the password. Agent token only. |
+| `GET /api/v1/auth/me` | — (identity only, no permission) | The caller's fresh user + fresh permissions from `users.db` → `{ user_id, username, role, email, must_change_password, permissions }`. The role inside the token is never trusted — the answer is the real role. Express calls it on every GUI sessions request (`GET /api/account/sessions`, `GET /api/users/:username/sessions`, `DELETE .../sessions/:id`) and enforces the scope on that answer (own sessions, or anyone's with `users:read`); it does not authorize by itself. 0.2.10. |
 | `GET /api/v1/settings/smtp` | `settings:read` | Same as `/api/v1/auth/smtp-status`, with identity + Dual-Check. |
 | `POST /api/v1/settings/smtp-password` | `settings:write` | `{ password }` → `{ password_set }`. Stores the password in `<base>/smtp-password` (mode 600); an empty password deletes the file. Never returns the value. |
 | `POST /api/v1/settings/test-email` | `settings:write` | `{ to? }` → `{ sent: true, to }`. Sends a test mail to the superadmin's own e-mail (or `to`). Rate-limited: 5 per user per 10 minutes. |
