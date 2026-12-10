@@ -134,6 +134,12 @@ function sendError(res, status, code, message) {
 //   profile:update - PATCH /api/v1/account/username (own only)
 //   password:update- POST /api/v1/auth/change-password (own only)
 //   clients:*      - manager + superadmin only
+//   client history - GET /api/v1/clients/:name/history
+//                    (clients:read): samples, stats and traffic
+//                    for one peer, from <base>/history.db.
+//                    The agent samples `wg show dump` every
+//                    5 minutes (see lib/history.js); history
+//                    only accrues while the agent runs.
 //   server:*       - developer + superadmin only
 //   users:*        - manager + superadmin only
 //   settings:*     - superadmin only
@@ -162,6 +168,7 @@ const ROUTES = [
   { method: 'POST', pattern: /^\/api\/v1\/clients$/, permission: 'clients:create', identity: true, handler: (ctx, body) => handlers.createClient(ctx, body) },
   { method: 'DELETE', pattern: /^\/api\/v1\/clients\/([^/]+)$/, permission: 'clients:delete', identity: true, handler: (ctx, body, m) => handlers.deleteClient(ctx, decodeURIComponent(m[1]), body) },
   { method: 'GET', pattern: /^\/api\/v1\/clients\/([^/]+)\/export$/, permission: 'clients:export', identity: true, handler: (ctx, _b, m, q) => handlers.exportClient(ctx, decodeURIComponent(m[1]), q) },
+  { method: 'GET', pattern: /^\/api\/v1\/clients\/([^/]+)\/history$/, permission: 'clients:read', identity: true, handler: (ctx, _b, m, q) => handlers.getClientHistory(ctx, decodeURIComponent(m[1]), q) },
   { method: 'GET', pattern: /^\/api\/v1\/server\/status$/, permission: 'server:read', identity: true, handler: (ctx) => handlers.serverStatus(ctx) },
   { method: 'GET', pattern: /^\/api\/v1\/server\/show$/, permission: 'server:read', identity: true, handler: (ctx) => handlers.serverShow(ctx) },
   { method: 'POST', pattern: /^\/api\/v1\/server\/start$/, permission: 'server:start', identity: true, handler: (ctx, body) => handlers.serverAction(ctx, 'start', body) },

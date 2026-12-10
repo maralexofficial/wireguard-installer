@@ -70,6 +70,26 @@ function clientsRouter(config, agentToken, sessionSecret) {
     }
   });
 
+  // GET /api/clients/:name/history?days=7 -> {name, public_key,
+  // days, samples, stats, traffic}. Connection history for one
+  // peer (0.2.7): the agent samples `wg show dump` every
+  // 5 minutes into <base>/history.db. Same permission as the
+  // client list (clients:read); the agent re-checks it.
+  router.get('/:name/history', requirePermission('clients:read'), async (req, res) => {
+    if (!validName(req.params.name)) {
+      return res.status(400).json({ error: 'invalid_name', message: 'Invalid client name.' });
+    }
+    let days = Number.parseInt(req.query.days || '7', 10);
+    if (!Number.isInteger(days)) days = 7;
+    days = Math.max(1, Math.min(90, days));
+    try {
+      const data = await callAgent(config, agentToken, req.user, 'GET', `/api/v1/clients/${encodeURIComponent(req.params.name)}/history?days=${days}`);
+      return res.json(data);
+    } catch (e) {
+      return forwardError(res, e);
+    }
+  });
+
   // GET /api/clients/:name/export?confirm=YES -> {name, profile}.
   // The profile contains the private key: it is returned only to
   // the requesting user, only with confirm, and never logged.

@@ -15,6 +15,7 @@ const http = require('http');
 const { loadConfig } = require('./lib/config');
 const { handle } = require('./lib/router');
 const { maybeLogInitialSuperadmin } = require('./lib/users');
+const { startSampler } = require('./lib/history');
 
 function main() {
   let config;
@@ -48,6 +49,11 @@ function main() {
   server.listen(config.AGENT_PORT, config.AGENT_BIND, () => {
     process.stderr.write(`wireguard-agent ${config.VERSION} listening on ${config.AGENT_BIND}:${config.AGENT_PORT} (interface ${config.WG_IF})\n`);
   });
+
+  // Connection history (0.2.7): sample `wg show dump` every
+  // 5 minutes into <base>/history.db. The sampler never blocks
+  // a request and never crashes the agent (see lib/history.js).
+  startSampler(config);
 
   const shutdown = () => {
     server.close(() => process.exit(0));

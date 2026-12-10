@@ -97,6 +97,11 @@ function loadConfig() {
     // client storage (files): <base>/audit.db. It is NOT users.db
     // (GUI logins) and never held client data.
     AUDIT_DB_PATH: path.join(cfg.BASE, 'audit.db'),
+    // Connection history: one row per peer per 5-minute sample
+    // (<base>/history.db, agent/lib/history.js). Only
+    // timestamps, handshake times and byte counters — never
+    // private keys.
+    HISTORY_DB_PATH: path.join(cfg.BASE, 'history.db'),
     TOKEN_FILE: process.env.WG_AGENT_TOKEN_FILE || path.join(cfg.BASE, 'agent-token.hash'),
     IDENTITY_SECRET_FILE: process.env.WG_AGENT_IDENTITY_SECRET_FILE || path.join(cfg.BASE, 'agent-identity-secret'),
     SMTP_PASSWORD_FILE: process.env.WG_SMTP_PASSWORD_FILE || path.join(cfg.BASE, 'smtp-password'),
@@ -115,7 +120,7 @@ function readVersion() {
       if (v) return v;
     } catch (e) { /* try the next candidate */ }
   }
-  return '0.2.6';
+  return '0.2.7';
 }
 
 module.exports = { loadConfig, DEFAULTS };

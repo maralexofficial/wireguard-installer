@@ -4,6 +4,52 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.7] - 2026-12-10
+
+### Client connection history with stats and traffic graph, remove placeholder texts from the GUI
+
+The Client Detail page showed only live values (latest
+handshake, cumulative counters). History is now recorded and
+shown; and the GUI no longer shows placeholder copy (CLI
+commands, internal file names, server paths).
+
+- **Connection history:** the agent samples `wg show dump`
+  every 5 minutes into `<base>/history.db` (one row per peer:
+  sample time, handshake time, rx/tx counters; rows older
+  than 90 days are pruned on every sample). History only
+  accrues while the agent runs. Sampling runs on its own
+  timer, never blocks an API call, and fails soft — a failed
+  sample is skipped, never crashes the agent, never logs key
+  material. Interval and retention are code constants, not
+  settings.
+- **Stats + graph on the Client Detail page:** sessions
+  (maximal runs of samples with a handshake at most 3 minutes
+  old — WireGuard rekeys while connected, so handshake
+  advances would count rekeys, not sessions), total connected
+  time (estimated as (last − first) + one 5-minute interval
+  per session), last connections list, and a traffic graph
+  (per-interval rx/tx deltas; a counter decrease is a reset,
+  reported as the current value, never negative). 7/30/90-day
+  selector. The graph is a dependency-free SVG area chart
+  (`TrafficChart.tsx`) — no ApexCharts vendored for one small
+  chart in an offline GUI; long ranges are bucket-averaged
+  down to 240 points.
+- **API:** new agent endpoint
+  `GET /api/v1/clients/:name/history?days=N` (`clients:read`,
+  Dual-Check like the other client routes) + Express route
+  `GET /api/clients/:name/history` + frontend fetch. Returns
+  samples, stats and the traffic series; never exposes
+  private keys.
+- **Placeholder texts removed:** no CLI command syntax, no
+  internal file names (`installer.conf`, `users.db`,
+  `wg0.conf`, `*.sh`) and no server paths in any user-visible
+  locale string (de/en/ru). The login page's
+  "no self-registration" note is gone entirely; the
+  forgot-password, settings and users texts were reworded to
+  say the same thing without the command or file name. The
+  first-login security warnings (default password and
+  placeholder e-mail still active) are kept.
+
 ## [0.2.6] - 2026-12-10
 
 ### Frontend polish — Settings tabs, Appearance, Server tabs, split login, logs as a table, TailAdmin modals

@@ -82,6 +82,28 @@ export interface DashboardSummary {
   doctor: { ok: boolean; issues: string[] };
 }
 
+export interface HistorySample {
+  sampled_at: string;
+  handshake_at: string | null;
+  transfer_rx: number;
+  transfer_tx: number;
+}
+
+export interface HistoryStats {
+  sessions: number;
+  connected_minutes: number;
+  last_connections: { started_at: string; ended_at: string | null; duration_minutes: number }[];
+}
+
+export interface ClientHistory {
+  name: string;
+  public_key: string;
+  days: number;
+  samples: HistorySample[];
+  stats: HistoryStats;
+  traffic: { sampled_at: string; rx_bytes: number; tx_bytes: number }[];
+}
+
 export interface SettingsUpdateResult {
   updated: Record<string, string>;
   restart_required: { gui: boolean; agent: boolean; interface: boolean };
@@ -198,6 +220,11 @@ export const api = {
     request<{ revoked: string }>(`/api/clients/${encodeURIComponent(name)}?confirm=YES`, { method: "DELETE" }),
   exportClient: (name: string) =>
     request<{ name: string; profile: string }>(`/api/clients/${encodeURIComponent(name)}/export?confirm=YES`),
+  // Connection history for one peer (0.2.7): samples, stats
+  // and the per-interval traffic series, from the agent's
+  // history.db. `days` is clamped to 1..90 by the backend.
+  clientHistory: (name: string, days = 7) =>
+    request<ClientHistory>(`/api/clients/${encodeURIComponent(name)}/history?days=${days}`),
 
   serverStatus: () => request<{ interface: string; status: string }>("/api/server/status"),
   serverShow: () => request<ServerShow>("/api/server/show"),

@@ -439,7 +439,7 @@ visible.
 | `/change-password` | Forced first-login change page (password + e-mail away from `superadmin@local`), shown once; skip only with a confirmed dialog. | logged in |
 | `/` | Dashboard: server state, client count, connected clients, doctor issues (summary endpoint). | `dashboard:read` |
 | `/clients` | Client table: search, pagination, add, revoke (confirm), export. | `clients:read` / `create` / `delete` / `export` |
-| `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. | `clients:read` / `delete` / `export` |
+| `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. Connection history (0.2.7): sessions, total connected time, last connections and a traffic graph (7/30/90 days). | `clients:read` / `delete` / `export` |
 | `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
 | `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. | `users:read` / `create` / `update` / `delete` / `reset-password` |
 | `/account` | Own account: display name, e-mail, password change. Every role. | `account:read` / `profile:update` / `email:update` / `password:update` |
@@ -503,6 +503,46 @@ instead of the upstream `bg-black/50` + `backdrop-blur-xs`
 overlay reads as a solid black wall (see
 `src/components/ui/README.md`).
 
+**0.2.7 client history.** The Client Detail page shows a
+history section below Details/Profile: sessions, total
+connected time, last connections and a traffic graph, with a
+7/30/90-day selector. The data comes from the agent, which
+samples `wg show dump` every 5 minutes into
+`<base>/history.db` (one row per peer: sample time,
+handshake time, rx/tx counters; rows older than 90 days are
+pruned on every sample). History only accrues while the agent
+runs — a fresh install has no data yet, and a gap in the
+samples is a gap in the data, not a disconnection. A session
+is a maximal run of samples whose handshake is at most
+3 minutes old (the same rule as the live `connected` flag);
+its length is estimated as (last − first) + one 5-minute
+interval. WireGuard rekeys while connected, so counting
+handshake advances would count rekeys, not sessions. Traffic
+is per-interval deltas of the cumulative counters; a decrease
+means the counters reset (interface restart) and is reported
+as the current counter value, never negative. The graph is a
+dependency-free SVG area chart (`TrafficChart.tsx`): the
+TailAdmin demo charts use ApexCharts, but vendoring that
+library for one small chart would add weight to an offline
+GUI. Long ranges are bucket-averaged down to 240 points. The
+endpoint is `GET /api/clients/:name/history?days=N`
+(`clients:read`, Dual-Check like the other client routes);
+it returns samples, stats and the traffic series and never
+exposes private keys.
+
+**User-facing copy (0.2.7).** The GUI shows no placeholder
+texts: no CLI command syntax (`wireguard user ...`), no
+internal file names (`installer.conf`, `users.db`,
+`wg0.conf`, `*.sh`) and no server paths in any locale string
+(de/en/ru). The login page no longer carries the
+"no self-registration" note at all, and the forgot-password,
+settings and users texts were reworded to say the same thing
+without the command or file name. The first-login security
+warnings (default password and placeholder e-mail still
+active) are kept — they are a real security notice, not
+placeholder copy. Code comments and `docs/` may still mention
+commands and files; they are not shown to the user.
+
 ## Mobile-first (binding rule)
 
 Alex uses the GUI on his phone. Tables **stay tables** on
@@ -555,6 +595,7 @@ for auth (except the auth entry points). Error shape:
 | `POST /api/clients` | `clients:create` | `{name?, publicKey?}`. |
 | `DELETE /api/clients/:name?confirm=YES` | `clients:delete` | Confirm is a query parameter (see note below). |
 | `GET /api/clients/:name/export?confirm=YES` | `clients:export` | The one response with a private key. |
+| `GET /api/clients/:name/history?days=N` | `clients:read` | Samples, stats and traffic for one peer (`days` 1..90, default 7). |
 | `GET /api/server/status` | `server:read` | |
 | `GET /api/server/show` | `server:read` | |
 | `POST /api/server/start` | `server:start` | |

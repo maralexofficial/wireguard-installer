@@ -1353,7 +1353,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.6" "cli: version is 0.2.6"
+    assert_contains "$out" "wireguard-installer 0.2.7" "cli: version is 0.2.7"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -2642,6 +2642,206 @@ test_modal_tailadmin() {
     assert_contains "$(cat "$ROOT/web/frontend/src/components/ConfirmDialog.tsx")" 'typed.trim().toUpperCase() === "YES"' "modal: YES gate still enforced"
 }
 
+# test_history: session inference and traffic math for the
+# per-peer connection history (0.2.7, agent/lib/history.js).
+# Pure functions, checked by tests/history-check.js: a session
+# is a maximal run of samples whose handshake is at most
+# 3 minutes old (rekeys do not count as sessions), its length
+# is (last - first) + one 5-minute interval; traffic deltas
+# treat a counter decrease as a reset, never negative.
+test_history() {
+    if ! command -v node >/dev/null 2>&1; then fail "history: node is not installed"; return 0; fi
+    local out
+    out="$(node "$ROOT/tests/history-check.js" 2>&1)" || { printf '%s\n' "$out"; fail "history: math check failed"; return 0; }
+    local count
+    count="$(printf '%s' "$out" | grep -c '^\[PASS\]')"
+    PASS=$((PASS + count))
+    printf '%s\n' "$out" | grep '^\[PASS\]'
+}
+
+# test_client_history: the per-peer connection history API
+# (0.2.7). The agent samples `wg show dump` every 5 minutes
+# into <base>/history.db; GET /api/v1/clients/:name/history
+# returns samples, derived stats (sessions, connected
+# minutes, last connections) and the per-interval traffic
+# series. Permission is clients:read (Dual-Check: Express
+# first, agent authoritatively). A counter decrease is a
+# reset, never negative traffic.
+test_client_history() {
+    if ! command -v node >/dev/null 2>&1; then fail "client history: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "client history: sqlite3 is not installed"; return 0; fi
+    setup_env
+    printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
+    local port=51899
+    local token out status body
+    local mgr_id usr_id mgr_idt usr_idt
+    local agent_pid=""
+
+    api() { node "$ROOT/tests/agent_http.js" "$port" "$1" "$2" "${3:-}" "${4:-}" "${5:-}"; }
+    sign() { node "$ROOT/tests/agent_identity.js" "$BASE/agent-identity-secret" "$1" "$2" "$3" "${4:-}"; }
+    split() {
+        status="$(printf '%s' "$1" | head -n 1)"
+        body="$(printf '%s' "$1" | tail -n +2)"
+    }
+    start_agent() {
+        WG_AGENT_CLI="$ROOT/bin/wireguard" WG_HISTORY_INTERVAL_MS=2000 node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        agent_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/agent_http.js" "$port" GET /health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    stop_agent() {
+        if [[ -n "${agent_pid:-}" ]]; then
+            kill "$agent_pid" 2>/dev/null || true
+            wait "$agent_pid" 2>/dev/null || true
+            agent_pid=""
+        fi
+    }
+
+    token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
+    node "$ROOT/agent/user-cli.js" ensure-superadmin >/dev/null 2>&1
+    wg_cli user create mgr --role manager --password 'MgrPass123' --email 'mgr@example.com' >/dev/null 2>&1
+    wg_cli user create usr --role user --password 'UsrPass123' --email 'usr@example.com' >/dev/null 2>&1
+    mgr_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='mgr';")"
+    usr_id="$(sqlite3 "$BASE/users.db" "SELECT id FROM users WHERE username='usr';")"
+    mgr_idt="$(sign "$mgr_id" mgr manager)"
+    usr_idt="$(sign "$usr_id" usr user)"
+    if ! start_agent; then fail "history: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
+
+    # Manager creates a client; the sampler picks the peer up
+    # from the mock dump on its own timer.
+    out="$(api POST /api/v1/clients "$token" "$mgr_idt" '{}')"; split "$out"
+    assert_exit "$status" 200 "history: manager creates a client (200)"
+    local created_name created_ip
+    created_name="$(printf '%s' "$body" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')"
+    created_ip="$(printf '%s' "$body" | sed -n 's/.*"tunnel_ip":"\([^"]*\)".*/\1/p')"
+    local pubkey
+    pubkey="$(cat "$BASE/clients/$created_name/public.key")"
+    # The mock `wg` reports peers from $MOCK_STATE/peers — the
+    # simulated live interface. The CLI's `add` writes the
+    # config and client files but never calls `wg set` in the
+    # mock, so the peer line has to be seeded here, the way a
+    # real `wg show dump` would list the peer once the
+    # interface has it.
+    printf '%s\t%s\n' "$pubkey" "$created_ip/32" >> "$MOCK_STATE/peers"
+
+    # Sampler smoke test: the agent writes rows by itself.
+    local sampled=0
+    local _
+    for _ in $(seq 1 50); do
+        sampled="$(sqlite3 "$BASE/history.db" "SELECT COUNT(*) FROM peer_samples WHERE public_key='$pubkey';" 2>/dev/null || echo 0)"
+        if [[ "$sampled" -gt 0 ]]; then break; fi
+        sleep 0.2
+    done
+    [[ "$sampled" -gt 0 ]] && pass "history: sampler writes rows for the peer" || fail "history: sampler writes rows for the peer (0 rows after 10s)"
+
+    # Deterministic fixture: replace the sampler rows with known
+    # samples — two sessions (60+55 min ago, 10+5+0 min ago),
+    # one offline sample in between, counters only growing.
+    sqlite3 "$BASE/history.db" "DELETE FROM peer_samples WHERE public_key='$pubkey';"
+    t() { date -u -d "$1" '+%Y-%m-%d %H:%M:%S'; }
+    sqlite3 "$BASE/history.db" "INSERT INTO peer_samples (public_key, sampled_at, handshake_at, transfer_rx, transfer_tx) VALUES \
+      ('$pubkey', '$(t '-60 minutes')', '$(t '-61 minutes')', 1000, 2000), \
+      ('$pubkey', '$(t '-55 minutes')', '$(t '-56 minutes')', 1500, 2600), \
+      ('$pubkey', '$(t '-50 minutes')', NULL, 1500, 2600), \
+      ('$pubkey', '$(t '-10 minutes')', '$(t '-11 minutes')', 2000, 3000), \
+      ('$pubkey', '$(t '-5 minutes')', '$(t '-6 minutes')', 2300, 3000), \
+      ('$pubkey', '$(t '-0 minutes')', '$(t '-1 minutes')', 2300, 3100);"
+
+    out="$(api GET "/api/v1/clients/$created_name/history?days=7" "$token" "$mgr_idt")"; split "$out"
+    assert_exit "$status" 200 "history: manager reads the history (200)"
+    assert_contains "$body" '"sessions":2' "history: 2 sessions"
+    assert_contains "$body" '"connected_minutes":25' "history: 25 connected minutes"
+    assert_contains "$body" '"samples":' "history: samples returned"
+    # 6 samples -> 5 traffic points; deltas 500/600, 0/0, 500/400, 300/0, 0/100.
+    assert_contains "$body" '"rx_bytes":500' "history: traffic delta 500 rx"
+    assert_contains "$body" '"tx_bytes":600' "history: traffic delta 600 tx"
+    assert_contains "$body" '"days":7' "history: days echoed"
+
+    # days clamps to 1..90.
+    out="$(api GET "/api/v1/clients/$created_name/history?days=200" "$token" "$mgr_idt")"; split "$out"
+    assert_exit "$status" 200 "history: days=200 still 200"
+    assert_contains "$body" '"days":90' "history: days clamped to 90"
+
+    # Permission: the `user` role may not read client history.
+    out="$(api GET "/api/v1/clients/$created_name/history" "$token" "$usr_idt")"; split "$out"
+    assert_exit "$status" 403 "history: user may not read client history (403)"
+
+    # Unknown client -> 404.
+    out="$(api GET "/api/v1/clients/no-such-client/history" "$token" "$mgr_idt")"; split "$out"
+    assert_exit "$status" 404 "history: unknown client -> 404"
+
+    # A peer with no samples yet: empty stats, no crash. The
+    # peer line is removed from the mock dump first, so the
+    # sampler cannot re-add rows between the DELETE and the GET.
+    out="$(api POST /api/v1/clients "$token" "$mgr_idt" '{}')"; split "$out"
+    local second_name second_pub
+    second_name="$(printf '%s' "$body" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')"
+    second_pub="$(cat "$BASE/clients/$second_name/public.key")"
+    grep -v -F "$second_pub" "$MOCK_STATE/peers" > "$MOCK_STATE/peers.tmp" && mv "$MOCK_STATE/peers.tmp" "$MOCK_STATE/peers"
+    sqlite3 "$BASE/history.db" "DELETE FROM peer_samples WHERE public_key='$second_pub';"
+    out="$(api GET "/api/v1/clients/$second_name/history" "$token" "$mgr_idt")"; split "$out"
+    assert_exit "$status" 200 "history: peer without samples -> 200"
+    assert_contains "$body" '"sessions":0' "history: no samples means 0 sessions"
+
+    stop_agent
+    teardown_env
+}
+
+# test_client_history_ui: the Client Detail page shows the
+# history (0.2.7) — stats row, dependency-free SVG traffic
+# chart, last connections — with a 7/30/90-day selector. The
+# chart is plain SVG (TrafficChart.tsx): the TailAdmin demo
+# charts use ApexCharts, but vendoring that library for one
+# small chart would add weight to an offline GUI.
+test_client_history_ui() {
+    local page="$ROOT/web/frontend/src/pages/ClientDetail.tsx"
+    assert_contains "$(cat "$page")" "api.clientHistory(name, historyDays)" "history ui: detail page fetches the history"
+    assert_contains "$(cat "$page")" "<TrafficChart" "history ui: traffic chart rendered"
+    assert_contains "$(cat "$page")" "t(\"detail.historyTitle\")" "history ui: history card title"
+    assert_contains "$(cat "$page")" "history.stats.sessions" "history ui: sessions stat shown"
+    assert_contains "$(cat "$page")" "history.stats.connected_minutes" "history ui: connected time shown"
+    assert_contains "$(cat "$page")" "history.stats.last_connections" "history ui: last connections shown"
+    assert_contains "$(cat "$page")" "historyDays7" "history ui: 7/30/90-day selector"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/TrafficChart.tsx")" "<svg" "history ui: chart is SVG"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/TrafficChart.tsx")" "viewBox" "history ui: chart scales to any width"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/TrafficChart.tsx")" "downsample" "history ui: long ranges are bucketed"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/api.ts")" "clientHistory:" "history ui: api client has clientHistory"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/api.ts")" "interface ClientHistory" "history ui: ClientHistory type"
+    assert_not_contains "$(cat "$ROOT/web/frontend/package.json")" "apexcharts" "history ui: no ApexCharts dependency"
+    assert_not_contains "$(cat "$ROOT/web/frontend/package.json")" "recharts" "history ui: no Recharts dependency"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/de/clients.json")" "historyTitle" "history ui: history strings exist (de)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/en/clients.json")" "historyTitle" "history ui: history strings exist (en)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/ru/clients.json")" "historyTitle" "history ui: history strings exist (ru)"
+}
+
+# test_placeholder_texts: the GUI shows no placeholder copy
+# (0.2.7) — no CLI command syntax, no internal file names or
+# server paths in any user-visible locale string, in any
+# language. Code comments and docs/ are not in scope (they
+# are not shown to the user); this sweep covers the locale
+# files and the page/component sources. The first-login
+# security warnings are KEPT: they warn that the default
+# password and the placeholder e-mail are still active.
+test_placeholder_texts() {
+    local hits
+    hits="$(grep -rE 'wireguard (user|sync|create|reset-password)|installer\.conf|users\.db|wg0\.conf|install\.sh|/etc/wireguard|/etc/' "$ROOT/web/frontend/src/locales/" || true)"
+    if [[ -z "$hits" ]]; then pass "placeholder: no CLI/file mentions in any locale"; else fail "placeholder: CLI/file mentions left in locales: $hits"; fi
+    for lang in de en ru; do
+        assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/auth.json")" "noSelfRegistration" "placeholder: noSelfRegistration key gone ($lang)"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/auth.json")" "skipConfirmDescription" "placeholder: first-login skip warning kept ($lang)"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/auth.json")" "skipped" "placeholder: first-login skipped warning kept ($lang)"
+    done
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/pages/Login.tsx")" "noSelfRegistration" "placeholder: login page does not render the note"
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/de/auth.json")" "wireguard user reset-password" "placeholder: forgot-password text has no command (de)"
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/de/settings.json")" "installer.conf" "placeholder: settings description has no file name (de)"
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/locales/de/users.json")" "users.db" "placeholder: users description has no file name (de)"
+}
+
 # test_cli_user_set_role: `wireguard user set-role` (CLI fallback for the
 # GUI role editor), `wireguard user set-email`, `wireguard user create-role` and
 # the last-superadmin guard on the CLI path.
@@ -3712,6 +3912,10 @@ main() {
     test_gravatar
     test_toast_viewport_root
     test_logparse
+    test_history
+    test_client_history
+    test_client_history_ui
+    test_placeholder_texts
     test_settings_tabs
     test_server_tabs_logs
     test_login_split

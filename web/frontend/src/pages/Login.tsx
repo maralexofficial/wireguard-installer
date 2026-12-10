@@ -145,7 +145,6 @@ export function LoginPage() {
                 {t("login.forgotPassword")}
               </Link>
             </p>
-            <p className="text-center text-xs text-gray-400">{t("login.noSelfRegistration")}</p>
           </form>
         </div>
       </div>

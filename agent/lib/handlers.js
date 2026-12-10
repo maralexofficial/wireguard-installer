@@ -10,6 +10,7 @@ const path = require('path');
 const { runCli, runWgDump, runJournalctl } = require('./exec');
 const { validName, validPublicKey, requireConfirm } = require('./validate');
 const { audit } = require('./audit');
+const history = require('./history');
 
 class ApiError extends Error {
   constructor(status, code, message) {
@@ -149,6 +150,44 @@ async function exportClient(ctx, name, query) {
   return { name, profile };
 }
 
+// --- client history --------------------------------------------------------
+// getClientHistory(ctx, name, query): connection history for one
+// peer — raw samples, derived stats (sessions, total connected
+// time, last connections) and the per-interval traffic series.
+// The client is resolved by NAME through the CLI list (same as
+// the other per-client routes); the history itself is keyed by
+// public key. `days` is clamped to 1..90, default 7. History
+// contains only timestamps, handshake times and byte counters —
+// never private keys.
+async function getClientHistory(ctx, name, query) {
+  const { config } = ctx;
+  if (!validName(name)) {
+    throw new ApiError(400, 'invalid_name', 'Invalid client name.');
+  }
+  const result = await runCli(['list', '--json']);
+  if (result.code !== 0) cliFailed(result, 'List clients');
+  const clients = parseCliJson(result.stdout, 'List clients');
+  if (!Array.isArray(clients)) {
+    throw new ApiError(500, 'cli_failed', 'List clients returned unexpected data');
+  }
+  const client = clients.find((c) => c.name === name);
+  if (!client) {
+    throw new ApiError(404, 'not_found', `Client not found: ${name}`);
+  }
+  let days = Number.parseInt(query.days || '7', 10);
+  if (!Number.isInteger(days)) days = 7;
+  days = Math.max(1, Math.min(90, days));
+  const data = await history.historyForClient(config, client.public_key, days);
+  return {
+    name: client.name,
+    public_key: client.public_key,
+    days,
+    samples: data.samples,
+    stats: data.stats,
+    traffic: data.traffic,
+  };
+}
+
 // --- dashboard -------------------------------------------------------------
 // dashboardSummary(ctx): the read-only status view for the `user`
 // role (permission dashboard:read). Aggregates the pieces a plain
@@ -245,6 +284,7 @@ module.exports = {
   createClient,
   deleteClient,
   exportClient,
+  getClientHistory,
   dashboardSummary,
   serverStatus,
   serverShow,

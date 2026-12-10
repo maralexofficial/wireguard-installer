@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { api, formatBytes, formatHandshake, ApiError, type Client } from "../lib/api";
+import { api, formatBytes, formatDateTime, formatHandshake, ApiError, type Client, type ClientHistory } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { QrCode } from "../components/QrCode";
+import { StatCard } from "../components/StatCard";
+import { TrafficChart } from "../components/TrafficChart";
 import { useToast } from "../components/Toast";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
@@ -26,6 +28,7 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
 export function ClientDetailPage() {
   const { t } = useTranslation("clients");
   const { t: tc } = useTranslation("common");
+  const { i18n } = useTranslation();
   const { name } = useParams<{ name: string }>();
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -37,6 +40,13 @@ export function ClientDetailPage() {
   const [exportOpen, setExportOpen] = useState(false);
   const [revokeOpen, setRevokeOpen] = useState(false);
   const [revokeBusy, setRevokeBusy] = useState(false);
+  // Connection history (0.2.7): samples, stats and traffic
+  // from the agent's history.db. Recorded every 5 minutes
+  // while the agent runs; a fresh install has no data yet.
+  const [history, setHistory] = useState<ClientHistory | null>(null);
+  const [historyDays, setHistoryDays] = useState(7);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyFailed, setHistoryFailed] = useState(false);
 
   const load = useCallback(async () => {
     if (!name) return;
@@ -53,6 +63,32 @@ export function ClientDetailPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const loadHistory = useCallback(async () => {
+    if (!name) return;
+    setHistoryLoading(true);
+    setHistoryFailed(false);
+    try {
+      setHistory(await api.clientHistory(name, historyDays));
+    } catch (e) {
+      setHistoryFailed(true);
+      toast.error(e instanceof Error ? e.message : t("detail.historyFailed"));
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [name, historyDays, toast, t]);
+
+  useEffect(() => {
+    loadHistory();
+  }, [loadHistory]);
+
+  // formatMinutes: "25 Min." / "3 Std. 25 Min." for the total
+  // connected time. The strings live in the locale files.
+  function formatMinutes(minutes: number): string {
+    if (minutes < 60) return t("detail.historyMinutes", { count: minutes });
+    const hours = Math.floor(minutes / 60);
+    return t("detail.historyHoursMinutes", { hours, minutes: minutes % 60 });
+  }
 
   async function onExport() {
     if (!name) return;
@@ -189,6 +225,87 @@ export function ClientDetailPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Connection history (0.2.7): sessions, total connected
+          time, last connections and a traffic graph. The card
+          sits below Details/Profile in the same card style. */}
+      <Card className="mt-4">
+        <CardHeader>
+          <CardTitle>{t("detail.historyTitle")}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <p className="mb-3 text-sm text-gray-500 dark:text-gray-400">
+            {t("detail.historyDescription", { days: historyDays })}
+          </p>
+          <div className="mb-4 flex gap-2" role="group" aria-label={t("detail.historyTitle")}>
+            {[7, 30, 90].map((days) => (
+              <Button
+                key={days}
+                variant={days === historyDays ? "default" : "outline"}
+                size="sm"
+                aria-pressed={days === historyDays}
+                onClick={() => setHistoryDays(days)}
+              >
+                {t(`detail.historyDays${days}` as "detail.historyDays7" | "detail.historyDays30" | "detail.historyDays90")}
+              </Button>
+            ))}
+          </div>
+          {historyLoading && (
+            <div className="flex items-center gap-2 py-6 text-sm text-gray-500">
+              <Spinner /> {tc("loading")}
+            </div>
+          )}
+          {!historyLoading && historyFailed && (
+            <p className="py-2 text-sm text-red-600 dark:text-red-400">{t("detail.historyFailed")}</p>
+          )}
+          {!historyLoading && !historyFailed && history && history.samples.length === 0 && (
+            <p className="py-2 text-sm text-gray-500 dark:text-gray-400">{t("detail.historyNoData")}</p>
+          )}
+          {!historyLoading && !historyFailed && history && history.samples.length > 0 && (
+            <div className="flex flex-col gap-4">
+              <div className="grid gap-4 sm:grid-cols-3">
+                <StatCard title={t("detail.historySessions")} value={String(history.stats.sessions)} />
+                <StatCard
+                  title={t("detail.historyConnectedTime")}
+                  value={formatMinutes(history.stats.connected_minutes)}
+                />
+                <StatCard
+                  title={t("detail.historyTrafficTotal")}
+                  value={formatBytes(
+                    history.traffic.reduce((s, p) => s + p.rx_bytes + p.tx_bytes, 0),
+                  )}
+                />
+              </div>
+              <div>
+                <p className="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {t("detail.historyTrafficTitle")}
+                </p>
+                <TrafficChart
+                  points={history.traffic}
+                  receivedLabel={t("detail.received")}
+                  sentLabel={t("detail.sent")}
+                />
+              </div>
+              {history.stats.last_connections.length > 0 && (
+                <div>
+                  <p className="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {t("detail.historyLastConnections")}
+                  </p>
+                  <dl>
+                    {history.stats.last_connections.slice(0, 5).map((c) => (
+                      <DetailRow key={c.started_at} label={formatDateTime(c.started_at, i18n.language)}>
+                        {c.ended_at
+                          ? `${formatDateTime(c.ended_at, i18n.language)} · ${formatMinutes(c.duration_minutes)}`
+                          : `${t("detail.historyOngoing")} · ${formatMinutes(c.duration_minutes)}`}
+                      </DetailRow>
+                    ))}
+                  </dl>
+                </div>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <ConfirmDialog
         open={exportOpen}
