@@ -10,9 +10,19 @@ different project.
 Only the components this GUI actually uses were vendored:
 
 - `button`, `card`, `badge`, `table`, `dialog`, `input`,
-  `spinner`, `field`, `label`, `alert`, `separator`
-- `utils/cn.ts` (class merging) and the two icons the components
-  need (`loader-circle`, `x`)
+  `spinner`, `field`, `label`, `alert`, `separator`, `select`,
+  `dropdown`
+- `utils/cn.ts` (class merging) and the icons the components
+  need (`loader-circle`, `x`, `check`, `chevron-down`,
+  `chevron-up`, `chevron-right`, `sun`, `moon`, `layout-grid`,
+  `users`, `box`, `user-circle`, `gear`, `user`, `log-out`)
+- `src/components/ScrollToTop.tsx` (from the template's
+  `src/components/shared/scroll-to-top.tsx`)
+
+Selects are the TailAdmin Base UI Select everywhere — never a
+native `<select>`: a native select's popup is rendered by the OS
+in the device theme and ignores the page theme (on a phone in
+system dark mode the popup came out dark on a light page).
 
 Everything else from the template — demo pages, charts, maps,
 calendar, kanban, i18n, the full icon set — was deliberately
@@ -29,6 +39,9 @@ them.
 
 ## Deviations from the template
 
+- `dropdown.tsx` — the i18n/RTL `DirectionProvider` wrapper was
+  dropped: this GUI is LTR-only (de/en/ru), so no direction
+  handling is needed. Everything else is verbatim upstream.
 - `card.tsx` — `min-w-0` added to `Card` and `CardContent`.
   Without it, a card used as a grid item refuses to shrink below
   its content's min-content width, so a long `<pre>` line (server

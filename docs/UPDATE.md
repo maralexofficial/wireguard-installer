@@ -64,11 +64,15 @@ overridden with `WG_UPDATE_REF` (or `--ref`, see below).
    on). With the GUI off they stay stopped/disabled.
    `wg-quick@<interface>` and the WireGuard interface are NEVER
    restarted or touched — tunnels stay up through an update.
-7. **Verification with a real check.** `wireguard status` must succeed;
-   when the GUI is on, the agent health endpoint
+7. **Verification with a real check — with retries.** `wireguard status`
+   must succeed; when the GUI is on, the agent health endpoint
    (`localhost:51822/health`, port from `AGENT_PORT`) must answer
-   ok. If verification fails, the failure and the backup path are
-   reported clearly.
+   ok. Both checks retry once per second for up to 30 seconds
+   (override with `WG_UPDATE_VERIFY_RETRIES`): a service that was
+   just restarted is not ready instantly, and a single check right
+   after the restart would report a good update as failed (live
+   0.2.2 race, 2026-12-10). If verification still fails after the
+   retries, the failure and the backup path are reported clearly.
 
 ## Flags
 

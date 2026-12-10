@@ -993,7 +993,7 @@ EOF
 teardown_update_env() {
     rm -rf "${TMP:-}"
     unset TMP BASE PREFIX SYSTEMD_DIR MOCK_STATE WG_INSTALLER_CONF WG_BASE WG_SKIP_ROOT_CHECK WG_LOCK_FILE WG_MOCK_STATE
-    unset WG_UPDATE_FORCE_SYSTEMCTL WG_UPDATE_BASE WG_UPDATE_PREFIX WG_UPDATE_SYSTEMD_DIR WG_UPDATE_SYSTEMCTL_BIN WG_UPDATE_SOURCE_DIR WG_UPDATE_SKIP_FRONTEND_BUILD WG_UPDATE_SKIP_BACKEND_NPM_CI WG_UPDATE_AGENT_HEALTH_URL WG_INSTALL_PREFIX
+    unset WG_UPDATE_FORCE_SYSTEMCTL WG_UPDATE_BASE WG_UPDATE_PREFIX WG_UPDATE_SYSTEMD_DIR WG_UPDATE_SYSTEMCTL_BIN WG_UPDATE_SOURCE_DIR WG_UPDATE_SKIP_FRONTEND_BUILD WG_UPDATE_SKIP_BACKEND_NPM_CI WG_UPDATE_AGENT_HEALTH_URL WG_UPDATE_VERIFY_RETRIES WG_INSTALL_PREFIX
     export PATH="$ORIGINAL_PATH"
 }
 
@@ -1147,6 +1147,15 @@ start_health_stub() {
     printf '%s' "$!"
 }
 
+# start_slow_health_stub <port> <delay_ms>: like start_health_stub,
+# but the server only starts listening after <delay_ms> — the agent
+# is still starting when the update verification begins.
+start_slow_health_stub() {
+    local port="$1" delay="$2"
+    node -e "setTimeout(()=>{require('http').createServer((q,r)=>{r.setHeader('Content-Type','application/json');r.end(JSON.stringify({status:'ok',version:'0.2.0'}))}).listen($port,'127.0.0.1')},$delay)" >/dev/null 2>&1 &
+    printf '%s' "$!"
+}
+
 test_update_restarts_services_when_gui_on() {
     if ! command -v node >/dev/null 2>&1; then
         printf '[SKIP] update GUI-on test needs node for the health stub\n'
@@ -1186,12 +1195,45 @@ test_update_health_failure_reported() {
     export WG_UPDATE_SKIP_FRONTEND_BUILD=1
     # No health stub listens on this port: the agent is (simulated)
     # down after the restart, so verification must fail clearly.
+    # Only 3 retries here: the default 30 would make this test
+    # wait ~30s for an agent that never comes up.
+    export WG_UPDATE_VERIFY_RETRIES=3
     export WG_UPDATE_AGENT_HEALTH_URL="http://127.0.0.1:51992/health"
     out="$(update_cmd 2>&1)"; rc=$?
     assert_exit "$rc" 1 "update: failed health verification exits 1"
     assert_contains "$out" "did not answer ok" "update: health failure is reported"
     assert_contains "$out" "backups/update-" "update: health failure points at the backup"
     assert_contains "$(cat "$PREFIX/lib/wireguard-installer/VERSION")" "0.2.0" "update: files stay replaced after a failed verification (no silent rollback)"
+    teardown_update_env
+}
+
+test_update_health_retries_until_agent_ready() {
+    if ! command -v node >/dev/null 2>&1; then
+        printf '[SKIP] update health-retry test needs node for the health stub\n'
+        return 0
+    fi
+    setup_update_env
+    printf '0.1.0\n' > "$PREFIX/lib/wireguard-installer/VERSION"
+    sed -i 's/^GUI_ENABLED=no/GUI_ENABLED=yes/' "$BASE/installer.conf"
+    printf 'enabled active\n' > "$MOCK_STATE/systemctl-state-wireguard-agent"
+    printf 'enabled active\n' > "$MOCK_STATE/systemctl-state-wireguard-gui"
+    local src out rc stub_pid
+    src="$(make_update_source 0.2.0)"
+    export WG_UPDATE_SOURCE_DIR="$src"
+    export WG_UPDATE_SKIP_FRONTEND_BUILD=1
+    export WG_UPDATE_AGENT_HEALTH_URL="http://127.0.0.1:51993/health"
+    # The agent is still starting when verification begins: the
+    # endpoint only answers 8s after the test starts, long after
+    # the update reaches the verification step. The update must
+    # wait for it (and say so) instead of failing on the first
+    # miss — this is the live 0.2.2 race from 2026-12-10.
+    stub_pid="$(start_slow_health_stub 51993 8000)"
+    out="$(update_cmd 2>&1)"; rc=$?
+    kill "$stub_pid" 2>/dev/null || true
+    wait "$stub_pid" 2>/dev/null || true
+    assert_exit "$rc" 0 "update: slow-starting agent still verifies OK"
+    assert_contains "$out" "Waiting for agent health" "update: verification waits and says so"
+    assert_contains "$out" "Verification: agent health OK" "update: agent health OK after the wait"
     teardown_update_env
 }
 
@@ -1291,7 +1333,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.2" "cli: version is 0.2.2"
+    assert_contains "$out" "wireguard-installer 0.2.3" "cli: version is 0.2.3"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -3179,6 +3221,7 @@ main() {
     test_update_frontend_dist_kept_without_source_dist
     test_update_restarts_services_when_gui_on
     test_update_health_failure_reported
+    test_update_health_retries_until_agent_ready
     test_update_backend_npm_ci
     test_update_prompt_visible_on_pty
     test_installer_refuses_reinstall

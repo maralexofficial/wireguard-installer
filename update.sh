@@ -455,12 +455,47 @@ progress_done
 # 8. Verify with a real check. A failed verification is a failed
 # update: files are already replaced, so the backup path is
 # printed for a manual restore instead of silently continuing.
+#
+# Both checks RETRY for a bounded time: a service that was just
+# restarted is not ready instantly. Live on 2026-12-10 the agent
+# health check ran once, right after the restart, and failed
+# because the agent was not up yet — minutes later it answered ok
+# and the update turned out fine. A single check would report a
+# good update as failed; retrying (up to _VERIFY_RETRIES seconds,
+# one attempt per second) waits for the service instead.
+# _VERIFY_RETRIES is env-overridable for tests
+# (WG_UPDATE_VERIFY_RETRIES).
+_VERIFY_RETRIES="${WG_UPDATE_VERIFY_RETRIES:-30}"
+wait_for_ok() {
+    local _label="$1" _max="$2"
+    shift 2
+    local _t=0
+    while true; do
+        if "$@" >/dev/null 2>&1; then
+            return 0
+        fi
+        _t=$((_t + 1))
+        if [[ $_t -ge $_max ]]; then
+            return 1
+        fi
+        if [[ $_t -eq 1 ]]; then
+            info "Waiting for $_label... (up to ${_max}s)"
+        fi
+        sleep 1
+    done
+}
+_status_ok() {
+    WG_BASE="$BASE" WG_LIB_DIR="$LIB_DIR/lib" timeout 5 "$WG_BIN" status
+}
+_health_ok() {
+    curl -fsS --max-time 2 "$1" 2>/dev/null | grep -q '"status":"ok"'
+}
 progress_step "Verifying the update"
-# Bound the verification with `timeout`: a hung `wireguard status` (e.g.
-# the old self-recursion deadlock, where the CLI re-invoked itself
-# and blocked on its own lock) must fail fast instead of hanging
-# the update forever.
-if ! WG_BASE="$BASE" WG_LIB_DIR="$LIB_DIR/lib" timeout 30 "$WG_BIN" status >/dev/null 2>&1; then
+# Bound each `wireguard status` attempt with `timeout`: a hung
+# status (e.g. the old self-recursion deadlock, where the CLI
+# re-invoked itself and blocked on its own lock) must fail fast
+# instead of hanging the update forever.
+if ! wait_for_ok "wireguard status" "$_VERIFY_RETRIES" _status_ok; then
     fail "Update verification failed: 'wireguard status' did not succeed. Files were already replaced; the backup is at $BACKUP_DIR."
 fi
 info "Verification: wireguard status OK."
@@ -469,7 +504,7 @@ if [[ "$GUI_ENABLED" == "yes" ]]; then
     if ! command -v curl >/dev/null 2>&1; then
         fail "Update verification failed: curl is required to check the agent health endpoint. Files were already replaced; the backup is at $BACKUP_DIR."
     fi
-    if curl -fsS --max-time 5 "$_health_url" 2>/dev/null | grep -q '"status":"ok"'; then
+    if wait_for_ok "agent health" "$_VERIFY_RETRIES" _health_ok "$_health_url"; then
         info "Verification: agent health OK."
     else
         fail "Update verification failed: the agent health endpoint ($_health_url) did not answer ok. Files were already replaced; the backup is at $BACKUP_DIR."

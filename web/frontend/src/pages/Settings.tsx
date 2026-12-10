@@ -13,6 +13,7 @@ import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Field, FieldLabel } from "../components/ui/field";
 import { Input } from "../components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Spinner } from "../components/ui/spinner";
 
 // Settings that the GUI may change (superadmin only). Everything
@@ -220,16 +221,15 @@ export function SettingsPage() {
     return (
       <Field>
         <FieldLabel htmlFor={`setting-${key}`}>{label}</FieldLabel>
-        <select
-          id={`setting-${key}`}
-          value={form[key] ?? "no"}
-          onChange={(e) => setField(key, e.target.value)}
-          disabled={!canEdit}
-          className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white"
-        >
-          <option value="yes">yes</option>
-          <option value="no">no</option>
-        </select>
+        <Select value={form[key] ?? "no"} onValueChange={(v) => setField(key, v ?? "no")} disabled={!canEdit}>
+          <SelectTrigger id={`setting-${key}`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="yes">yes</SelectItem>
+            <SelectItem value="no">no</SelectItem>
+          </SelectContent>
+        </Select>
         <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{hint}</p>
       </Field>
     );
@@ -256,17 +256,20 @@ export function SettingsPage() {
     return (
       <Field>
         <FieldLabel htmlFor="smtp-SMTP_SECURE">{t("smtp.secure")}</FieldLabel>
-        <select
-          id="smtp-SMTP_SECURE"
+        <Select
           value={(smtpForm.SMTP_SECURE as SmtpSecure) || "starttls"}
-          onChange={(e) => setSmtpField("SMTP_SECURE", e.target.value)}
+          onValueChange={(v) => setSmtpField("SMTP_SECURE", v ?? "starttls")}
           disabled={!canEdit}
-          className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white"
         >
-          <option value="none">{t("smtp.secureNone")}</option>
-          <option value="starttls">{t("smtp.secureStarttls")}</option>
-          <option value="tls">{t("smtp.secureTls")}</option>
-        </select>
+          <SelectTrigger id="smtp-SMTP_SECURE">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">{t("smtp.secureNone")}</SelectItem>
+            <SelectItem value="starttls">{t("smtp.secureStarttls")}</SelectItem>
+            <SelectItem value="tls">{t("smtp.secureTls")}</SelectItem>
+          </SelectContent>
+        </Select>
         <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("smtp.secureHint")}</p>
       </Field>
     );

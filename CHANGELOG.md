@@ -4,6 +4,67 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-10
+
+### Fixed — GUI matches the TailAdmin template again
+
+- **Dropdown:** all five selects are the TailAdmin Base UI Select
+  now (`src/components/ui/select.tsx` vendored verbatim), not
+  native HTML `<select>`s. A native select's popup is rendered by
+  the operating system in the device theme and ignores the page
+  theme — on a phone in system dark mode the role dropdown came
+  out dark on a light page. The themed popup follows the page
+  theme (light panel, brand checkmark, focus ring, chevron that
+  rotates when open). Replaced in Users (role, add + edit),
+  Settings (yes/no, SMTP secure) and the language switcher.
+  `@tailwindcss/forms` is now a devDependency.
+- **Sidebar:** light in light mode (white background, dark text)
+  instead of permanently dark, with an icon per nav item, grouped
+  nav ("Menü": Dashboard/Clients/Server, "Verwaltung":
+  Benutzer/Einstellungen, "Konto": Mein Konto), the TailAdmin
+  active state (pale brand background + brand text, not a solid
+  blue block), 290px wide, and the `xl` breakpoint for the
+  sidebar/drawer. The icon-collapse from the template is
+  deliberately not implemented; the sidebar stays expanded.
+- **Header:** the theme toggle is a real Sun/Moon icon button
+  (no more ☀/☾ text glyphs) and cycles light → dark → auto;
+  `auto` follows the OS `prefers-color-scheme` and listens for
+  changes, setting `data-color-scheme` like TailAdmin. The plain
+  "Abmelden" text button is a user menu now (avatar with
+  initials, Konto, Abmelden). The header is `z-50` with a solid
+  background and no backdrop blur. No search or notifications
+  (no feature behind them).
+- **Layout shell:** content is `max-w-(--breakpoint-2xl)`
+  (1536px), mobile padding `p-4 md:p-6`, and every page header
+  shows a breadcrumb (Home › page). Scroll position resets on
+  navigation (`ScrollToTop`). The `menu-*` utilities, custom
+  breakpoints, title text sizes and the Tailwind v4 border-color
+  compatibility layer are copied from the template into
+  `index.css`; the brand palette and the system font stack
+  (offline use) are unchanged. The vendored primitives were
+  verified diff-clean against the template and are untouched.
+- **Generated password, unmissable:** leaving the password empty
+  still generates one, but the add-user modal now says so
+  plainly — an explicit "Passwort automatisch erzeugen"
+  checkbox (checked by default; the password field is disabled
+  while it is on) with a note explaining what happens. After
+  creation the generated password is shown in its own dedicated
+  dialog with a copy button and a "shown only once" warning,
+  instead of a small inline alert inside the still-open form
+  that was easy to miss and lost on close.
+
+### Fixed — update verification waits for the agent
+
+- The verification step retries both checks once per second for
+  up to 30 seconds (override with `WG_UPDATE_VERIFY_RETRIES`)
+  instead of failing on the first miss. Live on 2026-12-10 the
+  0.2.2 update reported failure because the agent health endpoint
+  was checked once, right after the restart, before the agent was
+  ready — minutes later the agent was healthy and the update had
+  been fine. A "Waiting for agent health..." note is printed
+  while retrying. Failure after the retries still reports the
+  backup path, and files stay replaced (no silent rollback).
+
 ## [0.2.2] - 2026-12-10
 
 ### Changed — migration is now a CLI subcommand (BREAKING)

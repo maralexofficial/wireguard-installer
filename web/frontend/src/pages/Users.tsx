@@ -14,6 +14,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Field, FieldLabel } from "../components/ui/field";
 import { Input } from "../components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Spinner } from "../components/ui/spinner";
 import { TableBody, TableCell, TableHeader, TableRow } from "../components/ui/table";
 
@@ -46,8 +47,12 @@ export function UsersPage() {
   const [newUsername, setNewUsername] = useState("");
   const [newRole, setNewRole] = useState("user");
   const [newPassword, setNewPassword] = useState("");
+  const [autoGenerate, setAutoGenerate] = useState(true);
   const [newEmail, setNewEmail] = useState("");
-  const [generated, setGenerated] = useState<string | null>(null);
+  // The generated password after creation, shown in its own dialog
+  // (never as an inline alert inside the still-open form, where it
+  // is easy to miss and lost on close). It is shown exactly once.
+  const [generatedFor, setGeneratedFor] = useState<{ username: string; password: string } | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
   const [addBusy, setAddBusy] = useState(false);
 
@@ -86,14 +91,38 @@ export function UsersPage() {
       setAddError(t("create.emailInvalid"));
       return;
     }
+    // The password is either generated (checkbox, default) or typed
+    // in by hand. A hand-typed password must be present and at
+    // least 8 characters; the backend enforces the same rule.
+    if (newPassword && newPassword.length < 8) {
+      setAddError(t("create.passwordTooShort"));
+      return;
+    }
+    if (!autoGenerate && !newPassword) {
+      setAddError(t("create.passwordRequired"));
+      return;
+    }
     setAddBusy(true);
     try {
-      const created = await api.createUser(newUsername.trim(), newRole, newEmail.trim(), newPassword || undefined);
-      setGenerated(created.generated_password);
-      toast.success(t("create.created", { username: created.username }));
+      const created = await api.createUser(
+        newUsername.trim(),
+        newRole,
+        newEmail.trim(),
+        autoGenerate ? undefined : newPassword,
+      );
+      if (created.generated_password) {
+        // A generated password is shown in its own dedicated dialog
+        // with a copy button — never as a toast or an inline alert
+        // in the form, where it is easy to miss and lost on close.
+        setGeneratedFor({ username: created.username, password: created.generated_password });
+        setAddOpen(false);
+      } else {
+        toast.success(t("create.created", { username: created.username }));
+      }
       setNewUsername("");
       setNewRole("user");
       setNewPassword("");
+      setAutoGenerate(true);
       setNewEmail("");
       await load();
     } catch (err) {
@@ -158,11 +187,11 @@ export function UsersPage() {
     }
   }
 
-  function roleOptions() {
+  function roleItems() {
     return ROLES.map((role) => (
-      <option key={role} value={role}>
+      <SelectItem key={role} value={role}>
         {role} — {tc(`roleDescription.${role}`)}
-      </option>
+      </SelectItem>
     ));
   }
 
@@ -278,7 +307,6 @@ export function UsersPage() {
         open={addOpen}
         onOpenChange={(open) => {
           setAddOpen(open);
-          if (!open) setGenerated(null);
         }}
       >
         <DialogContent>
@@ -291,13 +319,6 @@ export function UsersPage() {
               <AlertDescription>{addError}</AlertDescription>
             </Alert>
           )}
-          {generated && (
-            <Alert>
-              <AlertDescription>
-                {t("create.generatedTitle")} <code className="font-mono break-all">{generated}</code>
-              </AlertDescription>
-            </Alert>
-          )}
           <form onSubmit={onAddUser} className="flex flex-col gap-4">
             <Field>
               <FieldLabel htmlFor="new-username">{t("create.username")}</FieldLabel>
@@ -305,14 +326,12 @@ export function UsersPage() {
             </Field>
             <Field>
               <FieldLabel htmlFor="new-role">{t("create.role")}</FieldLabel>
-              <select
-                id="new-role"
-                value={newRole}
-                onChange={(e) => setNewRole(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white"
-              >
-                {roleOptions()}
-              </select>
+              <Select value={newRole} onValueChange={(v) => setNewRole(v ?? "user")}>
+                <SelectTrigger id="new-role">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>{roleItems()}</SelectContent>
+              </Select>
             </Field>
             <Field>
               <FieldLabel htmlFor="new-email">{t("create.email")}</FieldLabel>
@@ -333,8 +352,20 @@ export function UsersPage() {
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
+                disabled={autoGenerate}
+                placeholder={autoGenerate ? t("create.passwordGeneratedPlaceholder") : undefined}
               />
             </Field>
+            <label className="flex cursor-pointer items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input
+                type="checkbox"
+                checked={autoGenerate}
+                onChange={(e) => setAutoGenerate(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 accent-brand-500"
+              />
+              <span>{t("create.autoGenerate")}</span>
+            </label>
+            <p className="-mt-2 text-xs text-gray-500 dark:text-gray-400">{t("create.autoGenerateNote")}</p>
             <DialogFooter>
               <Button variant="outline" type="button" onClick={() => setAddOpen(false)}>
                 {tc("close")}
@@ -344,6 +375,44 @@ export function UsersPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={generatedFor !== null}
+        onOpenChange={(open) => {
+          if (!open) setGeneratedFor(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("create.generatedTitle", { username: generatedFor?.username ?? "" })}</DialogTitle>
+            <DialogDescription>{t("create.generatedDescription")}</DialogDescription>
+          </DialogHeader>
+          <Alert>
+            <AlertDescription>
+              <code className="font-mono break-all">{generatedFor?.password}</code>
+            </AlertDescription>
+          </Alert>
+          <p className="text-sm font-medium text-amber-600 dark:text-amber-400">{t("create.generatedWarning")}</p>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              type="button"
+              onClick={() => {
+                if (!generatedFor) return;
+                navigator.clipboard
+                  .writeText(generatedFor.password)
+                  .then(() => toast.success(tc("copied")))
+                  .catch(() => toast.error(tc("copyFailed")));
+              }}
+            >
+              {t("create.generatedCopy")}
+            </Button>
+            <Button type="button" onClick={() => setGeneratedFor(null)}>
+              {tc("close")}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -366,14 +435,12 @@ export function UsersPage() {
           <form onSubmit={onEditRole} className="flex flex-col gap-4">
             <Field>
               <FieldLabel htmlFor="edit-role">{t("edit.role")}</FieldLabel>
-              <select
-                id="edit-role"
-                value={editRole}
-                onChange={(e) => setEditRole(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white"
-              >
-                {roleOptions()}
-              </select>
+              <Select value={editRole} onValueChange={(v) => setEditRole(v ?? "user")}>
+                <SelectTrigger id="edit-role">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>{roleItems()}</SelectContent>
+              </Select>
             </Field>
             <Field>
               <FieldLabel htmlFor="edit-email">{t("edit.email")}</FieldLabel>
