@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.9] - 2026-12-10
+
+### Server and client details as real tables
+
+Alex (2026-12-10, phone screenshot of the Server page):
+"Muss eine echte Tabelle sein!" — the definition-list card
+rendered the Agent bind address row awkwardly on a phone
+(label, value on its own line, then the long note below).
+Both details cards are real tables now.
+
+- **Server Details:** the 13 rows render as a real HTML
+  `<table>` (Eigenschaft | Wert header) in the same
+  `DataTable` wrapper as the Logs tab. Same rows, same
+  values, same order. Values are `whitespace-nowrap`, so
+  the endpoint (85.190.121.125:51820) never wraps letter
+  by letter — the table scrolls horizontally on a phone
+  instead of crushing. The agent-bind note stays as a
+  second line inside the value cell, wrapping normally
+  (capped at `max-w-72` so it does not make the table
+  wider than it has to).
+- **Client Detail:** the 7 rows (tunnel IP, status, last
+  handshake, received, sent, endpoint, public key) render
+  the same way, with the "Details" heading kept above the
+  table (the `DataTable` takes an optional title for this).
+  One exception: the public key is a single long token, so
+  its cell keeps `break-all` wrapping instead of nowrap —
+  nowrap would make the table ~600px wide on a phone for
+  one value. The history card (stats, traffic graph, last
+  connections) is untouched.
+
 ## [0.2.8] - 2026-12-10
 
 ### Move read-only server config from settings overview to server details, no duplicates

@@ -1353,7 +1353,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.8" "cli: version is 0.2.8"
+    assert_contains "$out" "wireguard-installer 0.2.9" "cli: version is 0.2.9"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -2649,6 +2649,42 @@ test_server_details_agent_rows() {
     if [[ "$submit_n" == "1" ]]; then pass "settings: exactly one save button, under the editable tabs only"; else fail "settings: save button appears $submit_n times (expected 1)"; fi
 }
 
+# test_server_details_table: the Server page Details tab is a
+# real table (0.2.9, Alex: "Muss eine echte Tabelle sein!") —
+# the definition-list card rendered the Agent bind address row
+# awkwardly on a phone (label, value on its own line, then the
+# long note below). Same DataTable as the Logs tab: Eigenschaft
+# | Wert header, all 13 rows in the same order, values
+# whitespace-nowrap so the endpoint never wraps letter by
+# letter; only the agent-bind note wraps normally as a second
+# line in the value cell. No <dl>/<dt>/<dd> left on this page.
+test_server_details_table() {
+    local page="$ROOT/web/frontend/src/pages/Server.tsx"
+    assert_contains "$(cat "$page")" '<DataTable labelledBy={t("details")}>' "server details: real table (DataTable)"
+    assert_contains "$(cat "$page")" 't("detailProperty")' "server details: Eigenschaft column header"
+    assert_contains "$(cat "$page")" 't("detailValue")' "server details: Wert column header"
+    assert_contains "$(cat "$page")" "<TableHeader>" "server details: table has a header row"
+    assert_contains "$(cat "$page")" "<TableBody>" "server details: table has a body"
+    assert_contains "$(cat "$page")" "whitespace-nowrap" "server details: values do not wrap letter by letter"
+    assert_not_contains "$(cat "$page")" "<dl>" "server details: no definition list left"
+    assert_not_contains "$(cat "$page")" "DetailRow" "server details: no DetailRow component left"
+    assert_not_contains "$(cat "$page")" "<dt" "server details: no <dt> left"
+    assert_not_contains "$(cat "$page")" "<dd" "server details: no <dd> left"
+    assert_contains "$(cat "$page")" 't("agentBindLocked")' "server details: agent note kept in the value cell"
+    assert_contains "$(cat "$page")" "max-w-72" "server details: note width capped so the table stays narrow"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/DataTable.tsx")" "overflow-x-auto" "table: scroll container present"
+    local prev=0 n
+    for key in interface state serverIp network listenPort endpoint clientDns ipForwarding managedClients basePath agentBind guiEnabled agentTitle; do
+        n="$(grep -n "t(\"$key\")" "$page" | head -1 | cut -d: -f1)"
+        if [[ -n "$n" && "$n" -gt "$prev" ]]; then pass "server details: row $key present in order"; else fail "server details: row $key missing or out of order (line $n after $prev)"; fi
+        prev="$n"
+    done
+    for lang in de en ru; do
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/server.json")" '"detailProperty"' "i18n: $lang server.json has detailProperty"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/server.json")" '"detailValue"' "i18n: $lang server.json has detailValue"
+    done
+}
+
 # test_login_split: the login page follows the TailAdmin
 # sign-in (0.2.6) — split screen, form on the left on a plain
 # background (no card), dark-navy branded panel with the grid
@@ -2871,6 +2907,40 @@ test_client_history_ui() {
     assert_contains "$(cat "$ROOT/web/frontend/src/locales/de/clients.json")" "historyTitle" "history ui: history strings exist (de)"
     assert_contains "$(cat "$ROOT/web/frontend/src/locales/en/clients.json")" "historyTitle" "history ui: history strings exist (en)"
     assert_contains "$(cat "$ROOT/web/frontend/src/locales/ru/clients.json")" "historyTitle" "history ui: history strings exist (ru)"
+}
+
+# test_client_details_table: the Client Detail page details
+# card is a real table too (0.2.9, Alex: "Ja, Client-Detail
+# auch") — same DataTable, Eigenschaft | Wert header, all 7
+# rows in the same order, values whitespace-nowrap. The public
+# key is the one exception: it is a single long token, so its
+# cell keeps break-all wrapping instead — nowrap would make the
+# table ~600px wide on a phone for one value. The history card
+# is untouched (stats, traffic chart, last connections still
+# use DetailRow — that list is not a details table).
+test_client_details_table() {
+    local page="$ROOT/web/frontend/src/pages/ClientDetail.tsx"
+    assert_contains "$(cat "$page")" '<DataTable labelledBy={t("detail.detailsTitle")} title={t("detail.detailsTitle")}>' "client details: real table (DataTable) with Details heading"
+    assert_contains "$(cat "$page")" 't("detail.tableProperty")' "client details: Eigenschaft column header"
+    assert_contains "$(cat "$page")" 't("detail.tableValue")' "client details: Wert column header"
+    assert_contains "$(cat "$page")" "<TableHeader>" "client details: table has a header row"
+    assert_contains "$(cat "$page")" "whitespace-nowrap" "client details: values do not wrap letter by letter"
+    assert_contains "$(cat "$page")" 'className="font-mono text-xs break-all"' "client details: public key wraps (break-all, not nowrap)"
+    assert_contains "$(cat "$page")" "client.public_key" "client details: public key value present"
+    assert_contains "$(cat "$page")" "DetailRow key={c.started_at}" "client details: history last-connections still use DetailRow"
+    local dl_n
+    dl_n="$(grep -c "<dl>" "$page" || true)"
+    if [[ "$dl_n" == "1" ]]; then pass "client details: exactly one <dl> left (history last-connections only)"; else fail "client details: <dl> appears $dl_n times (expected 1, history only)"; fi
+    local prev=0 n
+    for key in tunnelIp status lastHandshake received sent endpoint publicKey; do
+        n="$(grep -n "t(\"detail.$key\")" "$page" | head -1 | cut -d: -f1)"
+        if [[ -n "$n" && "$n" -gt "$prev" ]]; then pass "client details: row $key present in order"; else fail "client details: row $key missing or out of order (line $n after $prev)"; fi
+        prev="$n"
+    done
+    for lang in de en ru; do
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/clients.json")" '"tableProperty"' "i18n: $lang clients.json has tableProperty"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/clients.json")" '"tableValue"' "i18n: $lang clients.json has tableValue"
+    done
 }
 
 # test_placeholder_texts: the GUI shows no placeholder copy
@@ -3969,10 +4039,12 @@ main() {
     test_history
     test_client_history
     test_client_history_ui
+    test_client_details_table
     test_placeholder_texts
     test_settings_tabs
     test_server_tabs_logs
     test_server_details_agent_rows
+    test_server_details_table
     test_login_split
     test_modal_tailadmin
     test_gui_api

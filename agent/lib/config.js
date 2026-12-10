@@ -120,7 +120,7 @@ function readVersion() {
       if (v) return v;
     } catch (e) { /* try the next candidate */ }
   }
-  return '0.2.8';
+  return '0.2.9';
 }
 
 module.exports = { loadConfig, DEFAULTS };

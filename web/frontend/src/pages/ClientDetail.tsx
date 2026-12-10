@@ -6,6 +6,7 @@ import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { DataTable } from "../components/DataTable";
 import { QrCode } from "../components/QrCode";
 import { StatCard } from "../components/StatCard";
 import { TrafficChart } from "../components/TrafficChart";
@@ -14,6 +15,7 @@ import { Alert, AlertDescription } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import { TableBody, TableCell, TableHeader, TableRow } from "../components/ui/table";
 import { Spinner } from "../components/ui/spinner";
 
 function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
@@ -167,28 +169,90 @@ export function ClientDetailPage() {
         }
       />
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>{t("detail.detailsTitle")}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <dl>
-              <DetailRow label={t("detail.tunnelIp")}>{client.tunnel_ip}</DetailRow>
-              <DetailRow label={t("detail.status")}>
+        {/* Details as a real table (0.2.9, same change as Server
+            Details): the definition-list card rendered long
+            values awkwardly on a phone. Same DataTable as the
+            Logs table — the table stays a table inside a
+            horizontally scrollable container, values are
+            whitespace-nowrap so the endpoint never wraps letter
+            by letter. Exception: the public key is one long
+            token, so its cell keeps break-all wrapping instead
+            of nowrap — otherwise the table would be ~600px
+            wide on a phone for a single value. The DetailRow
+            component below is NOT dead code: the history
+            card's last-connections list still uses it. */}
+        <DataTable labelledBy={t("detail.detailsTitle")} title={t("detail.detailsTitle")}>
+          <TableHeader>
+            <TableRow className="border-b border-gray-200 dark:border-gray-800">
+              <TableCell isHeader className="min-w-36 px-4 py-3 text-left font-medium text-gray-500">
+                {t("detail.tableProperty")}
+              </TableCell>
+              <TableCell isHeader className="px-4 py-3 text-left font-medium text-gray-500">
+                {t("detail.tableValue")}
+              </TableCell>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow className="border-b border-gray-100 dark:border-gray-800">
+              <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                {t("detail.tunnelIp")}
+              </TableCell>
+              <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                {client.tunnel_ip}
+              </TableCell>
+            </TableRow>
+            <TableRow className="border-b border-gray-100 dark:border-gray-800">
+              <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                {t("detail.status")}
+              </TableCell>
+              <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
                 <Badge variant="light" color={client.connected ? "success" : "gray"}>
                   {client.connected ? t("detail.connected") : t("detail.offline")}
                 </Badge>
-              </DetailRow>
-              <DetailRow label={t("detail.lastHandshake")}>{formatHandshake(client.latest_handshake, tc)}</DetailRow>
-              <DetailRow label={t("detail.received")}>{formatBytes(client.transfer_rx)}</DetailRow>
-              <DetailRow label={t("detail.sent")}>{formatBytes(client.transfer_tx)}</DetailRow>
-              <DetailRow label={t("detail.endpoint")}>{client.endpoint || "—"}</DetailRow>
-              <DetailRow label={t("detail.publicKey")}>
+              </TableCell>
+            </TableRow>
+            <TableRow className="border-b border-gray-100 dark:border-gray-800">
+              <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                {t("detail.lastHandshake")}
+              </TableCell>
+              <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                {formatHandshake(client.latest_handshake, tc)}
+              </TableCell>
+            </TableRow>
+            <TableRow className="border-b border-gray-100 dark:border-gray-800">
+              <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                {t("detail.received")}
+              </TableCell>
+              <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                {formatBytes(client.transfer_rx)}
+              </TableCell>
+            </TableRow>
+            <TableRow className="border-b border-gray-100 dark:border-gray-800">
+              <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                {t("detail.sent")}
+              </TableCell>
+              <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                {formatBytes(client.transfer_tx)}
+              </TableCell>
+            </TableRow>
+            <TableRow className="border-b border-gray-100 dark:border-gray-800">
+              <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                {t("detail.endpoint")}
+              </TableCell>
+              <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                {client.endpoint || "—"}
+              </TableCell>
+            </TableRow>
+            <TableRow className="border-b-0 dark:border-gray-800">
+              <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                {t("detail.publicKey")}
+              </TableCell>
+              <TableCell className="px-4 py-2.5 align-top text-gray-900 dark:text-white">
                 <span className="font-mono text-xs break-all">{client.public_key}</span>
-              </DetailRow>
-            </dl>
-          </CardContent>
-        </Card>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </DataTable>
         <Card>
           <CardHeader>
             <CardTitle>{t("detail.profileTitle")}</CardTitle>

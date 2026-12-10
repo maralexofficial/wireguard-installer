@@ -8,9 +8,27 @@ import { Table } from "./ui/table";
 // (overflow-x-auto) with sensible per-column min-widths, so buttons
 // are never cut off and long values wrap only at sensible points.
 // The page itself never scrolls sideways.
-export function DataTable({ children, labelledBy }: { children: ReactNode; labelledBy?: string }) {
+// The optional title renders a heading inside the card above the
+// table (0.2.9: the Client Detail details table keeps its
+// "Details" heading next to the titled Profile card); pages
+// whose tab already names the table (Server Details, Logs)
+// pass no title.
+export function DataTable({
+  children,
+  labelledBy,
+  title,
+}: {
+  children: ReactNode;
+  labelledBy?: string;
+  title?: string;
+}) {
   return (
     <Card className="p-0! overflow-hidden">
+      {title && (
+        <div className="border-b border-gray-200 px-4 py-3 dark:border-gray-800">
+          <div className="text-theme-xl font-medium text-gray-800 dark:text-white/90">{title}</div>
+        </div>
+      )}
       <div className="overflow-x-auto" aria-label={labelledBy}>
         <Table className="text-sm">{children}</Table>
       </div>

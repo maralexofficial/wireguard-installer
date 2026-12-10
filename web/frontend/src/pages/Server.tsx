@@ -13,17 +13,7 @@ import { useToast } from "../components/Toast";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Spinner } from "../components/ui/spinner";
-
-function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-gray-100 py-2.5 last:border-0 sm:flex-nowrap dark:border-gray-800">
-      <dt className="w-36 shrink-0 text-sm font-medium text-gray-500 dark:text-gray-400">{label}</dt>
-      <dd className="min-w-0 text-sm break-words text-gray-900 dark:text-white">{children}</dd>
-    </div>
-  );
-}
 
 export function ServerPage() {
   const { t } = useTranslation("server");
@@ -141,44 +131,149 @@ export function ServerPage() {
             <Spinner /> {tc("loading")}
           </div>
         ) : (
-          <Card>
-            <CardHeader>
-              <CardTitle>{t("details")}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <dl>
-                <DetailRow label={t("interface")}>{show.interface}</DetailRow>
-                <DetailRow label={t("state")}>{show.state}</DetailRow>
-                <DetailRow label={t("serverIp")}>{show.server_ip}</DetailRow>
-                <DetailRow label={t("network")}>{show.network}</DetailRow>
-                <DetailRow label={t("listenPort")}>{show.listen_port}</DetailRow>
-                <DetailRow label={t("endpoint")}>{show.endpoint || "—"}</DetailRow>
-                <DetailRow label={t("clientDns")}>{show.client_dns}</DetailRow>
-                <DetailRow label={t("ipForwarding")}>{show.ip_forwarding}</DetailRow>
-                <DetailRow label={t("managedClients")}>{show.managed_clients}</DetailRow>
-                <DetailRow label={t("basePath")}>{show.base_path}</DetailRow>
-                {/* Agent rows (0.2.8, moved from the Settings
-                    Overview tab): only the rows the Details card
-                    did NOT already have. Interface, server IP,
-                    network, listen port, endpoint and base path
-                    already live here — they are NOT repeated.
-                    The agent is reachable by definition when
-                    this card rendered (server-show answered), so
-                    the badge never needs an unreachable state. */}
-                <DetailRow label={t("agentBind")}>
-                  {show.agent_bind}
-                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("agentBindLocked")}</p>
-                </DetailRow>
-                <DetailRow label={t("guiEnabled")}>{show.gui_enabled}</DetailRow>
-                <DetailRow label={t("agentTitle")}>
+          // Details as a real table (0.2.9, Alex: "Muss eine echte
+          // Tabelle sein!"): the definition-list card rendered the
+          // Agent bind address row awkwardly on a phone (label,
+          // value on its own line, then the long note below).
+          // Same DataTable as the Logs tab — the table stays a
+          // table on mobile inside a horizontally scrollable
+          // container, values are whitespace-nowrap so the
+          // endpoint never wraps letter by letter; only the
+          // agent-bind note wraps normally as a second line in
+          // the value cell (max-w-72 keeps the table from
+          // growing wider than it has to).
+          <DataTable labelledBy={t("details")}>
+            <TableHeader>
+              <TableRow className="border-b border-gray-200 dark:border-gray-800">
+                <TableCell isHeader className="min-w-36 px-4 py-3 text-left font-medium text-gray-500">
+                  {t("detailProperty")}
+                </TableCell>
+                <TableCell isHeader className="px-4 py-3 text-left font-medium text-gray-500">
+                  {t("detailValue")}
+                </TableCell>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("interface")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                  {show.interface}
+                </TableCell>
+              </TableRow>
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("state")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                  {show.state}
+                </TableCell>
+              </TableRow>
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("serverIp")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                  {show.server_ip}
+                </TableCell>
+              </TableRow>
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("network")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                  {show.network}
+                </TableCell>
+              </TableRow>
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("listenPort")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                  {show.listen_port}
+                </TableCell>
+              </TableRow>
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("endpoint")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                  {show.endpoint || "—"}
+                </TableCell>
+              </TableRow>
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("clientDns")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                  {show.client_dns}
+                </TableCell>
+              </TableRow>
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("ipForwarding")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                  {show.ip_forwarding}
+                </TableCell>
+              </TableRow>
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("managedClients")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                  {show.managed_clients}
+                </TableCell>
+              </TableRow>
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("basePath")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                  {show.base_path}
+                </TableCell>
+              </TableRow>
+              {/* Agent rows (0.2.8, moved from the Settings
+                  Overview tab): only the rows the Details card
+                  did NOT already have. Interface, server IP,
+                  network, listen port, endpoint and base path
+                  already live here — they are NOT repeated.
+                  The agent is reachable by definition when
+                  this card rendered (server-show answered), so
+                  the badge never needs an unreachable state. */}
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("agentBind")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top text-gray-900 dark:text-white">
+                  <span className="whitespace-nowrap">{show.agent_bind}</span>
+                  <p className="mt-1 max-w-72 text-xs whitespace-normal break-words text-gray-500 dark:text-gray-400">
+                    {t("agentBindLocked")}
+                  </p>
+                </TableCell>
+              </TableRow>
+              <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("guiEnabled")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
+                  {show.gui_enabled}
+                </TableCell>
+              </TableRow>
+              <TableRow className="border-b-0 dark:border-gray-800">
+                <TableCell className="min-w-36 px-4 py-2.5 align-top whitespace-nowrap text-gray-500 dark:text-gray-400">
+                  {t("agentTitle")}
+                </TableCell>
+                <TableCell className="px-4 py-2.5 align-top whitespace-nowrap text-gray-900 dark:text-white">
                   <Badge variant="light" color="success">
                     {t("agentReachable")}
                     {show.agent_version ? ` (${show.agent_version})` : ""}
                   </Badge>
-                </DetailRow>
-              </dl>
-            </CardContent>
-          </Card>
+                </TableCell>
+              </TableRow>
+            </TableBody>
+          </DataTable>
         ))}
       {tab === "logs" && (
         <>
