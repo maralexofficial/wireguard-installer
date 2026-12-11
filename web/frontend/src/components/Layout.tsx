@@ -1,18 +1,27 @@
-import { useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { useToast } from "./Toast";
 import { AppLogo } from "./AppLogo";
 import { ScrollToTop } from "./ScrollToTop";
 import { UserAvatar } from "./UserAvatar";
+import { changeLanguage, type LanguageCode } from "../lib/i18n";
+import { SUPPORTED_LANGUAGES, languageLabel } from "../lib/languages";
+import { resolveLanguage, resolveTheme } from "../lib/preferences";
+import { applyThemeMode, type ThemeMode } from "../lib/theme";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "./ui/dropdown";
 import {
@@ -23,7 +32,9 @@ import {
   LayoutGridIcon,
   ListIcon,
   LogOutIcon,
+  MoonIcon,
   ShieldIcon,
+  SunIcon,
   UserCircleIcon,
   UserIcon,
   UsersIcon,
@@ -70,19 +81,42 @@ const NAV_GROUPS: { labelKey: string; items: NavItem[] }[] = [
 // never forces horizontal page scrolling — tables scroll inside
 // their own container (see DataTable).
 //
-// The sidebar follows the TailAdmin template: light in light mode,
-// grouped nav with icons, pale active state (menu-item utilities
+// Standing rule (0.2.18, Alex 2026-12-11: "Dabei dachte ich es
+// ist klar das du alles von dem Layout nutzen sollst"): the GUI
+// uses the TailAdmin template's layout components as they are —
+// the vendored ui/dropdown, ui/select, menu-item utilities and
+// icons — no custom lookalikes. The sidebar follows the
+// template: light in light mode, grouped nav with section
+// labels and icons, pale active state (menu-item utilities
 // from index.css). It is intentionally always expanded — the
-// template's icon-collapse is not implemented. The logo is our own
-// "W" mark + the configurable APP_TITLE (from /api/settings,
-// re-read on every settings GET) instead of a hardcoded name, so
-// renaming the app in Settings takes effect without a rebuild.
-// The header holds only the menu button, the title and the user
-// menu (0.2.10 — Alex: "Topbar ist mir zu voll"): the theme
-// toggle and the language switcher moved to /account
-// (Appearance), where they apply immediately and persist exactly
-// as before (localStorage wg-theme / wg-lang). The login page
-// keeps its own toggles — it has no header.
+// template's icon-collapse is not implemented. There are no
+// collapsible submenus (no page has children) and no "NEU"
+// badges (nothing to badge). The logo is our own shield mark +
+// the configurable APP_TITLE (from /api/settings, re-read on
+// every settings GET) instead of a hardcoded name, so renaming
+// the app in Settings takes effect without a rebuild.
+//
+// The header holds the hamburger (mobile), the title, the
+// theme toggle and the user menu — the TailAdmin header, as
+// the template has it. The theme toggle cycles Hell ->
+// Dunkel -> Automatisch (same cycle and labels as the login
+// page) and saves the SERVER-bound user preference via
+// api.updatePreferences, exactly like Account > Darstellung
+// (0.2.16 model) — it is a shortcut for the same setting, not
+// a second one. The user menu shows name + e-mail, then
+// "Profil bearbeiten" (/account?tab=profile),
+// "Kontoeinstellungen" (/account), a "Sprache" submenu with
+// the three languages as radio items (same server-bound
+// preference), and "Abmelden". Deliberately NOT here, and why:
+// no notification bell — there is no notification data behind
+// it and no notifications system is built in this version;
+// no topbar search — there is no search feature behind it;
+// no "Support" item — there is no support target. Dead UI
+// without a feature behind it stays out (standing rule).
+// (0.2.10 moved the toggle + switcher OUT of the topbar —
+// Alex: "Topbar ist mir zu voll" — 0.2.18 puts them back on
+// Alex's order to use the template layout as-is; the login
+// page keeps its own temporary toggles — it has no header.)
 export function Layout() {
   const { t } = useTranslation("common");
   const { t: tAuth } = useTranslation("auth");
@@ -92,6 +126,90 @@ export function Layout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [appTitle, setAppTitle] = useState(t("appName"));
   const [appLogoUrl, setAppLogoUrl] = useState("");
+  // Own language/theme for the header controls (0.2.18): the
+  // user values from /api/account plus the app defaults from
+  // /api/branding, resolved exactly like Account > Darstellung
+  // (see lib/preferences.ts). '' = "use the app default".
+  const [displayName, setDisplayName] = useState<string | null>(null);
+  const [accountEmail, setAccountEmail] = useState("");
+  const [userLanguage, setUserLanguage] = useState("");
+  const [userTheme, setUserTheme] = useState("");
+  const [appLanguage, setAppLanguage] = useState("en");
+  const [appTheme, setAppTheme] = useState("light");
+
+  // refreshPrefs: re-read the own preferences (and the display
+  // name / e-mail for the user menu) from the server. Returns
+  // the fresh values so callers can compute from them — state
+  // updates are async, so reading the state right after the
+  // refresh would still see the old values. Best effort: a
+  // failed fetch returns null and the caller falls back to the
+  // current state. Called on mount and whenever the user menu
+  // opens, so a change made on the Account page never leaves
+  // the header controls stale.
+  const refreshPrefs = useCallback(async () => {
+    try {
+      const [a, b] = await Promise.all([api.account(), api.branding()]);
+      setDisplayName(a.display_name);
+      setAccountEmail(a.email);
+      setUserLanguage(a.language || "");
+      setUserTheme(a.theme || "");
+      setAppLanguage(b.app_language || "en");
+      setAppTheme(b.app_theme || "light");
+      return {
+        language: a.language || "",
+        theme: a.theme || "",
+        appLanguage: b.app_language || "en",
+        appTheme: b.app_theme || "light",
+      };
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshPrefs();
+  }, [refreshPrefs]);
+
+  const resolvedTheme = resolveTheme(userTheme, appTheme);
+  const resolvedLanguage = resolveLanguage(userLanguage, appLanguage);
+  // `dark` is the actually-applied mode (auto follows the OS):
+  // it drives the toggle icon, like the login page does.
+  const dark =
+    resolvedTheme === "dark" ||
+    (resolvedTheme === "auto" &&
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches);
+
+  // cycleTheme: Hell -> Dunkel -> Automatisch -> Hell (same
+  // cycle and labels as the login page toggle). Saves the new
+  // mode as the user's OWN preference — never '' — and applies
+  // it immediately, resolved against the app default.
+  async function cycleTheme() {
+    const fresh = await refreshPrefs();
+    const current = resolveTheme(fresh?.theme ?? userTheme, fresh?.appTheme ?? appTheme);
+    const next: ThemeMode = current === "light" ? "dark" : current === "dark" ? "auto" : "light";
+    try {
+      const saved = await api.updatePreferences({ theme: next });
+      setUserTheme(saved.theme || "");
+      applyThemeMode(resolveTheme(saved.theme, fresh?.appTheme ?? appTheme));
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : t("loadingFailed"));
+    }
+  }
+
+  // changeUserLanguage: save the language as the user's OWN
+  // preference and apply it immediately (no reload, no
+  // localStorage write — the server is the source of truth,
+  // see lib/preferences.ts).
+  async function changeUserLanguage(code: LanguageCode) {
+    try {
+      const saved = await api.updatePreferences({ language: code });
+      setUserLanguage(saved.language || "");
+      await changeLanguage(resolveLanguage(saved.language, appLanguage), { persist: false });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : t("loadingFailed"));
+    }
+  }
 
   useEffect(() => {
     let alive = true;
@@ -199,22 +317,72 @@ export function Layout() {
             {appTitle}
           </Link>
           <div className="ml-auto flex items-center gap-1">
-            <DropdownMenu>
+            <button
+              type="button"
+              aria-label={
+                resolvedTheme === "light"
+                  ? t("switchToDark")
+                  : resolvedTheme === "dark"
+                    ? t("switchToAuto")
+                    : t("switchToLight")
+              }
+              title={
+                resolvedTheme === "light"
+                  ? t("switchToDark")
+                  : resolvedTheme === "dark"
+                    ? t("switchToAuto")
+                    : t("switchToLight")
+              }
+              onClick={() => void cycleTheme()}
+              className="rounded-lg p-2 text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+            >
+              {dark ? <SunIcon className="size-5" /> : <MoonIcon className="size-5" />}
+            </button>
+            <DropdownMenu onOpenChange={(open) => { if (open) void refreshPrefs(); }}>
               <DropdownMenuTrigger className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800">
-                <UserAvatar email={user?.email ?? ""} username={user?.username ?? "?"} />
-                <span className="hidden text-sm font-medium sm:block">{user?.username}</span>
+                <UserAvatar email={accountEmail || user?.email || ""} username={user?.username ?? "?"} />
+                <span className="hidden text-sm font-medium sm:block">{displayName || user?.username}</span>
                 <ChevronDownIcon className="size-4 text-gray-500 dark:text-gray-400" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" sideOffset={8} className="w-60">
                 <div className="px-3 py-2">
-                  <span className="block text-sm font-medium text-gray-700 dark:text-gray-300">{user?.username}</span>
-                  <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">{user?.role}</span>
+                  <span className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {displayName || user?.username}
+                  </span>
+                  <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
+                    {accountEmail || user?.email}
+                  </span>
                 </div>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem render={<Link to="/account" />}>
+                <DropdownMenuItem render={<Link to="/account?tab=profile" />}>
                   <UserCircleIcon className="size-5" />
-                  {t("nav.account")}
+                  {t("userMenu.editProfile")}
                 </DropdownMenuItem>
+                <DropdownMenuItem render={<Link to="/account" />}>
+                  <GearIcon className="size-5" />
+                  {t("userMenu.accountSettings")}
+                </DropdownMenuItem>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger showIcon>
+                    {t("language")}
+                    <span className="text-xs text-gray-500 dark:text-gray-400">
+                      {languageLabel(resolvedLanguage)}
+                    </span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    <DropdownMenuRadioGroup
+                      value={resolvedLanguage}
+                      onValueChange={(v) => void changeUserLanguage((v ?? resolvedLanguage) as LanguageCode)}
+                    >
+                      {SUPPORTED_LANGUAGES.map((lang) => (
+                        <DropdownMenuRadioItem key={lang.code} value={lang.code}>
+                          {lang.label}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem variant="destructive" onClick={() => void handleLogout()}>
                   <LogOutIcon className="size-5" />
                   {t("logout")}

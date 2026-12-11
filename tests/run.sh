@@ -1370,7 +1370,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.17" "cli: version is 0.2.17"
+    assert_contains "$out" "wireguard-installer 0.2.18" "cli: version is 0.2.18"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -2524,7 +2524,7 @@ test_gravatar() {
     assert_contains "$(cat "$ROOT/web/frontend/src/components/UserAvatar.tsx")" "gravatarUrl(email)" "avatar: UserAvatar loads the Gravatar image"
     assert_contains "$(cat "$ROOT/web/frontend/src/components/UserAvatar.tsx")" "onError={() => setFailedEmail(email)}" "avatar: image error falls back to the initials circle"
     assert_contains "$(cat "$ROOT/web/frontend/src/lib/gravatar.ts")" "?d=404" "avatar: Gravatar URL 404s for unknown addresses (d=404)"
-    assert_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" "<UserAvatar email={user?.email" "layout: header user menu uses the Gravatar avatar"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" "<UserAvatar email={accountEmail || user?.email" "layout: header user menu uses the Gravatar avatar (account e-mail, auth fallback)"
     assert_not_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" "const initials =" "layout: no separate initials avatar left in the header"
 }
 
@@ -2591,14 +2591,15 @@ test_responsive_action_buttons() {
     if [[ "$(grep -c 'ActionButton' "$users")" -ge "3" ]]; then pass "users: all three row actions use ActionButton"; else fail "users: all three row actions use ActionButton"; fi
 }
 
-# test_topbar_account: the topbar holds only the menu button,
-# the title and the user menu (0.2.10 — Alex: "Topbar ist mir
-# zu voll"). The theme toggle and the language switcher moved to
-# /account (Appearance), where they apply immediately and persist
-# exactly as before. The login page keeps its own toggles — it
-# has no header. (0.2.11: the own sessions moved from /account
-# to the dedicated /security page — see
-# test_account_tabs_security.)
+# test_topbar_account: the topbar holds the menu button, the
+# title, the theme toggle and the user menu (0.2.10 — Alex:
+# "Topbar ist mir zu voll" — moved the toggle + switcher to
+# /account; 0.2.18 puts them back on Alex's order to use the
+# TailAdmin layout as-is, as shortcuts for the same
+# server-bound preferences — see test_header_tailadmin). The
+# login page keeps its own toggles — it has no header.
+# (0.2.11: the own sessions moved from /account to the
+# dedicated /security page — see test_account_tabs_security.)
 # (0.2.16: Account no longer renders the shared LanguageSwitcher
 # or the local setMode toggle — language and theme are now
 # per-user values stored in users.db and saved through
@@ -2609,9 +2610,9 @@ test_topbar_account() {
     local account="$ROOT/web/frontend/src/pages/Account.tsx"
     local security="$ROOT/web/frontend/src/pages/Security.tsx"
     local login="$ROOT/web/frontend/src/pages/Login.tsx"
-    assert_not_contains "$(cat "$layout")" "LanguageSwitcher" "topbar: no language switcher in the header"
-    assert_not_contains "$(cat "$layout")" "useTheme" "topbar: no theme toggle in the header"
-    assert_not_contains "$(cat "$layout")" "switchToDark" "topbar: no theme switch strings in the header"
+    assert_not_contains "$(cat "$layout")" "LanguageSwitcher" "topbar: no shared LanguageSwitcher in the header (the menu uses the server-bound submenu instead)"
+    assert_contains "$(cat "$layout")" "cycleTheme" "topbar: header theme toggle exists (0.2.18)"
+    assert_contains "$(cat "$layout")" "switchToDark" "topbar: theme switch strings in the header"
     assert_not_contains "$(cat "$account")" "LanguageSwitcher" "account: no shared LanguageSwitcher on the Account page (user prefs are server-bound now)"
     assert_contains "$(cat "$account")" "api.updatePreferences" "account: language/theme save through updatePreferences"
     assert_contains "$(cat "$account")" 'appearance.theme.light' "account: theme select offers light/dark/auto"
@@ -2619,6 +2620,67 @@ test_topbar_account() {
     assert_contains "$(cat "$login")" "<LanguageSwitcher persist={false} />" "login: login page keeps its own language switcher (temporary, does not persist)"
     assert_contains "$(cat "$login")" "cycle}" "login: login page keeps its own theme toggle"
     assert_contains "$(cat "$ROOT/web/frontend/src/lib/theme.ts")" "setMode" "theme: hook exposes setMode for the Login toggle"
+}
+
+# test_header_tailadmin (0.2.18, Alex 2026-12-11): the GUI uses
+# the TailAdmin layout as-is — header with theme toggle +
+# user menu, sidebar with grouped nav. Audit list, each item
+# with what was aligned and what was deliberately left out:
+# ALIGNED — theme toggle in the header (cycles Hell -> Dunkel
+# -> Automatisch, same cycle/labels as the login page, saves
+# the server-bound user preference); user menu shows name +
+# e-mail (was username + role) with "Profil bearbeiten"
+# (/account?tab=profile), "Kontoeinstellungen" (/account) and
+# a "Sprache" submenu (radio items Deutsch/English/Русский,
+# same server-bound preference); sidebar audited — grouped nav
+# with section labels, icons and the template's menu-item
+# active state, no change needed (no sub-pages, so no
+# collapsible submenus; nothing to badge; always expanded).
+# LEFT OUT — no notification bell (no notification data, no
+# notifications system in this version), no topbar search (no
+# search feature behind it), no "Support" item (no support
+# target). Dead UI without a feature behind it stays out.
+test_header_tailadmin() {
+    local layout="$ROOT/web/frontend/src/components/Layout.tsx"
+    assert_file "$layout" "header: Layout exists"
+    # Theme toggle: icon follows the resolved mode (Sun in dark,
+    # Moon in light — same as the login page), cycles through
+    # the three modes and saves the server-bound preference.
+    assert_contains "$(cat "$layout")" "SunIcon" "header: theme toggle shows the sun icon in dark mode"
+    assert_contains "$(cat "$layout")" "MoonIcon" "header: theme toggle shows the moon icon in light mode"
+    assert_contains "$(cat "$layout")" "cycleTheme" "header: theme toggle cycles the mode"
+    assert_contains "$(cat "$layout")" "api.updatePreferences({ theme:" "header: theme toggle saves the server-bound preference"
+    assert_contains "$(cat "$layout")" "applyThemeMode" "header: theme toggle applies immediately"
+    assert_contains "$(cat "$layout")" "switchToAuto" "header: theme toggle offers the auto mode"
+    # User menu: name + e-mail header, profile/settings links,
+    # language submenu with the template's radio items.
+    assert_contains "$(cat "$layout")" "displayName" "header: user menu shows the display name"
+    assert_contains "$(cat "$layout")" "accountEmail" "header: user menu shows the e-mail"
+    assert_contains "$(cat "$layout")" 'userMenu.editProfile' "header: user menu has Profil bearbeiten"
+    assert_contains "$(cat "$layout")" 'to="/account?tab=profile"' "header: Profil bearbeiten links to the profile tab"
+    assert_contains "$(cat "$layout")" 'userMenu.accountSettings' "header: user menu has Kontoeinstellungen"
+    assert_contains "$(cat "$layout")" "DropdownMenuSub" "header: language is a submenu (template component)"
+    assert_contains "$(cat "$layout")" "DropdownMenuRadioGroup" "header: language submenu uses radio items"
+    assert_contains "$(cat "$layout")" "SUPPORTED_LANGUAGES" "header: language submenu lists all supported languages"
+    assert_contains "$(cat "$layout")" "api.updatePreferences({ language:" "header: language submenu saves the server-bound preference"
+    assert_contains "$(cat "$layout")" "changeLanguage" "header: language submenu applies immediately"
+    assert_contains "$(cat "$layout")" "refreshPrefs" "header: prefs are re-read so Account-page changes never leave the header stale"
+    # Deliberately left out: no dead UI without a feature.
+    assert_not_contains "$(cat "$layout")" "BellIcon" "header: no notification bell (no notification data)"
+    assert_not_contains "$(cat "$layout")" "SearchIcon" "header: no topbar search (no search feature)"
+    assert_not_contains "$(cat "$layout")" "userMenu.support" "header: no Support item (no support target)"
+    # Sidebar: template structure kept (groups, labels, icons,
+    # menu-item active state); no new sidebar component.
+    assert_contains "$(cat "$layout")" "navGroup.menu" "sidebar: MENU group kept"
+    assert_contains "$(cat "$layout")" "navGroup.admin" "sidebar: ADMINISTRATION group kept"
+    assert_contains "$(cat "$layout")" "menu-item-active" "sidebar: template active state kept"
+    # i18n: the new menu strings exist in all three languages.
+    for lang in de en ru; do
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/common.json")" "userMenu" "header: userMenu namespace exists ($lang)"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/common.json")" "editProfile" "header: editProfile string exists ($lang)"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/common.json")" "accountSettings" "header: accountSettings string exists ($lang)"
+    done
+    assert_contains "$(cat "$ROOT/CHANGELOG.md")" "TailAdmin layout as-is" "header: CHANGELOG mentions the TailAdmin alignment"
 }
 
 # test_account_tabs_security: /account has tabs (0.2.11, Alex:
@@ -3060,6 +3122,74 @@ test_tabs_pills() {
     assert_not_contains "$(cat "$tabs")" "border-brand-500" "tabs pills: no underline brand border left"
     assert_not_contains "$(cat "$tabs")" "overflow-x-auto" "tabs pills: no horizontal scroll container left"
     assert_contains "$(cat "$ROOT/CHANGELOG.md")" "Tabs restyled to pills" "tabs pills: CHANGELOG mentions the restyle"
+}
+
+# test_datetime_theme (0.2.18, Alex 2026-12-11): the native
+# Audit date/time inputs showed black picker icons on the dark
+# inputs — the app never declared its colour scheme, so the
+# browser rendered the native controls light. The fix is ONE
+# global rule in index.css: `:root { color-scheme: light; }`
+# and `:root.dark { color-scheme: dark; }` (`.dark` on <html>
+# comes from lib/theme.ts, so the scheme follows the resolved
+# theme). The inputs themselves are the shared TailAdmin Input,
+# so no per-page date/time styling may exist, and there must be
+# no `filter: invert()` on the picker indicator (under
+# color-scheme dark Chromium already renders it light).
+test_datetime_theme() {
+    local css="$ROOT/web/frontend/src/index.css"
+    local audit="$ROOT/web/frontend/src/pages/Audit.tsx"
+    assert_file "$css" "datetime theme: global CSS exists"
+    assert_contains "$(cat "$css")" "color-scheme: light" "datetime theme: :root declares color-scheme light"
+    assert_contains "$(cat "$css")" ":root.dark" "datetime theme: dark scheme is scoped to :root.dark"
+    assert_contains "$(cat "$css")" "color-scheme: dark" "datetime theme: :root.dark declares color-scheme dark"
+    # Both directions (Alex 2026-12-11: "die icons farben müssen
+    # sich immer nach dem theme richten!!"): the light scheme is
+    # declared on plain :root (dark icons in light mode) and the
+    # dark scheme ONLY under :root.dark (light icons in dark
+    # mode) — switching the theme flips the icons, and no
+    # hard-coded icon colour exists anywhere in the frontend.
+    assert_contains "$(cat "$css")" "dark icons in light mode" "datetime theme: light direction documented (dark icons)"
+    assert_contains "$(cat "$css")" "light icons in dark mode" "datetime theme: dark direction documented (light icons)"
+    assert_not_contains "$(grep -rn 'invert(' "$ROOT/web/frontend/src" || true)" "invert(" "datetime theme: no invert() anywhere in the frontend (no hard-coded icon colour)"
+    assert_not_contains "$(grep -rn 'calendar-picker-indicator' "$ROOT/web/frontend/src" || true)" "invert" "datetime theme: no invert filter on the picker indicator"
+    assert_not_contains "$(cat "$audit")" "color-scheme" "datetime theme: no per-page colour-scheme in Audit"
+    assert_not_contains "$(cat "$audit")" "calendar-picker-indicator" "datetime theme: no per-page picker-indicator styling in Audit"
+    assert_not_contains "$(cat "$audit")" "<input" "datetime theme: Audit uses the shared Input, no raw input tag"
+    assert_contains "$(cat "$audit")" 'type="date"' "datetime theme: Audit still has native date inputs"
+    assert_contains "$(cat "$audit")" 'type="time"' "datetime theme: Audit still has native time inputs"
+    assert_contains "$(cat "$ROOT/CHANGELOG.md")" "color-scheme" "datetime theme: CHANGELOG mentions the color-scheme fix"
+}
+
+# test_tabs_spacing (0.2.18, Alex 2026-12-11): the gap between
+# the tab row and the tab content differed per page — Settings
+# had 32px (tab bar mb-4 + the save form's flex gap-4) vs 16px
+# everywhere else. The shared Tabs component now owns the whole
+# spacing: pill row, a subtle divider directly under it, then
+# the content — 8px pills -> divider (mt-2) + 8px divider ->
+# content (wrapper mb-2) = 16px total, uniform. The divider is
+# border-gray-200 in light mode, border-gray-800 in dark mode.
+# Settings keeps its Tabs OUTSIDE the save form so the form gap
+# cannot double the spacing again.
+test_tabs_spacing() {
+    local tabs="$ROOT/web/frontend/src/components/Tabs.tsx"
+    assert_file "$tabs" "tabs spacing: shared Tabs component exists"
+    assert_contains "$(cat "$tabs")" 'className="mb-2"' "tabs spacing: wrapper owns the divider-to-content gap (mb-2)"
+    assert_contains "$(cat "$tabs")" 'mt-2 border-b border-gray-200 dark:border-gray-800' "tabs spacing: subtle divider under the pill row (gray-200 / dark gray-800)"
+    assert_contains "$(cat "$tabs")" 'aria-hidden="true"' "tabs spacing: divider is hidden from assistive tech"
+    assert_not_contains "$(cat "$tabs")" "mb-4" "tabs spacing: the old tablist mb-4 is gone"
+    assert_contains "$(cat "$tabs")" 'role="tablist"' "tabs spacing: tablist role kept"
+    local tablist_count
+    tablist_count="$(grep -rn 'role="tablist"' "$ROOT/web/frontend/src" | wc -l)"
+    if [ "$tablist_count" -eq 1 ]; then pass "tabs spacing: exactly one tablist in the tree (shared component only)"; else fail "tabs spacing: exactly one tablist in the tree (found $tablist_count)"; fi
+    for page in Account Server Settings Security; do
+        assert_contains "$(cat "$ROOT/web/frontend/src/pages/$page.tsx")" "<Tabs" "tabs spacing: $page renders the shared Tabs"
+    done
+    local settings="$ROOT/web/frontend/src/pages/Settings.tsx"
+    local tabs_line form_line
+    tabs_line="$(grep -n '<Tabs' "$settings" | head -1 | cut -d: -f1)"
+    form_line="$(grep -n '<form onSubmit' "$settings" | head -1 | cut -d: -f1)"
+    if [ "$tabs_line" -lt "$form_line" ]; then pass "tabs spacing: Settings Tabs sits outside the save form"; else fail "tabs spacing: Settings Tabs sits outside the save form (Tabs line $tabs_line, form line $form_line)"; fi
+    assert_contains "$(cat "$ROOT/CHANGELOG.md")" "uniform spacing" "tabs spacing: CHANGELOG mentions the uniform spacing"
 }
 
 # test_audit_console_gui (0.2.16): the Audit page and the
@@ -5708,6 +5838,7 @@ main() {
     test_sessions_lib
     test_responsive_action_buttons
     test_topbar_account
+    test_header_tailadmin
     test_account_tabs_security
     test_change_password_modal
     test_security_reminder_alert
@@ -5723,6 +5854,8 @@ main() {
     test_server_tabs_logs
     test_tabs_persist_in_url
     test_tabs_pills
+    test_datetime_theme
+    test_tabs_spacing
     test_audit_console_gui
     test_table_helpers
     test_pagination_generic

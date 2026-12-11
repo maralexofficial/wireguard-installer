@@ -1,1 +1,96 @@
-{"actions":"Actions","appName":"WireGuard Installer","back":"Back","cancel":"Cancel","close":"Close","closeMenu":"Close menu","confirm":"Confirm","copied":"Copied to the clipboard.","copyFailed":"Copying failed.","delete":"Delete","edit":"Edit","forbidden":{"description":"Your account may not open this page.","title":"Access denied"},"home":"Home","language":"Language","loading":"Loading…","loadingFailed":"Loading failed.","login":"Log in","logout":"Log out","nav":{"account":"My account","audit":"Audit log","clients":"Clients","dashboard":"Dashboard","security":"Security","server":"Server","settings":"Settings","users":"Users"},"navGroup":{"account":"Account","admin":"Administration","menu":"Menu"},"never":"never","openMenu":"Open menu","pagination":{"next":"Next","pageOf":"Page {{page}} of {{pages}}","perPage":"Per page","previous":"Previous","totalEntries":"{{count}} entries"},"refresh":"Refresh","role":{"developer":"developer","manager":"manager","superadmin":"superadmin","user":"user"},"roleDescription":{"developer":"server only","manager":"Users + clients","superadmin":"everything","user":"Dashboard + own account"},"save":"Save","saving":"Saving…","search":"Search","sessions":{"actions":"Actions","current":"This session","device":"Device","filterToggle":"Filter","ip":"IP","lastActive":"Last active","noMatch":"No sessions match this search.","none":"No active sessions.","revoke":"Log out","searchLabel":"Search sessions","searchPlaceholder":"Search by device, browser or IP…","since":"Signed in","title":"Sessions","unknownBrowser":"Unknown browser","unknownDevice":"Unknown device","unknownOs":"Unknown OS"},"switchToAuto":"Switch to automatic mode","switchToDark":"Switch to dark mode","switchToLight":"Switch to light mode","time":{"daysAgo":"{{count}} d ago","hoursAgo":"{{count}} h ago","minutesAgo":"{{count}} min ago","secondsAgo":"{{count}}s ago"},"typeYes":"Type YES to confirm","working":"Working…"}
+{
+  "actions": "Actions",
+  "appName": "WireGuard Installer",
+  "back": "Back",
+  "cancel": "Cancel",
+  "close": "Close",
+  "closeMenu": "Close menu",
+  "confirm": "Confirm",
+  "copied": "Copied to the clipboard.",
+  "copyFailed": "Copying failed.",
+  "delete": "Delete",
+  "edit": "Edit",
+  "forbidden": {
+    "description": "Your account may not open this page.",
+    "title": "Access denied"
+  },
+  "home": "Home",
+  "language": "Language",
+  "loading": "Loading…",
+  "loadingFailed": "Loading failed.",
+  "login": "Log in",
+  "logout": "Log out",
+  "nav": {
+    "account": "My account",
+    "audit": "Audit log",
+    "clients": "Clients",
+    "dashboard": "Dashboard",
+    "security": "Security",
+    "server": "Server",
+    "settings": "Settings",
+    "users": "Users"
+  },
+  "navGroup": {
+    "account": "Account",
+    "admin": "Administration",
+    "menu": "Menu"
+  },
+  "never": "never",
+  "openMenu": "Open menu",
+  "pagination": {
+    "next": "Next",
+    "pageOf": "Page {{page}} of {{pages}}",
+    "perPage": "Per page",
+    "previous": "Previous",
+    "totalEntries": "{{count}} entries"
+  },
+  "refresh": "Refresh",
+  "role": {
+    "developer": "developer",
+    "manager": "manager",
+    "superadmin": "superadmin",
+    "user": "user"
+  },
+  "roleDescription": {
+    "developer": "server only",
+    "manager": "Users + clients",
+    "superadmin": "everything",
+    "user": "Dashboard + own account"
+  },
+  "save": "Save",
+  "saving": "Saving…",
+  "search": "Search",
+  "sessions": {
+    "actions": "Actions",
+    "current": "This session",
+    "device": "Device",
+    "filterToggle": "Filter",
+    "ip": "IP",
+    "lastActive": "Last active",
+    "noMatch": "No sessions match this search.",
+    "none": "No active sessions.",
+    "revoke": "Log out",
+    "searchLabel": "Search sessions",
+    "searchPlaceholder": "Search by device, browser or IP…",
+    "since": "Signed in",
+    "title": "Sessions",
+    "unknownBrowser": "Unknown browser",
+    "unknownDevice": "Unknown device",
+    "unknownOs": "Unknown OS"
+  },
+  "switchToAuto": "Switch to automatic mode",
+  "switchToDark": "Switch to dark mode",
+  "switchToLight": "Switch to light mode",
+  "time": {
+    "daysAgo": "{{count}} d ago",
+    "hoursAgo": "{{count}} h ago",
+    "minutesAgo": "{{count}} min ago",
+    "secondsAgo": "{{count}}s ago"
+  },
+  "typeYes": "Type YES to confirm",
+  "userMenu": {
+    "editProfile": "Edit profile",
+    "accountSettings": "Account settings"
+  },
+  "working": "Working…"
+}

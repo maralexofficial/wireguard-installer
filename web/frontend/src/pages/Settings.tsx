@@ -454,7 +454,17 @@ export function SettingsPage() {
           <Spinner /> {tc("loading")}
         </div>
       ) : (
-        <form onSubmit={onSave} className="flex flex-col gap-4">
+        <>
+          {/* Tabs live OUTSIDE the save form (0.2.18): the form
+              is `flex flex-col gap-4`, so Tabs inside it got the
+              form gap ON TOP of the shared tab bar's own
+              spacing — 32px tabs-to-content on this page vs
+              16px everywhere else. Tabs is navigation, not a
+              form control, so it sits above the form; the form
+              keeps the alerts, the tab Cards and the save
+              button. */}
+          <Tabs tabs={visibleTabs} active={activeTab} onChange={(id) => setTab(id as SettingsTab)} label={t("title")} />
+          <form onSubmit={onSave} className="flex flex-col gap-4">
           {saveError && (
             <Alert variant="destructive">
               <AlertDescription>{saveError}</AlertDescription>
@@ -485,7 +495,6 @@ export function SettingsPage() {
             </Alert>
           )}
 
-          <Tabs tabs={visibleTabs} active={activeTab} onChange={(id) => setTab(id as SettingsTab)} label={t("title")} />
           {activeTab === "general" && (
             <Card>
               <CardHeader>
@@ -672,6 +681,7 @@ export function SettingsPage() {
               that would render it under content it cannot save. */}
           <p className="text-xs text-gray-500 dark:text-gray-400">{t("readOnlyNote")}</p>
         </form>
+        </>
       )}
 
       <ConfirmDialog

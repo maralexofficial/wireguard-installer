@@ -79,6 +79,36 @@
   body {
     @apply bg-gray-50 text-gray-900 antialiased dark:bg-gray-950 dark:text-gray-100;
   }
+
+  /* Native date/time controls (0.2.18, Alex 2026-12-11): the
+     browser only renders the picker indicator (calendar/clock
+     icon) and the native popup in the right colours when the
+     page declares its colour scheme. Without it the controls
+     default to the light scheme — a black indicator on the dark
+     input background, and a light popup in dark mode. `.dark`
+     is toggled on <html> by lib/theme.ts (user theme, else
+     APP_THEME, else light; "auto" follows the OS), so
+     `:root.dark` follows the resolved theme automatically.
+     The icon colours ALWAYS follow the theme, in BOTH
+     directions (Alex 2026-12-11: "die icons farben müssen
+     sich immer nach dem theme richten!!"):
+     dark icons in light mode, light icons in dark mode —
+     switching the theme flips them, never a fixed colour,
+     never a one-way fix. This is the ONLY date/time styling in the
+     app: the inputs themselves are the shared TailAdmin Input
+     component, so background, border, radius, padding and
+     focus ring already match every other text input — no
+     per-page rules exist. Deliberately NO invert filter on
+     the picker indicator: under `color-scheme: dark`
+     Chromium already renders it light, an invert would flip
+     it back to black. */
+  :root {
+    color-scheme: light;
+  }
+
+  :root.dark {
+    color-scheme: dark;
+  }
 }
 
 /* Sidebar/menu utilities, copied from the TailAdmin template.

@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.18] - 2026-12-11
+
+### Native date/time inputs match TailAdmin (app-wide `color-scheme`)
+
+Alex tested 0.2.17 live on node1 in the desktop browser (2026-12-11, screenshots) and reported that the Audit From/To date/time inputs do not look like TailAdmin: the picker icons are black and barely visible on the dark inputs, and the popups do not look like the TailAdmin demo ("Date Picker Input" / "Time Select Input").
+
+- **Root cause:** the app never told the browser its theme, so the native controls rendered with the light colour scheme — black calendar/clock indicator on a dark input, light popup in dark mode. The inputs themselves were already the shared TailAdmin `Input` (same background, border, radius, padding, focus ring as every text input); only the native indicator/popup was wrong.
+- **Fix, in ONE place (`web/frontend/src/index.css`, `@layer base`):** `:root { color-scheme: light; }` and `:root.dark { color-scheme: dark; }`. The `.dark` class is toggled on `<html>` by `lib/theme.ts` (user theme, else `APP_THEME`, else light; "auto" follows the OS), so the scheme follows the resolved theme automatically — in light AND dark mode, app-wide, for date/time inputs and any future native control. The icon colours ALWAYS follow the theme, in BOTH directions (Alex 2026-12-11: "die icons farben müssen sich immer nach dem theme richten!!"): light mode renders dark icons, dark mode renders light icons, switching the theme flips them — never a fixed colour, never a one-way fix. No per-page rules: grep confirms no date/time styling exists outside `index.css`.
+- **Deliberately NO `filter: invert()` on `::-webkit-calendar-picker-indicator`:** under `color-scheme: dark` Chromium already renders the indicator light; an invert would flip it back to black.
+- **Not verifiable here:** no browser exists in the build VM, so the fix could not be seen rendered in either theme — only the built CSS was checked for the rules. Live verification on node1 (dark + light theme, phone + desktop) stays owed.
+
+### Tabs: uniform spacing + subtle divider, owned by the shared component
+
+Alex (2026-12-11, screenshots of the Settings and Server tabs with the gap marked): on some pages the gap between the tab row and the tab content is too big, on others it is good — and there should be a subtle border under the tabs.
+
+- **Root cause:** the tab bar's own `mb-4` (16px) was the gap on Account/Security/Server — but on Settings the Tabs lived INSIDE the save form (`flex flex-col gap-4`), so the form gap stacked on top of the tab bar's margin: 32px there vs 16px everywhere else.
+- **Fix, in ONE place (shared `Tabs` component):** the component now owns the whole tabs-to-content spacing — pill row, then a divider directly under it (`mt-2`, `border-b border-gray-200` in light mode, `dark:border-gray-800` in dark mode — the same TailAdmin border tokens as the sidebar and table row borders), then the content (`mb-2`). Uniform everywhere: 8px pills → divider + 8px divider → content = 16px total, the value the good pages already had.
+- **Settings restructure:** the Settings `<Tabs>` moved OUT of the save `<form>` (it is navigation, not a form control; the form keeps the alerts, the tab Cards and the save button), so the form's flex gap can no longer double the spacing. No other page needed a change — all four tabbed pages (Settings, Account, Security, Server) render the shared `Tabs` with nothing between it and the content.
+
+### Header, sidebar, user menu: TailAdmin layout as-is
+
+Alex (2026-12-11, 5 screenshots: TailAdmin demo vs our GUI) noticed deviations in the user menu and the navigation — and his standing expectation is that the GUI uses EVERYTHING from the TailAdmin layout as-is, not custom lookalikes. Standing rule from now on (also in `docs/GUI.md`): use the template's layout components (header, sidebar, dropdowns) as they are; do not rebuild them custom.
+
+- **Header theme toggle — aligned.** The header now has the template's sun/moon toggle (SunIcon in dark mode, MoonIcon in light mode, same as the login page). It cycles Hell -> Dunkel -> Automatisch (same cycle and labels as the login page) and saves the SERVER-bound user preference via `api.updatePreferences` — a shortcut for the same setting as Account > Darstellung, not a second one. Prefs are re-read when the user menu opens and before each cycle, so an Account-page change never leaves the header stale. (This partly reverses the 0.2.10 "Topbar ist mir zu voll" cleanup, on Alex's order.)
+- **User menu — aligned.** The dropdown header shows name (display name, else username) + e-mail (was username + role), then "Profil bearbeiten" (`/account?tab=profile`), "Kontoeinstellungen" (`/account`), a "Sprache" submenu (the template's `DropdownMenuSub` + `RadioGroup` / `RadioItem`, Deutsch / English / Русский with a check on the current language — same server-bound preference, applied immediately, no localStorage write), and "Abmelden". New i18n keys `userMenu.editProfile` / `userMenu.accountSettings` (de/en/ru).
+- **Sidebar — audited, no change.** Grouped nav with section labels, icons and the template's `menu-item` active state — already the template's structure. No collapsible submenus (no page has children), no "NEU" badges (nothing to badge), always expanded (the template's icon-collapse is intentionally not implemented).
+- **Deliberately left out (no dead UI without a feature behind it):** no notification bell (no notification data, no notifications system in this version), no topbar search (no search feature behind the field), no "Support" item (no support target).
+
 ## [0.2.17] - 2026-12-11
 
 ### Audit filters: collapsible on mobile, split date + time, 12-hour defaults

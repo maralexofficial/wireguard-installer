@@ -368,12 +368,19 @@ unique across users). The routes act on the session user only
 `user` role can change nothing except this page and
 `/security`.
 
-**Appearance (0.2.10, model reworked in 0.2.16).** The theme
-toggle (Hell / Dunkel / Automatisch) and the language switcher
-moved from the topbar to `/account` (Alex: "Topbar ist mir zu
-voll") — the topbar now holds only the hamburger, the title
-and the avatar user menu. Since 0.2.11 the Appearance section
-lives in the Darstellung tab.
+**Appearance (0.2.10, model reworked in 0.2.16, header
+shortcuts added in 0.2.18).** The theme toggle (Hell / Dunkel /
+Automatisch) and the language switcher moved from the topbar
+to `/account` in 0.2.10 (Alex: "Topbar ist mir zu voll") —
+and came BACK into the header in 0.2.18 (Alex: the GUI uses
+the TailAdmin layout as-is), as shortcuts for the SAME
+server-bound preferences: the header toggle cycles the theme
+and saves via `api.updatePreferences`, the user menu's
+"Sprache" submenu saves the language the same way. The full
+selects stay on `/account` (Darstellung tab) — two controls
+for the same stored values, never two different settings.
+Since 0.2.11 the Appearance section lives in the Darstellung
+tab.
 
 Language and theme are TWO scopes, symmetric (0.2.16, Alex
 2026-12-11 — the Account control and the Settings control used
@@ -498,6 +505,77 @@ on wide screens the pills sit side by side in a row
 page-level sideways scrolling); on a phone they stack
 vertically, each pill full width. Same component API, same
 aria roles — all tabbed pages get the new look at once.
+
+Tabs-to-content spacing + divider (0.2.18, Alex
+2026-12-11): the shared `Tabs` component owns the WHOLE
+spacing — pill row, then a subtle divider directly under it,
+then the content. Uniform on every tabbed page: 8px pills →
+divider (`mt-2`) + 8px divider → content (wrapper `mb-2`) =
+16px total, the value the good pages already had. The
+divider is `border-gray-200` in light mode and
+`border-gray-800` in dark mode (the same TailAdmin border
+tokens as the sidebar and the table row borders). Pages must
+NOT add their own margin between `Tabs` and the content:
+the Settings page keeps its `Tabs` OUTSIDE the save form,
+because the form's `flex flex-col gap-4` doubled the 16px
+(32px tabs-to-content on Settings vs 16px everywhere else)
+— that was the inconsistency Alex saw. All four tabbed
+pages (Settings, Account, Security, Server) render the
+shared `Tabs` with nothing between it and the content.
+
+## Header, sidebar, user menu: TailAdmin layout as-is (0.2.18)
+
+Standing rule (Alex 2026-12-11: "Dabei dachte ich es ist
+klar das du alles von dem Layout nutzen sollst"): the GUI
+uses the TailAdmin template's layout components as they are
+— the vendored `ui/dropdown`, `ui/select`, `menu-item`
+utilities and icons in `web/frontend/src` — no custom
+lookalikes, no rebuilt header/sidebar/user menu. The audit
+against the TailAdmin demo (Alex 2026-12-11, 5 screenshots)
+found these deviations, and this is what happened to each:
+
+- **Header theme toggle — ALIGNED.** The header now has
+  the template's sun/moon toggle (SunIcon in dark mode,
+  MoonIcon in light mode, same as the login page). It cycles
+  Hell -> Dunkel -> Automatisch (same cycle and
+  `switchToDark` / `switchToAuto` / `switchToLight` labels
+  as the login page) and saves the SERVER-bound user
+  preference via `api.updatePreferences` + applies it
+  immediately — a shortcut for the same setting as Account
+  > Darstellung, not a second one. Prefs are re-read when
+  the user menu opens and before each cycle, so a change
+  made on the Account page never leaves the header stale.
+- **User menu — ALIGNED.** The dropdown header shows name
+  (display name, else username) + e-mail (was username +
+  role), then "Profil bearbeiten" (`/account?tab=profile`),
+  "Kontoeinstellungen" (`/account`), a "Sprache" submenu
+  (the template's `DropdownMenuSub` + `RadioGroup` /
+  `RadioItem`, Deutsch / English / Русский with a check on
+  the current language — same server-bound preference,
+  applied immediately, no localStorage write), and
+  "Abmelden" (destructive, as before). New i18n keys
+  `userMenu.editProfile` / `userMenu.accountSettings`
+  (de/en/ru); `language` and the `switchTo*` labels already
+  existed.
+- **Sidebar — AUDITED, no change.** Grouped nav with
+  section labels (Menü / Verwaltung / Konto), icons and the
+  template's `menu-item` active state — already the
+  template's structure. No collapsible submenus: no page has
+  children. No "NEU" badges: nothing to badge. Always
+  expanded: the template's icon-collapse is intentionally
+  not implemented (pre-existing decision).
+- **Notification bell — LEFT OUT.** There is no
+  notification data behind it, and no notifications system
+  is built in this version. A bell showing nothing (or fake
+  entries) would be dead UI.
+- **Topbar search — LEFT OUT.** There is no search feature
+  behind the "Suchen oder Befehl eingeben..." field.
+- **"Support" menu item — LEFT OUT.** There is no support
+  target to link to; a dead link stays out.
+
+The login page keeps its own temporary toggles (it has no
+header): language switcher with `persist={false}` and the
+theme cycle button.
 
 The agent's rewrite of `installer.conf` preserves the file's
 mode and owner/group (0.2.15): the installer grants the
@@ -729,6 +807,29 @@ never widens the window to a whole day and never jumps to a
 wrong date. Pure helpers: `web/frontend/src/lib/auditFilters.ts`
 (unit-tested, incl. the midnight crossing).
 
+**Native date/time look (0.2.18):** the inputs are the shared
+TailAdmin `Input`, so background, border, radius, padding and
+focus ring already match every text input. The picker
+indicator and popup follow the theme through ONE global rule
+in `web/frontend/src/index.css` (`@layer base`):
+`:root { color-scheme: light; }` and
+`:root.dark { color-scheme: dark; }` — the `.dark` class on
+`<html>` comes from `lib/theme.ts`, so the scheme follows the
+resolved theme (user, else `APP_THEME`, else light; "auto"
+follows the OS). The icon colours ALWAYS follow the theme, in
+BOTH directions (Alex 2026-12-11: "die icons farben müssen
+sich immer nach dem theme richten!!"): light mode renders
+dark icons, dark mode renders light icons, switching the
+theme flips them — never a fixed colour, never a one-way fix.
+Without it the browser rendered the native controls in the
+light scheme: black indicator on the dark input, light popup
+in dark mode (Alex 2026-12-11). No
+per-page date/time styling exists; deliberately no
+`filter: invert()` on the indicator (under `color-scheme:
+dark` Chromium already renders it light). Not visually
+verified in the build VM (no browser there) — live check on
+node1 in both themes stays owed.
+
 **Audit actor + details (0.2.17):** an empty stored actor
 renders as "system". Installer/updater/migrator write audit
 rows as actors (`install`/`installer`, `update`/`updater`,
@@ -867,6 +968,12 @@ the Clients table (Details / Revoke) and the session lists
 (Abmelden). The topbar holds only the hamburger, the title
 and the avatar user menu: the theme toggle and the language
 switcher moved to `/account` (Appearance section, see above).
+(0.2.18 reverses this in part on Alex's order to use the
+TailAdmin layout as-is: the header toggle + the user menu's
+"Sprache" submenu are back — shortcuts for the same
+server-bound preferences, see "Header, sidebar, user menu"
+below. The bell, the topbar search and "Support" stay out:
+no feature behind them.)
 
 **0.2.11 account tabs and security page.** `/account` is
 split into tabs (Profil | E-Mail | Darstellung) with the
