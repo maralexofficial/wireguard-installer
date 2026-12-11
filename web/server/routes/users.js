@@ -18,7 +18,7 @@ const { callAgent, AgentError } = require('../lib/agentClient');
 const { requireLogin, requirePermission, freshIdentity } = require('../lib/auth');
 const { signSession, setSessionCookie, parseCookies } = require('../lib/session');
 const { revokeSessionHash } = require('../lib/revocations');
-const { listSessions, getSession, removeSession, touchSession, reissueSession, tokenPayload } = require('../lib/sessions');
+const { listSessions, getSession, removeSession, touchSession, reissueSession, tokenPayload, onlineUsernames } = require('../lib/sessions');
 const { hasPermission } = require('../../../agent/lib/permissions');
 const { validName, validEmail, isNonEmptyString } = require('../lib/validate');
 
@@ -33,7 +33,17 @@ function usersRouter(config, agentToken, sessionSecret) {
 
   router.get('/', requirePermission('users:read'), async (req, res) => {
     try {
-      return res.json(await callAgent(config, agentToken, req.user, 'GET', '/api/v1/users'));
+      const data = await callAgent(config, agentToken, req.user, 'GET', '/api/v1/users');
+      // Online flag (0.2.21): the session registry is
+      // Express-side (the agent owns no session data), so the
+      // boolean is derived here — a user is online with at
+      // least one active (not expired, not revoked) session.
+      // Only the boolean is added, no session details; the
+      // users:read gate above (and the agent re-check) is
+      // unchanged.
+      const online = onlineUsernames(config);
+      const users = (data.users || []).map((u) => ({ ...u, online: online.has(u.username) }));
+      return res.json({ ...data, users });
     } catch (e) {
       return forwardError(res, e);
     }

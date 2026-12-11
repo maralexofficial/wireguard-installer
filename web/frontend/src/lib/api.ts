@@ -76,6 +76,11 @@ export interface GuiUser {
   email: string;
   display_name: string | null;
   is_master?: boolean;
+  // Online flag (0.2.21): at least one active (not expired,
+  // not revoked) GUI session. Derived Express-side from the
+  // session registry and added to the users list response;
+  // only the boolean, no session details.
+  online?: boolean;
 }
 
 export interface Account {
@@ -431,7 +436,7 @@ export const api = {
   // — no secrets, only display values, re-read from
   // installer.conf on every request.
   branding: () =>
-    request<{ app_title: string; app_logo_url: string; app_language: string; app_theme: string }>("/api/branding"),
+    request<{ app_title: string; app_logo_url: string; app_language: string; app_theme: string; spinner_color: string }>("/api/branding"),
   updateSettings: (settings: Record<string, string>) =>
     request<SettingsUpdateResult>("/api/settings", { method: "POST", body: JSON.stringify({ settings }) }),
   // The SMTP password lives in <base>/smtp-password (mode 600),

@@ -1,5 +1,5 @@
 // Tabs: the shared tab bar (Settings, Account, Security,
-// Server), in TailAdmin style — PILL tabs (0.2.16, Alex
+// Server, ClientDetail since 0.2.21), in TailAdmin style — PILL tabs (0.2.16, Alex
 // 2026-12-11: the underline tabs looked dated). Each tab is a
 // rounded-full button: the active pill is filled brand-500 with
 // white text, inactive pills are a subtle muted background with

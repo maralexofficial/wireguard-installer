@@ -11,7 +11,7 @@ const KNOWN_KEYS = new Set([
   'ENDPOINT', 'CLIENT_DNS', 'IP_FORWARDING',
   'GUI_ENABLED', 'AGENT_BIND', 'AGENT_PORT',
   'APP_TITLE', 'APP_URL', 'TRUST_PROXY',
-  'APP_LANGUAGE', 'APP_THEME',
+  'APP_LANGUAGE', 'APP_THEME', 'SPINNER_COLOR',
   'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_FROM', 'SMTP_SECURE',
   'TWOFA_POLICY', 'TWOFA_REQUIRED_ROLES',
 ]);
@@ -33,6 +33,7 @@ const DEFAULTS = {
   TRUST_PROXY: 'no',
   APP_LANGUAGE: 'en',
   APP_THEME: 'light',
+  SPINNER_COLOR: 'brand',
   SMTP_HOST: '',
   SMTP_PORT: '587',
   SMTP_USER: '',
@@ -126,7 +127,7 @@ function readVersion() {
       if (v) return v;
     } catch (e) { /* try the next candidate */ }
   }
-  return '0.2.20';
+  return '0.2.21';
 }
 
 module.exports = { loadConfig, DEFAULTS };

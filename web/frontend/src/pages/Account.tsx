@@ -195,9 +195,7 @@ export function AccountPage() {
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : (
-          <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
-            <Spinner /> {tc("loading")}
-          </div>
+          <Spinner size="lg" label={tc("loadingAccount")} />
         )}
       </div>
     );

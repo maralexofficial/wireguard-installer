@@ -114,15 +114,7 @@ export function ClientsPage() {
 
   return (
     <div>
-      <PageHeader
-        title={t("title")}
-        description={t("description")}
-        actions={
-          canCreate ? (
-            <Button onClick={() => setAddOpen(true)}>{t("addClient")}</Button>
-          ) : undefined
-        }
-      />
+      <PageHeader title={t("title")} description={t("description")} />
       {error && (
         <Alert variant="destructive" className="mb-4">
           <AlertDescription>{error}</AlertDescription>
@@ -130,6 +122,7 @@ export function ClientsPage() {
       )}
       <DataTable
         labelledBy={t("title")}
+        actions={canCreate ? <Button onClick={() => setAddOpen(true)}>{t("addClient")}</Button> : undefined}
         filters={
           <FilterBar
             toggleLabel={t("filtersToggle")}
@@ -173,7 +166,7 @@ export function ClientsPage() {
           {!clients && (
             <TableRow>
               <TableCell colSpan={7} className="px-4 py-8 text-center text-sm text-gray-500">
-                <Spinner /> {tc("loading")}
+                <Spinner size="md" label={tc("loadingClients")} />
               </TableCell>
             </TableRow>
           )}

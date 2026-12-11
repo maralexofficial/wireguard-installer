@@ -11,7 +11,7 @@ import { useSearchParams } from "react-router";
 // is stored as a bare URL (no ?tab=), every other tab as
 // ?tab=<id>; updates use replace, so switching tabs does not fill
 // the browser history. Used by every tabbed page (Settings,
-// Account, Security, Server) — 0.2.15, Alex 2026-12-11: before
+// Account, Security, Server, ClientDetail) — 0.2.15, Alex 2026-12-11: before
 // this, two pages only read ?tab= once on mount and none of them
 // wrote it back, so a reload always reset to the first tab.
 export function usePersistentTab<T extends string>(

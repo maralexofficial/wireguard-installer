@@ -23,22 +23,34 @@ import { Table } from "./ui/table";
 // as they are; only long, growing lists opt in (Audit, Clients,
 // Server Logs, Users, Sessions, ClientDetail history). See
 // docs/GUI.md, "Filter + Pagination: generic, opt-in".
+//
+// Page-level list actions (0.2.21, Alex 2026-12-11: the Refresh
+// / Add buttons sat top-right — they belong at the marked spot):
+// pass `actions` and they render as ONE left-aligned row BELOW
+// the FilterBar and directly ABOVE the table — the same spot on
+// every list page (Server Logs Refresh, Users Add user, Clients
+// Add client), never top-right in the page header. Header
+// actions that are not list actions (Server start/stop/restart/
+// sync, ClientDetail Back/Revoke) stay in the PageHeader.
 export function DataTable({
   children,
   labelledBy,
   title,
   filters,
+  actions,
   pagination,
 }: {
   children: ReactNode;
   labelledBy?: string;
   title?: string;
   filters?: ReactNode;
+  actions?: ReactNode;
   pagination?: ReactNode;
 }) {
   return (
     <>
       {filters && <div className="mb-4">{filters}</div>}
+      {actions && <div className="mb-4 flex flex-wrap justify-start gap-2">{actions}</div>}
       <Card className="p-0! overflow-hidden">
         {title && (
           <div className="border-b border-gray-200 px-4 py-3 dark:border-gray-800">

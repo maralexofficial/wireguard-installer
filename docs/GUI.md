@@ -640,6 +640,7 @@ stale startup config.
 | `APP_URL` | Public URL the GUI is reachable at; basis for links shown to users | Immediately |
 | `APP_LANGUAGE` | Default language of the app (0.2.16, General tab): `de` / `en` / `ru`. Shown on the login page and for users without their own language (or who chose "App-Sprache") | Immediately |
 | `APP_THEME` | Default theme of the app (0.2.16, Appearance tab): `light` / `dark` / `auto`. Shown on the login page and for users without their own theme (or who chose "App-Theme") | Immediately |
+| `SPINNER_COLOR` | Loading-spinner color (0.2.21, Appearance tab): `brand` (default) / `green` / `red` / `amber` / `violet` / `cyan`. Applies app-wide incl. the login page (via public `/api/branding`); unknown values fall back to `brand` | Immediately |
 | `ENDPOINT` | Public endpoint for clients (`host:port`) | Immediately (the CLI reads `installer.conf` fresh on every run) |
 | `CLIENT_DNS` | DNS server in client profiles | Immediately, for newly created profiles |
 | `IP_FORWARDING` | Kernel IPv4 forwarding (`sysctl`, as `install.sh` does) + persistent `sysctl.d` file + NAT `PostUp`/`PostDown` rules in `wg0.conf` | Kernel flag immediately; NAT rules after a WireGuard interface restart |
@@ -683,7 +684,29 @@ yet — that would need multipart handling, file storage and
 serving; follow-up candidates are a file upload, a favicon
 URL and a server-side default theme. Since 0.2.16 the tab also
 holds `APP_THEME`, the app-wide default theme (see "Appearance"
-under `/account` for the user/app split).
+under `/account` for the user/app split), and since 0.2.21
+`SPINNER_COLOR`, the loading-spinner color with a live preview.
+
+**Loading spinner (0.2.21):** ONE generic `Spinner` component
+(`web/frontend/src/components/ui/spinner.tsx`) for every
+loading state — a colored border ring (Material-Tailwind
+style), customizable per usage: `size` (sm/md/lg), `label`
+(WHAT is being loaded, e.g. "Loading settings…" /
+"Loading audit log…", i18n de/en/ru), `percent` (renders
+inside the ring as a determinate arc + percentage — ONLY for
+callers with real progress; plain API loads get the
+indeterminate ring, never a fake percentage) and an optional
+per-usage `color` override. With a label it renders CENTERED
+in its area, label below the ring — the page/table loading
+pattern everywhere (Settings, Audit, Users, Clients,
+ClientDetail + history, Dashboard, Server, Account, Security,
+Sessions, 2FA setup, app start); the login submit button uses
+the small inline variant. The ring color is the
+`SPINNER_COLOR` appearance setting, applied as the
+`--spinner-color` CSS variable from `/api/branding` (public,
+so pre-login too) and cached in localStorage
+(`wg-spinner-color`) so the first loading state already uses
+it; palette + brand fallback in `lib/spinnerColor.ts`.
 
 The save response carries `restart_required: {gui, agent,
 interface}` plus `applied` / `apply_failed` lists. When
@@ -855,13 +878,48 @@ them. They are OPTIONAL per table: a page opts in by passing
 pagination; small fixed tables stay plain. Opted in: Audit
 (server-side, default 50/page), Clients (search by name/IP),
 Server Logs (search + source SELECT), Users (search by
-username/e-mail/role), Sessions (search by
+username/e-mail/role + online-status SELECT + role SELECT,
+0.2.21), Sessions (search by
 device/browser/OS/IP), ClientDetail history (standalone
 `FilterBar` WITHOUT a table over the last connections, capped
 at 5, no pagination — the reuse-without-a-table case). Plain:
 Server Details (fixed Eigenschaft | Wert property list),
 ClientDetail details table (fixed property list), Dashboard
 summaries (bounded lists linking to the full pages).
+
+**List action row (0.2.21):** page-level LIST actions (Server
+Logs Refresh, Users Add user, Clients Add client) render in
+ONE left-aligned action row BELOW the FilterBar and directly
+ABOVE the table — the same spot on every list page, via
+`DataTable`'s optional `actions` prop. They never sit
+top-right in the page header (Alex 2026-12-11, marked on
+desktop screenshots). Header actions that are not list
+actions stay in the `PageHeader`: Server start/stop/restart/
+sync (lifecycle for the whole page, not one table) and
+ClientDetail Back/Revoke. Audit Apply/Reset live inside its
+FilterBar form; Dashboard "show all" is a card footer link.
+
+**Users filters (0.2.21):** search + online status (All /
+Online / Offline) + role (All + superadmin / developer /
+manager / user), all generic `FilterSelect` fields in the
+shared FilterBar; matchers `matchUserStatus` / `matchUserRole`
+in `web/frontend/src/lib/tableFilters.ts`. A GUI user is
+**online** when they have at least one active session — not
+expired and not revoked (token hash in the revocation list,
+or issued before the user's last password change/reset). The
+session registry is Express-side, so Express derives the
+boolean (`onlineUsernames` in `web/server/lib/sessions.js`)
+and adds `online` to each user in the `GET /api/users`
+response; only the boolean is exposed, no session details,
+and the `users:read` permission gate is unchanged.
+
+**Client detail tabs (0.2.21):** `/clients/:name` uses the
+shared `Tabs` component with `?tab=` persistence
+(`usePersistentTab`): **Details** (details table + client
+profile/QR) and **History** (7/30/90-day range, stats,
+traffic chart, last connections with their standalone
+FilterBar). Stacked full-width pills on mobile like every
+tabbed page; Back/Revoke stay header actions.
 
 **Audit filter rules (0.2.17):** From/To are FOUR native
 inputs (date + time per side), not `datetime-local` — on
@@ -918,9 +976,9 @@ at 390px (scrollable content).
 | `/change-password` | Voluntary password-change page (password + e-mail away from `superadmin@local` while the placeholder is still set); also reachable from the Security page (stepped modal). | logged in |
 | `/` | Dashboard: server state, client count, connected clients, doctor issues (summary endpoint). | `dashboard:read` |
 | `/clients` | Client table: generic FilterBar (search by name/IP) + generic PaginationControls (per-page 25/50/100), add, revoke (confirm), export. The Clients page is the proof case for the generic components: the same Filter box, Pagination and per-page select as the Audit page (0.2.17). Row actions (Details / Revoke) are icon-only on a phone and icon + text on a wider screen (shared `ActionButton`, 0.2.10). | `clients:read` / `create` / `delete` / `export` |
-| `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. Connection history (0.2.7): sessions, total connected time, last connections and a traffic graph (7/30/90 days). The details card is a real table since 0.2.9 (Eigenschaft \| Wert, same DataTable as the Server Details — the public key cell wraps with break-all instead of nowrap, it is one long token). The last-connections list has a standalone FilterBar (search by date/duration, 0.2.17) without a table, capped at 5, no pagination. | `clients:read` / `delete` / `export` |
+| `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. Connection history (0.2.7): sessions, total connected time, last connections and a traffic graph (7/30/90 days). The details card is a real table since 0.2.9 (Eigenschaft \| Wert, same DataTable as the Server Details — the public key cell wraps with break-all instead of nowrap, it is one long token). Tabs Details | History since 0.2.21 (shared Tabs, ?tab= persistence; Back/Revoke stay header actions). The last-connections list has a standalone FilterBar (search by date/duration, 0.2.17) without a table, capped at 5, no pagination. | `clients:read` / `delete` / `export` |
 | `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), live console (Live-Konsole tab, 0.2.16: SSE tail of `wireguard-gui` + `wireguard-agent` (+ `wg-quick@<iface>`), service + level filter, pause, auto-scroll, 500-line cap — a reverse proxy must not buffer the stream, see "Reverse proxy" above; 0.2.17: connecting/error states with Retry, pending Apply/Reset filters; 0.2.20: console filters in the generic collapsible FilterBar, stream controls always visible), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). Details renders as a real table since 0.2.9 (Eigenschaft \| Wert header, horizontally scrollable on mobile, values whitespace-nowrap so the endpoint never wraps letter by letter; the agent-bind note is a second line inside its value cell). Details is a FIXED property list: no filter, no pagination (0.2.17, opt-in rule). The Logs tab opts in to the generic FilterBar (search + source SELECT) + PaginationControls (0.2.17). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
-| `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. Generic FilterBar (search by username/e-mail/role) + generic PaginationControls (0.2.17); the redundant outer Card with its duplicate title is gone (the PageHeader already carries it). Each row expands to that user's GUI sessions (0.2.10, `sessions:read` / `revoke`) — the shared `SessionList` has the same FilterBar (search by device/browser/OS/IP) + PaginationControls (0.2.17). | `users:read` / `create` / `update` / `delete` / `reset-password` |
+| `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. Generic FilterBar (search by username/e-mail/role + online-status SELECT + role SELECT, 0.2.21; online = at least one active, not expired/revoked, session — boolean derived Express-side) + generic PaginationControls (0.2.17); Add user sits in the left-aligned action row below the FilterBar (0.2.21); the redundant outer Card with its duplicate title is gone (the PageHeader already carries it). Each row expands to that user's GUI sessions (0.2.10, `sessions:read` / `revoke`) — the shared `SessionList` has the same FilterBar (search by device/browser/OS/IP) + PaginationControls (0.2.17). | `users:read` / `create` / `update` / `delete` / `reset-password` |
 | `/account` | Own account in tabs (Profil \| E-Mail \| Darstellung, 0.2.11): username, display name, e-mail. Appearance (own language + theme, stored with the user — "Deine Sprache" / "Dein Theme", each with an "App-…" option that follows the app default; 0.2.16, see "Appearance" above). Every role. | `account:read` / `profile:update` / `email:update` |
 | `/security` | Own security in tabs (Sitzungen \| Passwort \| Zwei-Faktor-Authentifizierung, 0.2.11; real 2FA tab since 0.2.13): own GUI sessions with per-session logout, password-change button (opens the stepped modal), 2FA setup in a stepped modal (0.2.14: current password, QR + masked manual key, code, backup codes with a required saved-checkbox)/disable/backup codes. Every role. | `account:read` / `password:update` / `sessions:read` / `sessions:revoke` / `two-factor:update` |
 | `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance, Security (0.2.13: the 2FA policy — optional / required for all / required per role). Tabs persist in the URL (`?tab=`, 0.2.15). The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. General holds the app default language (`APP_LANGUAGE`, 0.2.16), Appearance the app default theme (`APP_THEME`, 0.2.16) — both app-wide defaults, NOT per-user. | `settings:read` / `settings:write` |
@@ -1137,7 +1195,7 @@ for auth (except the auth entry points). Error shape:
 | `PATCH /api/account/email` | `email:update` | `{email}` — own account only. |
 | `GET /api/account/sessions` | `sessions:read` | Own GUI sessions: `{sessions: [{id, username, device, browser, os, ip, created_at, last_seen_at, expires_at, current}]}`. Never a token or token hash. |
 | `DELETE /api/account/sessions/:id` | `sessions:revoke` | Revokes one own session immediately → `{revoked: <id>, current}`; revoking the current session logs the caller out. |
-| `GET /api/users` | `users:read` | |
+| `GET /api/users` | `users:read` | User list; each user carries `online` (boolean, 0.2.21: at least one active, not expired/revoked, GUI session — derived Express-side from the session registry, no session details). |
 | `POST /api/users` | `users:create` | `{username, role, password?, email, display_name?}` — e-mail is REQUIRED → generated password shown once when omitted. |
 | `PATCH /api/users/:username` | `users:update` | `{role?, email?, display_name?}` → change role/e-mail. E-mail must stay valid, unique and non-empty. Not your own role, not the last superadmin. |
 | `POST /api/users/:username/reset-token` | `users:reset-password` | Issues a one-time reset token (1 hour, single use) — same flow as `wireguard user reset-password`. |

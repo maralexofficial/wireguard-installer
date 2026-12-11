@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.21] - 2026-12-11
+
+### List action buttons: left, below the filter bar, above the table
+
+Alex tested 0.2.20 live on node1 on desktop (2026-12-11, screenshots with a red arrow): "der button refresh muss an die markierte stelle! genauso bei users."
+
+- **Server Logs Refresh, Users Add user and Clients Add client** now render in ONE left-aligned action row below the FilterBar and directly above the table — the same spot on every list page, via `DataTable`'s new optional `actions` prop. No list action sits top-right in the page header anymore. Button style, labels and permissions are unchanged (Add client stays `clients:create`-gated).
+- **Inventory:** the only top-right page actions left are not list actions and stay in the header — Server Sync/Start/Stop/Restart (lifecycle for the whole page) and ClientDetail Back/Revoke. Audit Apply/Reset live inside its FilterBar form; Dashboard "show all" is a card footer link; Account/Security/Settings buttons are form/card actions.
+
+### Users: online-status and role filters
+
+"auf der users seite nutzen wir scheinbar auch andere filter??? können wir dort noch zb online status filter?" — Users had only the search field; it now has the richer set, all in the generic FilterBar with the shared `FilterSelect`:
+
+- **Online status (All / Online / Offline)** and **role (All / superadmin / developer / manager / user)**, next to the existing search; the active-count badge counts all three. Matchers `matchUserStatus` / `matchUserRole` live in the shared `lib/tableFilters.ts` (node-checked).
+- **Online definition:** a GUI user is online with at least one active session — not expired and not revoked (token hash in the revocation list, or issued before the user's last password change/reset). The session registry is Express-side, so Express derives the boolean (`onlineUsernames` in `web/server/lib/sessions.js`, functionally checked in `tests/sessions-check.js`) and adds `online` to each user in the `GET /api/users` response. Only the boolean is exposed — no session details — and the `users:read` permission model is unchanged.
+- New i18n strings (de/en/ru) for the status label/options and the All-roles option.
+
+### Client detail: Details | History tabs
+
+"Clients brauchen die tabs .." — `/clients/:name` no longer stacks Details + Client profile + History; it uses the shared `Tabs` component with `?tab=` persistence (`usePersistentTab`), stacked full-width pills on mobile like every tabbed page:
+
+- **Details tab:** the details table + client profile/QR card, side by side on desktop as before.
+- **History tab:** range selector (7/30/90 days), stats, traffic chart, last connections with their standalone FilterBar.
+- Back/Revoke stay header actions; no content lost, no behaviour change beyond the tab presentation. Tab labels reuse the existing Details/History strings (no new i18n keys).
+
+### Loading spinner: colored, centered, labeled, customizable
+
+Alex, same desktop test (2026-12-11, Settings "Loading..." and Audit table spinner screenshots): "Die loading spinner bekommen wir auch schöner hin!" (Material Tailwind colored spinners as reference, "eventuell mit appareance setting unter app einstellungen!"), refined: "vorallem mittig und mit etwas info .. was versucht wird zu laden .. vielleicht sowas wie prozent innerhalb des spinners wenn möglich .. natürlich alles anpassbar".
+
+- **ONE generic `Spinner`** (`components/ui/spinner.tsx`, reworked in place — no second component): a colored border ring, customizable per usage with `size` (sm/md/lg), `label`, `percent` and a per-usage `color` override. With a label it renders **centered** in its area, label below the ring.
+- **Every loading state unified** (inventory suite-asserted: `animate-spin` exists only in the Spinner): app start, Settings, Audit, Users, Clients, ClientDetail + history, Dashboard, Server details, Account, Security, Sessions list, 2FA setup and Forgot-password are centered with a label saying WHAT is loading ("Loading settings…", "Loading audit log…", …, i18n de/en/ru); the login submit button uses the small inline variant. No page keeps its own spinner markup.
+- **Percent inside the ring** renders as a determinate arc + percentage, but ONLY when a caller passes real progress — no current caller has any (plain API loads), so they show the indeterminate ring + label. Never a fake/animated percentage.
+- **`SPINNER_COLOR` appearance setting** (Settings → Appearance, superadmin, live preview): fixed palette brand blue (default) / green / red / amber / violet / cyan, theme-safe in light + dark. Plumbed per the 0.2.13 lesson — agent EDITABLE validator, `PUBLIC_KEYS`, both config key lists, defaults `brand` — and exposed via public `/api/branding` (`spinner_color`) so it applies pre-login; applied as the `--spinner-color` CSS variable and cached in localStorage for the first paint. Unknown values are rejected on save (400) and fall back to brand in the frontend resolver if hand-edited. Round-trip suite-tested (save → settings read-back → branding).
+
+**Not verifiable here:** no browser exists in the build VM, so the action-row placement, the Users filter bar, the client tabs at 390px and the spinner look/centering could not be seen rendered — only source-level assertions plus the node checks. Live verification on node1 stays owed.
+
 ## [0.2.20] - 2026-12-11
 
 ### Live console: filters in the generic FilterBar

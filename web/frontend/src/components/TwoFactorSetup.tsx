@@ -30,6 +30,7 @@ export function TwoFactorSetup({
   onCancel: () => void;
 }) {
   const { t } = useTranslation("security");
+  const { t: tc } = useTranslation("common");
   const toast = useToast();
   const [setup, setSetup] = useState<{ otpauth_url: string; secret: string } | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
@@ -93,9 +94,7 @@ export function TwoFactorSetup({
 
   if (!setup) {
     return (
-      <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
-        <Spinner className="h-4 w-4" />
-      </div>
+      <Spinner size="md" label={tc("loadingTwoFactor")} />
     );
   }
 

@@ -51,6 +51,7 @@ type SecurityTab = "sessions" | "password" | "twoFactor";
 export function SecurityPage() {
   const { t } = useTranslation("security");
   const { t: tAuth } = useTranslation("auth");
+  const { t: tc } = useTranslation("common");
   const toast = useToast();
   const { logout } = useAuth();
   const navigate = useNavigate();
@@ -227,9 +228,7 @@ export function SecurityPage() {
               </Alert>
             )}
             {!account && !twofaError && (
-              <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
-                <Spinner className="h-4 w-4" />
-              </div>
+              <Spinner size="md" label={tc("loadingSecurity")} />
             )}
             {account && (
               <>

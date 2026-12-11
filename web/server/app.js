@@ -45,6 +45,11 @@ function createApp(config, agentToken, sessionSecret) {
       app_logo_url: file.APP_LOGO_URL || '',
       app_language: file.APP_LANGUAGE || DEFAULTS.APP_LANGUAGE || 'en',
       app_theme: file.APP_THEME || DEFAULTS.APP_THEME || 'light',
+      // Spinner color (0.2.21): public like the theme default,
+      // so the loading spinner is colored pre-login too. An
+      // unknown hand-edited value falls back to brand in the
+      // frontend resolver (lib/spinnerColor.ts).
+      spinner_color: file.SPINNER_COLOR || DEFAULTS.SPINNER_COLOR || 'brand',
     });
   });
 

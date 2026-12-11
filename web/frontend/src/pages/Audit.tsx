@@ -304,7 +304,7 @@ export function AuditPage() {
           {loading ? (
             <TableRow>
               <TableCell colSpan={4} className="px-4 py-8 text-center text-sm text-gray-500">
-                <Spinner /> {tc("loading")}
+                <Spinner size="md" label={tc("loadingAudit")} />
               </TableCell>
             </TableRow>
           ) : entries.length === 0 ? (

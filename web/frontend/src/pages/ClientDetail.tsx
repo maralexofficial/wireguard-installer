@@ -11,6 +11,8 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { DataTable } from "../components/DataTable";
 import { FilterBar, FilterSearch } from "../components/FilterBar";
 import { QrCode } from "../components/QrCode";
+import { Tabs } from "../components/Tabs";
+import { usePersistentTab } from "../lib/usePersistentTab";
 import { StatCard } from "../components/StatCard";
 import { TrafficChart } from "../components/TrafficChart";
 import { useToast } from "../components/Toast";
@@ -53,6 +55,14 @@ export function ClientDetailPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyFailed, setHistoryFailed] = useState(false);
   const [historyFiltersOpen, setHistoryFiltersOpen] = useState(false);
+  // Tabs (0.2.21, Alex 2026-12-11: "Clients brauchen die
+  // tabs"): Details (details table + client profile/QR) |
+  // History (range selector, stats, traffic, last connections
+  // with its filter) — the shared Tabs component with ?tab=
+  // persistence, stacked full-width pills on mobile like
+  // everywhere. Back/Revoke stay header actions; no content
+  // or behaviour changes beyond the tab presentation.
+  const [tab, setTab] = usePersistentTab(["details", "history"] as const, "details");
 
   // Last-connections filter (0.2.17): the standalone
   // FilterBar reused WITHOUT a table — the history list is a
@@ -158,9 +168,7 @@ export function ClientDetailPage() {
   }
   if (!client) {
     return (
-      <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
-        <Spinner /> {tc("loading")}
-      </div>
+      <Spinner size="lg" label={tc("loadingClient")} />
     );
   }
 
@@ -183,6 +191,16 @@ export function ClientDetailPage() {
           </>
         }
       />
+      <Tabs
+        tabs={[
+          { id: "details", label: t("detail.detailsTitle") },
+          { id: "history", label: t("detail.historyTitle") },
+        ]}
+        active={tab}
+        onChange={(id) => setTab(id as "details" | "history")}
+        label={client.name}
+      />
+      {tab === "details" && (
       <div className="grid gap-4 lg:grid-cols-2">
         {/* Details as a real table (0.2.9, same change as Server
             Details): the definition-list card rendered long
@@ -304,11 +322,13 @@ export function ClientDetailPage() {
           </CardContent>
         </Card>
       </div>
+      )}
 
       {/* Connection history (0.2.7): sessions, total connected
-          time, last connections and a traffic graph. The card
-          sits below Details/Profile in the same card style. */}
-      <Card className="mt-4">
+          time, last connections and a traffic graph — its own
+          tab since 0.2.21, same card style. */}
+      {tab === "history" && (
+      <Card>
         <CardHeader>
           <CardTitle>{t("detail.historyTitle")}</CardTitle>
         </CardHeader>
@@ -330,9 +350,7 @@ export function ClientDetailPage() {
             ))}
           </div>
           {historyLoading && (
-            <div className="flex items-center gap-2 py-6 text-sm text-gray-500">
-              <Spinner /> {tc("loading")}
-            </div>
+            <Spinner size="md" label={tc("loadingHistory")} />
           )}
           {!historyLoading && historyFailed && (
             <p className="py-2 text-sm text-red-600 dark:text-red-400">{t("detail.historyFailed")}</p>
@@ -405,6 +423,7 @@ export function ClientDetailPage() {
           )}
         </CardContent>
       </Card>
+      )}
 
       <ConfirmDialog
         open={exportOpen}

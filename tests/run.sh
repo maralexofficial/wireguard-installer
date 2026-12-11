@@ -1370,7 +1370,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.20" "cli: version is 0.2.20"
+    assert_contains "$out" "wireguard-installer 0.2.21" "cli: version is 0.2.21"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -3481,6 +3481,138 @@ test_audit_actors() {
     rm -rf "$tmpbase"
 }
 
+# test_list_actions_users_filters_client_tabs (0.2.21, Alex
+# 2026-12-11 desktop screenshots): (1) list action buttons
+# (Server Logs Refresh, Users Add user, Clients Add client)
+# sit in ONE left-aligned row below the FilterBar, directly
+# above the table — DataTable's optional `actions` prop —
+# never top-right in the PageHeader; non-list header actions
+# (Server lifecycle, ClientDetail Back/Revoke) stay. (2) Users
+# filters: search + online status + role in the generic
+# FilterBar; the online boolean is derived Express-side from
+# the session registry (onlineUsernames, functionally checked
+# in tests/sessions-check.js; matchers in table-helpers).
+# (3) ClientDetail tabs Details | History via the shared Tabs
+# + usePersistentTab.
+test_list_actions_users_filters_client_tabs() {
+    local table="$ROOT/web/frontend/src/components/DataTable.tsx"
+    assert_contains "$(cat "$table")" "actions?:" "list actions: DataTable takes an optional actions prop"
+    assert_contains "$(cat "$table")" "{actions &&" "list actions: action row renders only when the page opts in"
+    assert_contains "$(cat "$table")" "justify-start" "list actions: action row is left-aligned"
+    local f_line a_line c_line
+    f_line="$(grep -n '{filters &&' "$table" | head -1 | cut -d: -f1)"
+    a_line="$(grep -n '{actions &&' "$table" | head -1 | cut -d: -f1)"
+    c_line="$(grep -n '<Card' "$table" | head -1 | cut -d: -f1)"
+    if [ "$f_line" -lt "$a_line" ] && [ "$a_line" -lt "$c_line" ]; then pass "list actions: row sits below the FilterBar, above the table"; else fail "list actions: row order filters $f_line, actions $a_line, card $c_line"; fi
+    local server_page="$ROOT/web/frontend/src/pages/Server.tsx"
+    assert_contains "$(cat "$server_page")" 'actions={' "list actions: Server Logs Refresh uses the action row"
+    assert_contains "$(cat "$server_page")" 'tc("refresh")' "list actions: Refresh button kept"
+    assert_not_contains "$(cat "$server_page")" "justify-end" "list actions: no top-right row left on the Server page"
+    local users_page="$ROOT/web/frontend/src/pages/Users.tsx"
+    local clients_page="$ROOT/web/frontend/src/pages/Clients.tsx"
+    assert_contains "$(cat "$users_page")" 'actions={<Button onClick={() => setAddOpen(true)}>{t("addUser")}</Button>}' "list actions: Add user uses the action row"
+    assert_contains "$(cat "$users_page")" '<PageHeader title={t("title")} description={t("description")} />' "list actions: Users PageHeader carries no actions anymore"
+    assert_contains "$(cat "$clients_page")" '<PageHeader title={t("title")} description={t("description")} />' "list actions: Clients PageHeader carries no actions anymore"
+    assert_contains "$(cat "$clients_page")" 'actions={canCreate ? <Button onClick={() => setAddOpen(true)}>{t("addClient")}</Button> : undefined}' "list actions: Add client uses the action row (permission-gated)"
+    assert_contains "$(cat "$server_page")" 't("restart")' "list actions: Server lifecycle buttons stay in the header"
+    # Users filters.
+    assert_contains "$(cat "$users_page")" "FilterSelect" "users filters: status/role reuse the generic FilterSelect"
+    assert_contains "$(cat "$users_page")" 'id="users-status"' "users filters: online-status select wired"
+    assert_contains "$(cat "$users_page")" 'id="users-role"' "users filters: role select wired"
+    assert_contains "$(cat "$users_page")" 't("statusLabel")' "users filters: status label translated"
+    assert_contains "$(cat "$users_page")" 't("statusOnline")' "users filters: Online option translated"
+    assert_contains "$(cat "$users_page")" 't("statusOffline")' "users filters: Offline option translated"
+    assert_contains "$(cat "$users_page")" 't("roleAll")' "users filters: All-roles option translated"
+    assert_contains "$(cat "$users_page")" "matchUserStatus" "users filters: status matcher from tableFilters"
+    assert_contains "$(cat "$users_page")" "matchUserRole" "users filters: role matcher from tableFilters"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/tableFilters.ts")" "export function matchUserStatus" "users filters: matchUserStatus lives in the shared helpers"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/tableFilters.ts")" "export function matchUserRole" "users filters: matchUserRole lives in the shared helpers"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/api.ts")" "online?: boolean" "users filters: GuiUser carries the online flag"
+    assert_contains "$(cat "$ROOT/web/server/lib/sessions.js")" "function onlineUsernames" "users filters: online derivation lives in the session registry"
+    assert_contains "$(cat "$ROOT/web/server/routes/users.js")" "onlineUsernames(config)" "users filters: users list response gains the online boolean"
+    assert_contains "$(cat "$ROOT/web/server/routes/users.js")" "requirePermission('users:read')" "users filters: users:read gate unchanged"
+    local lang
+    for lang in de en ru; do
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/users.json")" '"statusLabel"' "users filters: $lang status label exists"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/users.json")" '"roleAll"' "users filters: $lang role-all label exists"
+    done
+    # ClientDetail tabs.
+    local detail="$ROOT/web/frontend/src/pages/ClientDetail.tsx"
+    assert_contains "$(cat "$detail")" 'import { Tabs } from "../components/Tabs";' "client tabs: shared Tabs component reused"
+    assert_contains "$(cat "$detail")" 'usePersistentTab(["details", "history"] as const, "details")' "client tabs: Details|History with ?tab= persistence"
+    assert_contains "$(cat "$detail")" 'label: t("detail.detailsTitle")' "client tabs: Details tab label reused"
+    assert_contains "$(cat "$detail")" 'label: t("detail.historyTitle")' "client tabs: History tab label reused"
+    assert_contains "$(cat "$detail")" '{tab === "details" && (' "client tabs: details + profile render in the Details tab"
+    assert_contains "$(cat "$detail")" '{tab === "history" && (' "client tabs: history renders in the History tab"
+    assert_contains "$(cat "$detail")" 't("detail.showProfile")' "client tabs: profile/QR content kept"
+    assert_contains "$(cat "$detail")" 't("detail.historyLastConnections")' "client tabs: history content kept"
+    assert_contains "$(cat "$detail")" 'tc("back")' "client tabs: Back stays a header action"
+    assert_contains "$(cat "$detail")" 't("revoke")' "client tabs: Revoke stays a header action"
+    assert_contains "$(cat "$ROOT/docs/GUI.md")" "action row" "list actions: placement rule documented"
+    assert_contains "$(cat "$ROOT/docs/GUI.md")" "onlineUsernames" "users filters: online definition documented"
+}
+
+# test_spinner (0.2.21, Alex 2026-12-11: nicer COLORED loading
+# spinners, centered, with info what is loading, percent
+# inside where real progress exists, everything customizable,
+# SPINNER_COLOR appearance setting): ONE generic Spinner
+# (components/ui/spinner.tsx) with size/label/percent/color;
+# every loading state uses it centered with its label; the
+# setting is plumbed through agent EDITABLE + PUBLIC_KEYS +
+# both config key lists + /api/branding (round-trip in
+# test_gui_api, palette/fallback in spinner-color-check.js).
+test_spinner() {
+    local spinner="$ROOT/web/frontend/src/components/ui/spinner.tsx"
+    assert_file "$spinner" "spinner: the one generic Spinner exists"
+    assert_contains "$(cat "$spinner")" "borderTopColor" "spinner: colored border ring"
+    assert_contains "$(cat "$spinner")" "--spinner-color" "spinner: color comes from the SPINNER_COLOR variable"
+    assert_contains "$(cat "$spinner")" "size?: SpinnerSize" "spinner: size is customizable (sm/md/lg)"
+    assert_contains "$(cat "$spinner")" "label?: string" "spinner: label says what is loading"
+    assert_contains "$(cat "$spinner")" "percent?: number" "spinner: percent supported for real progress"
+    assert_contains "$(cat "$spinner")" "aria-valuenow" "spinner: percent is a real progressbar"
+    assert_contains "$(cat "$spinner")" "items-center justify-center" "spinner: labeled spinner is centered"
+    assert_contains "$(cat "$spinner")" "never a fake/animated percentage" "spinner: no fake percentages for plain loads"
+    # Inventory: animate-spin exists ONLY in the Spinner.
+    local stray
+    stray="$(grep -rln 'animate-spin' "$ROOT/web/frontend/src" --include='*.tsx' | grep -v 'components/ui/spinner.tsx' || true)"
+    if [ -z "$stray" ]; then pass "spinner inventory: no ad-hoc spinner markup outside the generic Spinner"; else fail "spinner inventory: animate-spin outside Spinner: $stray"; fi
+    # Every loading state centered with its label.
+    local page label
+    for pair in "App.tsx loadingApp" "pages/Settings.tsx loadingSettings" "pages/Audit.tsx loadingAudit" \
+                "pages/Users.tsx loadingUsers" "pages/Clients.tsx loadingClients" \
+                "pages/ClientDetail.tsx loadingClient" "pages/ClientDetail.tsx loadingHistory" \
+                "pages/Dashboard.tsx loadingDashboard" "pages/Server.tsx loadingServer" \
+                "pages/Account.tsx loadingAccount" "pages/Security.tsx loadingSecurity" \
+                "components/SessionList.tsx loadingSessions" "components/TwoFactorSetup.tsx loadingTwoFactor"; do
+        page="${pair%% *}"; label="${pair##* }"
+        assert_contains "$(cat "$ROOT/web/frontend/src/$page")" "label=" "spinner: $page loading state has a label"
+        assert_contains "$(cat "$ROOT/web/frontend/src/$page")" "$label" "spinner: $page says what it loads ($label)"
+    done
+    assert_not_contains "$(grep -rh '<Spinner />' "$ROOT/web/frontend/src" --include='*.tsx' || true)" "Spinner" "spinner: no bare unlabeled Spinner left"
+    # SPINNER_COLOR plumbing (0.2.13 lesson: every list).
+    assert_contains "$(cat "$ROOT/agent/lib/settings.js")" "SPINNER_COLOR: {" "spinner: agent EDITABLE validates SPINNER_COLOR"
+    assert_contains "$(cat "$ROOT/agent/lib/config.js")" "'SPINNER_COLOR'" "spinner: agent config knows SPINNER_COLOR"
+    assert_contains "$(cat "$ROOT/web/server/lib/config.js")" "'SPINNER_COLOR'" "spinner: Express config knows SPINNER_COLOR"
+    assert_contains "$(cat "$ROOT/web/server/routes/settings.js")" "'SPINNER_COLOR'" "spinner: PUBLIC_KEYS exposes SPINNER_COLOR read-back"
+    assert_contains "$(cat "$ROOT/web/server/app.js")" "spinner_color" "spinner: branding returns spinner_color pre-login"
+    assert_contains "$(cat "$ROOT/web/frontend/src/pages/Settings.tsx")" '"SPINNER_COLOR",' "spinner: Settings form saves SPINNER_COLOR"
+    assert_contains "$(cat "$ROOT/web/frontend/src/pages/Settings.tsx")" "spinnerColorField" "spinner: Appearance tab has the color field"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/spinnerColor.ts")" "resolveSpinnerColor" "spinner: frontend resolver with brand fallback"
+    assert_contains "$(cat "$ROOT/web/frontend/src/App.tsx")" "applySpinnerColor(branding.spinner_color)" "spinner: logged-in app applies the branding color"
+    assert_contains "$(cat "$ROOT/web/frontend/src/pages/Login.tsx")" "applySpinnerColor(b.spinner_color)" "spinner: login page applies the branding color pre-login"
+    local lang
+    for lang in de en ru; do
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/settings.json")" '"spinnerColorLabel"' "spinner: $lang setting label exists"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/common.json")" '"loadingSettings"' "spinner: $lang loading labels exist"
+    done
+    if ! command -v node >/dev/null 2>&1; then fail "spinner: node is not installed"; return 0; fi
+    local out count
+    out="$(node "$ROOT/tests/spinner-color-check.js" 2>&1)" || { printf '%s\n' "$out"; fail "spinner: palette check failed"; return 0; }
+    count="$(printf '%s' "$out" | grep -c '^\[PASS\]')"
+    PASS=$((PASS + count))
+    printf '%s\n' "$out" | grep '^\[PASS\]'
+}
+
 # test_prefs_gui (0.2.16): the language/theme model in the
 # frontend — user prefs on Account, app defaults in Settings,
 # resolution order + one-time adoption in App, temporary
@@ -4818,6 +4950,18 @@ test_gui_api() {
     out="$(gui GET /api/branding)"; gui_split "$out"
     assert_exit "$status" 200 "gui: branding endpoint is public (200)"
     assert_contains "$body" "logo.png" "gui: branding returns the logo URL"
+    # SPINNER_COLOR round-trip (0.2.21): save -> settings
+    # read-back + public branding; unknown color rejected.
+    out="$(gui POST /api/settings "$super_cookie" '{"settings":{"SPINNER_COLOR":"violet"}}')"; gui_split "$out"
+    assert_exit "$status" 200 "gui: SPINNER_COLOR saved (200)"
+    assert_contains "$(cat "$BASE/installer.conf")" "SPINNER_COLOR=violet" "gui: SPINNER_COLOR lands in installer.conf"
+    out="$(gui GET /api/settings "$super_cookie")"; gui_split "$out"
+    assert_exit "$status" 200 "gui: settings read-back after SPINNER_COLOR save (200)"
+    assert_contains "$body" '"SPINNER_COLOR":"violet"' "gui: SPINNER_COLOR reads back in settings"
+    out="$(gui GET /api/branding)"; gui_split "$out"
+    assert_contains "$body" '"spinner_color":"violet"' "gui: branding returns the spinner color (pre-login)"
+    out="$(gui POST /api/settings "$super_cookie" '{"settings":{"SPINNER_COLOR":"neon"}}')"; gui_split "$out"
+    assert_exit "$status" 400 "gui: unknown SPINNER_COLOR rejected (400)"
     out="$(gui POST /api/settings "$super_cookie" '{"settings":{"GUI_PORT":"51820"}}')"; gui_split "$out"
     assert_exit "$status" 400 "gui: GUI_PORT 51820 rejected (400)"
     out="$(gui POST /api/settings "$super_cookie" '{"settings":{"GUI_BIND":"0.0.0.0"}}')"; gui_split "$out"
@@ -5966,6 +6110,8 @@ main() {
     test_audit_console_gui
     test_table_helpers
     test_pagination_generic
+    test_list_actions_users_filters_client_tabs
+    test_spinner
     test_audit_actors
     test_prefs_gui
     test_server_details_agent_rows

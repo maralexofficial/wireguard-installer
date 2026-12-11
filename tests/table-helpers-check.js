@@ -17,6 +17,8 @@ import {
   matchLogLine,
   matchSession,
   matchUser,
+  matchUserRole,
+  matchUserStatus,
   matchesQuery,
 } from '../web/frontend/src/lib/tableFilters.ts';
 
@@ -63,6 +65,16 @@ check(matchClient({ name: 'laptop', tunnel_ip: '10.66.66.3' }, 'phone'), false, 
 check(matchUser({ username: 'dev', email: 'dev@example.com', role: 'developer' }, 'DEV'), true, 'users: username matches (case-insensitive)');
 check(matchUser({ username: 'dev', email: 'dev@example.com', role: 'developer' }, 'example.com'), true, 'users: e-mail matches');
 check(matchUser({ username: 'dev', email: 'dev@example.com', role: 'developer' }, 'superadmin'), false, 'users: role does not match');
+// Users status + role SELECTs (0.2.21).
+check(matchUserStatus({ username: 'a', email: 'a@x', role: 'user', online: true }, ''), true, 'users status: all matches online user');
+check(matchUserStatus({ username: 'a', email: 'a@x', role: 'user', online: true }, 'online'), true, 'users status: online matches online user');
+check(matchUserStatus({ username: 'a', email: 'a@x', role: 'user', online: true }, 'offline'), false, 'users status: offline hides online user');
+check(matchUserStatus({ username: 'b', email: 'b@x', role: 'user', online: false }, 'online'), false, 'users status: online hides offline user');
+check(matchUserStatus({ username: 'b', email: 'b@x', role: 'user' }, 'offline'), true, 'users status: missing online flag counts as offline');
+check(matchUserStatus({ username: 'b', email: 'b@x', role: 'user' }, ''), true, 'users status: all matches user without flag');
+check(matchUserRole({ username: 'a', email: 'a@x', role: 'manager' }, ''), true, 'users role: all roles matches');
+check(matchUserRole({ username: 'a', email: 'a@x', role: 'manager' }, 'manager'), true, 'users role: exact role matches');
+check(matchUserRole({ username: 'a', email: 'a@x', role: 'manager' }, 'user'), false, 'users role: other role does not match');
 check(matchLogLine('Dec 10 15:30:01 node1 wg-quick[87220]: [#] ip link add dev wg0', 'wg-quick'), true, 'logs: source matches');
 check(matchLogLine('Dec 10 15:30:01 node1 wg-quick[87220]: [#] ip link add dev wg0', 'ip link'), true, 'logs: message matches');
 check(matchLogLine('Dec 10 15:30:01 node1 wg-quick[87220]: [#] ip link add dev wg0', 'systemd'), false, 'logs: other unit does not match');

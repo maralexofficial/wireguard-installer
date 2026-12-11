@@ -5,6 +5,7 @@ import { useAuth } from "../lib/auth";
 import { api, ApiError } from "../lib/api";
 import { changeLanguage } from "../lib/i18n";
 import { resolveLanguage, resolveTheme } from "../lib/preferences";
+import { applySpinnerColor } from "../lib/spinnerColor";
 import { useTheme } from "../lib/theme";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
@@ -89,6 +90,7 @@ export function LoginPage() {
         if (!alive) return;
         if (b.app_title) setAppTitle(b.app_title);
         setAppLogoUrl(b.app_logo_url || "");
+        applySpinnerColor(b.spinner_color);
         void changeLanguage(resolveLanguage("", b.app_language), { persist: false });
         setMode(resolveTheme("", b.app_theme));
       })
@@ -267,6 +269,7 @@ export function LoginPage() {
                 />
               </Field>
               <Button type="submit" disabled={busy}>
+                {busy && <Spinner size="sm" />}
                 {busy ? t("login.submitting") : t("login.submit")}
               </Button>
               <p className="text-center text-sm text-gray-500 dark:text-gray-400">

@@ -6,6 +6,7 @@ import { api } from "./lib/api";
 import { changeLanguage } from "./lib/i18n";
 import { applyThemeMode, readStoredTheme } from "./lib/theme";
 import { readStoredLanguage, resolveLanguage, resolveTheme } from "./lib/preferences";
+import { applySpinnerColor } from "./lib/spinnerColor";
 import { can } from "./lib/permissions";
 import { ToastProvider, ToastViewport } from "./components/Toast";
 import { Layout } from "./components/Layout";
@@ -38,8 +39,8 @@ function RequireAuth({ children }: { children: ReactNode }) {
   const location = useLocation();
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center gap-2 text-sm text-gray-500">
-        <Spinner /> {t("loading")}
+      <div className="flex min-h-screen items-center justify-center">
+        <Spinner size="lg" label={t("loadingApp")} />
       </div>
     );
   }
@@ -130,6 +131,7 @@ function PreferencesApplier() {
           }
           adoptedFor.current = account.username;
         }
+        applySpinnerColor(branding.spinner_color);
         await changeLanguage(resolveLanguage(language, branding.app_language), { persist: false });
         themeCleanup.current?.();
         themeCleanup.current = applyThemeMode(resolveTheme(theme, branding.app_theme));

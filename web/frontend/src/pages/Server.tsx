@@ -182,9 +182,7 @@ export function ServerPage() {
       />
       {tab === "details" &&
         (!show ? (
-          <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
-            <Spinner /> {tc("loading")}
-          </div>
+          <Spinner size="lg" label={tc("loadingServer")} />
         ) : (
           // Details as a real table (0.2.9, Alex: "Muss eine echte
           // Tabelle sein!"): the definition-list card rendered the
@@ -331,13 +329,12 @@ export function ServerPage() {
           </DataTable>
         ))}
       {tab === "logs" && (
-        <>
-          <div className="mb-4 flex justify-end">
-            <Button variant="outline" size="sm" onClick={load}>
-              {tc("refresh")}
-            </Button>
-          </div>
           <DataTable labelledBy={t("logs")}
+            actions={
+              <Button variant="outline" size="sm" onClick={load}>
+                {tc("refresh")}
+              </Button>
+            }
             filters={
               <FilterBar
                 toggleLabel={t("logsFilterToggle")}
@@ -412,7 +409,6 @@ export function ServerPage() {
               )}
             </TableBody>
           </DataTable>
-        </>
       )}
       {tab === "console" && <LiveConsole />}
       <ConfirmDialog

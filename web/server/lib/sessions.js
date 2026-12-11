@@ -272,6 +272,31 @@ function listSessions(config, username, currentSid) {
     .map((s) => publicSession(s, currentSid));
 }
 
+// onlineUsernames(config): the set of usernames with at least
+// one ACTIVE session (0.2.21, Users online filter) — a record
+// that is neither expired nor revoked. Revoked means: its token
+// hash is in the revocation list, or it was issued before the
+// user's last password change/reset (record.created_at is the
+// token's iat; the same strict-< rule as isSessionRevoked).
+// Only the boolean per user ever leaves the server (the Users
+// list gains an `online` flag) — no session details.
+function onlineUsernames(config) {
+  const now = Math.floor(Date.now() / 1000);
+  let revocations = { tokens: {}, users: {} };
+  try {
+    revocations = require('./revocations').loadRevocations(config);
+  } catch (e) { /* no revocations file: nothing is revoked */ }
+  const online = new Set();
+  for (const s of loadSessions(config).sessions) {
+    if (!s || !s.username || Number(s.expires_at) <= now) continue;
+    if (s.token_hash && revocations.tokens && revocations.tokens[s.token_hash]) continue;
+    const revokedAfter = revocations.users && revocations.users[s.username];
+    if (revokedAfter && Number(s.created_at) < Number(revokedAfter)) continue;
+    online.add(s.username);
+  }
+  return online;
+}
+
 module.exports = {
   loadSessions,
   saveSessions,
@@ -286,4 +311,5 @@ module.exports = {
   revokeOtherUserSessions,
   publicSession,
   listSessions,
+  onlineUsernames,
 };

@@ -18,6 +18,7 @@ import { Field, FieldLabel } from "../components/ui/field";
 import { Input } from "../components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Spinner } from "../components/ui/spinner";
+import { SPINNER_COLORS, applySpinnerColor, resolveSpinnerColor } from "../lib/spinnerColor";
 
 // Settings that the GUI may change (superadmin only). Everything
 // else on this page is read-only: AGENT_BIND stays localhost, and
@@ -30,6 +31,7 @@ const EDITABLE_KEYS = [
   "APP_LOGO_URL",
   "APP_LANGUAGE",
   "APP_THEME",
+  "SPINNER_COLOR",
   "TRUST_PROXY",
   "IP_FORWARDING",
   "ENDPOINT",
@@ -188,6 +190,8 @@ export function SettingsPage() {
     setSaveBusy(true);
     try {
       const result = await api.updateSettings(changes);
+      // Spinner color applies immediately, no reload (0.2.21).
+      if (changes.SPINNER_COLOR) applySpinnerColor(changes.SPINNER_COLOR);
       setSaveResult(result);
       toast.success(t("saved"));
       await load();
@@ -416,6 +420,45 @@ export function SettingsPage() {
     );
   }
 
+  // spinnerColorField: the SPINNER_COLOR appearance setting
+  // (0.2.21) — fixed palette, brand blue default, with a live
+  // preview of the unsaved choice. Superadmin-editable like
+  // the other appearance settings; applies immediately.
+  function spinnerColorField() {
+    const value = resolveSpinnerColor(form.SPINNER_COLOR);
+    const labelKey = {
+      brand: "appearance.spinnerColorBrand",
+      green: "appearance.spinnerColorGreen",
+      red: "appearance.spinnerColorRed",
+      amber: "appearance.spinnerColorAmber",
+      violet: "appearance.spinnerColorViolet",
+      cyan: "appearance.spinnerColorCyan",
+    } as const;
+    return (
+      <Field>
+        <FieldLabel htmlFor="setting-SPINNER_COLOR">{t("appearance.spinnerColorLabel")}</FieldLabel>
+        <div className="flex items-center gap-3">
+          <Select value={value} onValueChange={(v) => setField("SPINNER_COLOR", v ?? "brand")} disabled={!canEdit}>
+            <SelectTrigger id="setting-SPINNER_COLOR">
+              <SelectValue>
+                {(v: string | null) => t(labelKey[resolveSpinnerColor(v ?? value)])}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {SPINNER_COLORS.map((color) => (
+                <SelectItem key={color} value={color}>
+                  {t(labelKey[color])}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Spinner size="md" color={value} />
+        </div>
+        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("appearance.spinnerColorHint")}</p>
+      </Field>
+    );
+  }
+
   function smtpSecureField() {
     return (
       <Field>
@@ -450,9 +493,7 @@ export function SettingsPage() {
         </Alert>
       )}
       {!settings ? (
-        <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
-          <Spinner /> {tc("loading")}
-        </div>
+        <Spinner size="lg" label={tc("loadingSettings")} />
       ) : (
         <>
           {/* Tabs live OUTSIDE the save form (0.2.18): the form
@@ -651,6 +692,7 @@ export function SettingsPage() {
                 <p className="text-sm text-gray-500 dark:text-gray-400">{t("appearance.description")}</p>
                 {textField("APP_LOGO_URL", t("appearance.logoUrl"), t("appearance.logoUrlHint"), "url")}
                 {appThemeField()}
+                {spinnerColorField()}
                 <Field>
                   <FieldLabel>{t("appearance.preview")}</FieldLabel>
                   <div className="mt-2 flex items-center gap-3">

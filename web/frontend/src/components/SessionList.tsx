@@ -113,7 +113,7 @@ export function SessionList({
         {sessions === null && (
           <TableRow>
             <TableCell colSpan={5} className="px-4 py-8 text-center text-sm text-gray-500">
-              <Spinner /> {t("loading")}
+              <Spinner size="md" label={t("loadingSessions")} />
             </TableCell>
           </TableRow>
         )}

@@ -121,6 +121,38 @@ try {
   check(sessions.getSession(config, stale.id) === null, 'expired records are pruned on save');
   check(sessions.listSessions(config, 'alice', null).length === 0, 'expired records are never listed');
 
+  // Online derivation (0.2.21, Users online filter): online =
+  // at least one session that is neither expired nor revoked
+  // (token hash revoked, or issued before the user's last
+  // password change/reset).
+  const nowS = Math.floor(Date.now() / 1000);
+  const mk = (id, username, created, expires, hash) => ({
+    id, username, user_id: 1, token_hash: hash, created_at: created,
+    last_seen_at: created, expires_at: expires, ip: null,
+    device: 'Windows PC', browser: 'Chrome 1', os: 'Windows 10/11',
+  });
+  fs.writeFileSync(config.SESSIONS_FILE, JSON.stringify({ sessions: [
+    mk('1'.repeat(32), 'on-active', nowS - 60, nowS + 3600, 'a'.repeat(64)),
+    mk('2'.repeat(32), 'off-expired', nowS - 7200, nowS - 60, 'b'.repeat(64)),
+    mk('3'.repeat(32), 'off-revoked', nowS - 60, nowS + 3600, 'c'.repeat(64)),
+    mk('4'.repeat(32), 'off-pwchange', nowS - 3600, nowS + 3600, 'd'.repeat(64)),
+    mk('5'.repeat(32), 'on-after-pwchange', nowS - 30, nowS + 3600, 'e'.repeat(64)),
+    mk('6'.repeat(32), 'on-second-session', nowS - 7200, nowS - 60, 'f'.repeat(64)),
+    mk('7'.repeat(32), 'on-second-session', nowS - 60, nowS + 3600, '0'.repeat(64)),
+  ] }));
+  fs.writeFileSync(config.REVOCATIONS_FILE, JSON.stringify({
+    tokens: { ['c'.repeat(64)]: nowS + 3600 },
+    users: { 'off-pwchange': nowS - 1800, 'on-after-pwchange': nowS - 1800 },
+  }));
+  const online = sessions.onlineUsernames(config);
+  check(online.has('on-active'), 'online: active session counts');
+  check(!online.has('off-expired'), 'online: expired session does not count');
+  check(!online.has('off-revoked'), 'online: revoked token hash does not count');
+  check(!online.has('off-pwchange'), 'online: session from before password change does not count');
+  check(online.has('on-after-pwchange'), 'online: session after password change counts');
+  check(online.has('on-second-session'), 'online: one active session is enough');
+  check(online.size === 3, 'online: exactly the three active users');
+
   // Corrupt file loads empty, never throws.
   fs.writeFileSync(config.SESSIONS_FILE, 'this is not json');
   check(sessions.loadSessions(config).sessions.length === 0, 'corrupt file loads empty');

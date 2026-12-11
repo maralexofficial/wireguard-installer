@@ -104,6 +104,10 @@
      it back to black. */
   :root {
     color-scheme: light;
+    /* Loading-spinner color (0.2.21): brand blue default; the
+       SPINNER_COLOR appearance setting overrides this variable
+       at runtime (lib/spinnerColor.ts). */
+    --spinner-color: #465fff;
   }
 
   :root.dark {

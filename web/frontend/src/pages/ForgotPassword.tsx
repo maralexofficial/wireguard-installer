@@ -5,6 +5,7 @@ import { api, ApiError, isValidEmail } from "../lib/api";
 import { changeLanguage } from "../lib/i18n";
 import { applyThemeMode } from "../lib/theme";
 import { resolveLanguage, resolveTheme } from "../lib/preferences";
+import { applySpinnerColor } from "../lib/spinnerColor";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
@@ -59,6 +60,7 @@ export function ForgotPasswordPage() {
       .branding()
       .then((b) => {
         if (cancelled) return;
+        applySpinnerColor(b.spinner_color);
         void changeLanguage(resolveLanguage("", b.app_language), { persist: false });
         applyThemeMode(resolveTheme("", b.app_theme));
       })
@@ -145,9 +147,7 @@ export function ForgotPasswordPage() {
         </CardHeader>
         <CardContent>
           {smtp === null ? (
-            <div className="flex items-center gap-2 py-8 text-sm text-gray-500">
-              <Spinner /> {tc("loading")}
-            </div>
+            <Spinner size="md" label={tc("loading")} />
           ) : smtp ? (
             <form onSubmit={onEmailSubmit} className="flex flex-col gap-4">
               {emailSent && (

@@ -164,6 +164,14 @@ const EDITABLE = {
     validate: (v) => (v === 'light' || v === 'dark' || v === 'auto' ? null : 'must be light, dark or auto'),
     restart: 'none',
   },
+  // Loading-spinner color (0.2.21): fixed palette, brand blue
+  // default. Effective immediately — the GUI re-reads it via
+  // /api/branding (also pre-login) and /api/settings.
+  SPINNER_COLOR: {
+    validate: (v) => (['brand', 'green', 'red', 'amber', 'violet', 'cyan'].includes(v)
+      ? null : 'must be brand, green, red, amber, violet or cyan'),
+    restart: 'none',
+  },
   TRUST_PROXY: {
     validate: (v) => (v === 'yes' || v === 'no' ? null : 'must be yes or no'),
     restart: 'gui',

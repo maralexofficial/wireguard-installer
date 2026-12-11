@@ -27,11 +27,31 @@ export interface FilterableUser {
   username: string;
   email: string;
   role: string;
+  // Online flag (0.2.21): true with at least one active
+  // (not expired, not revoked) GUI session — derived
+  // Express-side, see web/server/lib/sessions.js
+  // onlineUsernames. Absent counts as offline.
+  online?: boolean;
 }
 
 // matchUser (Users list): username, e-mail or role.
 export function matchUser(user: FilterableUser, query: string): boolean {
   return matchesQuery([user.username, user.email, user.role], query);
+}
+
+// matchUserStatus (Users list, 0.2.21): the online-status
+// SELECT — '' (all) matches everyone, 'online' only users
+// with an active session, 'offline' only users without one.
+export function matchUserStatus(user: FilterableUser, status: string): boolean {
+  if (status === "online") return user.online === true;
+  if (status === "offline") return user.online !== true;
+  return true;
+}
+
+// matchUserRole (Users list, 0.2.21): the role SELECT —
+// '' (all roles) matches everyone, otherwise the exact role.
+export function matchUserRole(user: FilterableUser, role: string): boolean {
+  return !role || user.role === role;
 }
 
 // matchLogLine (Server Logs tab): the raw journal line — that

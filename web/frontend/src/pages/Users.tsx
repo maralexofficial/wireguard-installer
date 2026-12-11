@@ -1,8 +1,8 @@
-import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, formatDateTime, ApiError, isValidEmail, type GuiUser, type GuiSession } from "../lib/api";
-import { matchUser } from "../lib/tableFilters";
+import { matchUser, matchUserRole, matchUserStatus } from "../lib/tableFilters";
 import { paginateItems } from "../lib/pagination";
 import { useFilter } from "../lib/useFilter";
 import { usePagination } from "../lib/usePagination";
@@ -10,7 +10,7 @@ import { STANDARD_ROLES } from "../lib/permissions";
 import { useAuth } from "../lib/auth";
 import { PageHeader } from "../components/Layout";
 import { DataTable, EmptyRow } from "../components/DataTable";
-import { FilterBar, FilterSearch } from "../components/FilterBar";
+import { FilterBar, FilterSearch, FilterSelect } from "../components/FilterBar";
 import { PaginationControls } from "../components/Pagination";
 import { ActionButton } from "../components/ActionButton";
 import { SessionList } from "../components/SessionList";
@@ -47,8 +47,15 @@ const ROLES = STANDARD_ROLES;
 // FilterBar / PaginationControls, same as Clients and Audit —
 // search by username/e-mail/role, per-page 25/50/100. The page
 // used to wrap the table in its own Card with a duplicate title;
-// the PageHeader already carries title + description + the add
-// button, so the Card is gone (0.2.17).
+// the PageHeader already carries title + description, so the
+// Card is gone (0.2.17). The Add user button is a list action
+// and sits in the DataTable action row below the FilterBar,
+// left-aligned above the table (0.2.21) — not top-right in the
+// header. Filters (0.2.21): search + online status (All /
+// Online / Offline — online = at least one active, not expired
+// and not revoked, GUI session; the boolean comes with the
+// users list, derived Express-side) + role (All + the four
+// standard roles), all in the generic FilterBar.
 export function UsersPage() {
   const { t } = useTranslation("users");
   const { t: tc, i18n } = useTranslation("common");
@@ -60,14 +67,28 @@ export function UsersPage() {
   const [error, setError] = useState<string | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
 
-  const { query: search, setQuery: setSearch, filtered } = useFilter(users ?? [], matchUser);
+  const { query: search, setQuery: setSearch, filtered: searched } = useFilter(users ?? [], matchUser);
+  const [statusFilter, setStatusFilter] = useState("");
+  const [roleFilter, setRoleFilter] = useState("");
+  const filtered = useMemo(
+    () => searched.filter((u) => matchUserStatus(u, statusFilter) && matchUserRole(u, roleFilter)),
+    [searched, statusFilter, roleFilter],
+  );
   const pagination = usePagination(filtered.length);
   const pageUsers = paginateItems(filtered, pagination.page, pagination.perPage);
 
-  // A new search starts on page 0 — the old page may not
+  // A new search/filter starts on page 0 — the old page may not
   // exist in the narrowed list at all.
   function onSearchChange(value: string) {
     setSearch(value);
+    pagination.resetPage();
+  }
+  function onStatusChange(value: string) {
+    setStatusFilter(value);
+    pagination.resetPage();
+  }
+  function onRoleChange(value: string) {
+    setRoleFilter(value);
     pagination.resetPage();
   }
 
@@ -290,11 +311,7 @@ export function UsersPage() {
 
   return (
     <div>
-      <PageHeader
-        title={t("title")}
-        description={t("description")}
-        actions={<Button onClick={() => setAddOpen(true)}>{t("addUser")}</Button>}
-      />
+      <PageHeader title={t("title")} description={t("description")} />
       {error && (
         <Alert variant="destructive" className="mb-4">
           <AlertDescription>{error}</AlertDescription>
@@ -302,10 +319,11 @@ export function UsersPage() {
       )}
       <DataTable
         labelledBy={t("title")}
+        actions={<Button onClick={() => setAddOpen(true)}>{t("addUser")}</Button>}
         filters={
           <FilterBar
             toggleLabel={t("filtersToggle")}
-            activeCount={search.trim() ? 1 : 0}
+            activeCount={(search.trim() ? 1 : 0) + (statusFilter ? 1 : 0) + (roleFilter ? 1 : 0)}
             open={filtersOpen}
             onToggle={() => setFiltersOpen(!filtersOpen)}
           >
@@ -315,6 +333,27 @@ export function UsersPage() {
               placeholder={t("searchPlaceholder")}
               value={search}
               onChange={onSearchChange}
+            />
+            <FilterSelect
+              id="users-status"
+              label={t("statusLabel")}
+              value={statusFilter}
+              onValueChange={onStatusChange}
+              options={[
+                { value: "", label: t("statusAll") },
+                { value: "online", label: t("statusOnline") },
+                { value: "offline", label: t("statusOffline") },
+              ]}
+            />
+            <FilterSelect
+              id="users-role"
+              label={t("role")}
+              value={roleFilter}
+              onValueChange={onRoleChange}
+              options={[
+                { value: "", label: t("roleAll") },
+                ...ROLES.map((role) => ({ value: role, label: role })),
+              ]}
             />
           </FilterBar>
         }
@@ -359,7 +398,7 @@ export function UsersPage() {
               {!users && (
                 <TableRow>
                   <TableCell colSpan={7} className="px-4 py-8 text-center text-sm text-gray-500">
-                    <Spinner /> {tc("loading")}
+                    <Spinner size="md" label={tc("loadingUsers")} />
                   </TableCell>
                 </TableRow>
               )}

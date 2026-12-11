@@ -86,9 +86,7 @@ export function DashboardPage() {
     return (
       <div>
         {securityAlert}
-        <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
-          <Spinner /> {tc("loading")}
-        </div>
+        <Spinner size="lg" label={tc("loadingDashboard")} />
       </div>
     );
   }
