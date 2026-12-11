@@ -2,11 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, formatBytes, formatDateTime, formatHandshake, ApiError, type Client, type ClientHistory } from "../lib/api";
+import { matchConnection } from "../lib/tableFilters";
+import { useFilter } from "../lib/useFilter";
 import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { DataTable } from "../components/DataTable";
+import { FilterBar, FilterSearch } from "../components/FilterBar";
 import { QrCode } from "../components/QrCode";
 import { StatCard } from "../components/StatCard";
 import { TrafficChart } from "../components/TrafficChart";
@@ -49,6 +52,18 @@ export function ClientDetailPage() {
   const [historyDays, setHistoryDays] = useState(7);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyFailed, setHistoryFailed] = useState(false);
+  const [historyFiltersOpen, setHistoryFiltersOpen] = useState(false);
+
+  // Last-connections filter (0.2.17): the standalone
+  // FilterBar reused WITHOUT a table — the history list is a
+  // definition list, not a table, and stays capped at 5 rows, so there is
+  // no pagination here. Search matches start/end date and
+  // duration (see lib/tableFilters.ts matchConnection).
+  const {
+    query: historySearch,
+    setQuery: setHistorySearch,
+    filtered: filteredConnections,
+  } = useFilter(history?.stats.last_connections ?? [], matchConnection);
 
   const load = useCallback(async () => {
     if (!name) return;
@@ -355,15 +370,35 @@ export function ClientDetailPage() {
                   <p className="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
                     {t("detail.historyLastConnections")}
                   </p>
-                  <dl>
-                    {history.stats.last_connections.slice(0, 5).map((c) => (
-                      <DetailRow key={c.started_at} label={formatDateTime(c.started_at, i18n.language)}>
-                        {c.ended_at
-                          ? `${formatDateTime(c.ended_at, i18n.language)} · ${formatMinutes(c.duration_minutes)}`
-                          : `${t("detail.historyOngoing")} · ${formatMinutes(c.duration_minutes)}`}
-                      </DetailRow>
-                    ))}
-                  </dl>
+                  <div className="mb-3">
+                    <FilterBar
+                      toggleLabel={t("detail.historyFilterToggle")}
+                      activeCount={historySearch.trim() ? 1 : 0}
+                      open={historyFiltersOpen}
+                      onToggle={() => setHistoryFiltersOpen(!historyFiltersOpen)}
+                    >
+                      <FilterSearch
+                        id="history-search"
+                        label={t("detail.historySearchLabel")}
+                        placeholder={t("detail.historySearchPlaceholder")}
+                        value={historySearch}
+                        onChange={setHistorySearch}
+                      />
+                    </FilterBar>
+                  </div>
+                  {filteredConnections.length === 0 ? (
+                    <p className="py-2 text-sm text-gray-500 dark:text-gray-400">{t("detail.historyNoMatch")}</p>
+                  ) : (
+                    <dl>
+                      {filteredConnections.slice(0, 5).map((c) => (
+                        <DetailRow key={c.started_at} label={formatDateTime(c.started_at, i18n.language)}>
+                          {c.ended_at
+                            ? `${formatDateTime(c.ended_at, i18n.language)} · ${formatMinutes(c.duration_minutes)}`
+                            : `${t("detail.historyOngoing")} · ${formatMinutes(c.duration_minutes)}`}
+                        </DetailRow>
+                      ))}
+                    </dl>
+                  )}
                 </div>
               )}
             </div>

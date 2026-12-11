@@ -252,7 +252,10 @@ async function serverAction(ctx, action, body) {
   }
   const result = await runCli(['server', action]);
   if (result.code !== 0) cliFailed(result, `Server ${action}`);
-  await audit(config, `server-${action}`, '', '', ctx.fingerprint);
+  // 0.2.17: the actor is the client (was '' — a server action
+  // with no actor rendered as "—"; it renders as "system"
+  // only when there really is no user).
+  await audit(config, `server-${action}`, (ctx.identity && ctx.identity.username) || '', '', ctx.fingerprint);
   return { server: action, ok: true };
 }
 
@@ -290,7 +293,9 @@ async function syncConfig(ctx) {
   const { config } = ctx;
   const result = await runCli(['sync']);
   if (result.code !== 0) cliFailed(result, 'Sync');
-  await audit(config, 'sync', '', '', ctx.fingerprint);
+  // 0.2.17: the actor is the client (was '' — see serverAction
+  // above).
+  await audit(config, 'sync', (ctx.identity && ctx.identity.username) || '', '', ctx.fingerprint);
   return { synced: true };
 }
 

@@ -799,7 +799,9 @@ async function handleSetSmtpPassword(ctx, body) {
   }
   try {
     const result = mail.setSmtpPassword(ctx.config, password || '');
-    await audit(ctx.config, 'smtp-password-change', '', `by=${ctx.identity.username} password_set=${result.password_set}`, ctx.fingerprint);
+    // 0.2.17: the actor is the client (was '' with by= buried
+    // in the detail); the detail is structured (stored as JSON).
+    await audit(ctx.config, 'smtp-password-change', ctx.identity.username, { password_set: result.password_set }, ctx.fingerprint);
     return result;
   } catch (e) {
     if (e instanceof mail.MailError) throw new ApiError(400, 'invalid_request', e.message);
@@ -926,8 +928,10 @@ async function handleCreateResetToken(ctx, _body, match) {
 async function handleUpdateSettings(ctx, body) {
   try {
     const result = await settings.updateSettings(ctx.config, body);
-    const changed = Object.entries(result.updated || {}).map(([k, v]) => `${k}=${v}`).join(' ');
-    await audit(ctx.config, 'settings-change', '', `by=${ctx.identity.username} ${changed}`, ctx.fingerprint);
+    // 0.2.17: the actor is the client (was '' with by= buried
+    // in the detail); the changed keys are the detail object
+    // itself (stored as JSON, rendered as pairs in the GUI).
+    await audit(ctx.config, 'settings-change', ctx.identity.username, result.updated || {}, ctx.fingerprint);
     return result;
   } catch (e) {
     if (e instanceof settings.SettingsError) throw new ApiError(e.status, e.code, e.message);
@@ -937,7 +941,9 @@ async function handleUpdateSettings(ctx, body) {
 
 async function handleRestartServices(ctx) {
   const result = settings.scheduleRestart();
-  await audit(ctx.config, 'settings-restart-services', '', `by=${ctx.identity.username} services=${result.services.join(',')}`, ctx.fingerprint);
+  // 0.2.17: the actor is the client (was '' with by= buried
+  // in the detail); the detail is structured (stored as JSON).
+  await audit(ctx.config, 'settings-restart-services', ctx.identity.username, { services: result.services.join(',') }, ctx.fingerprint);
   return result;
 }
 

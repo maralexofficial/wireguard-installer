@@ -605,6 +605,19 @@ proxy in front of the GUI must NOT buffer this endpoint
 buffering on, the stream arrives in chunks or not at all, and
 the console looks dead while the services are logging.
 
+**Live-Konsole states + pending filters (0.2.17):** the stream
+connects on open; the initial badge is "connecting" (warning),
+never the misleading "disconnected" of 0.2.16. A stream that
+never opens shows a visible error with a Retry button (fresh
+EventSource); a drop after a successful connect goes back to
+"connecting" (EventSource retries by itself). Service and Level
+are PENDING selections: changing a select does not restart the
+stream — "Apply filters" applies the pending values and
+restarts it, "Reset filters" restores gui,agent / info and
+restarts with those (same button styling as the Audit page).
+Applying clears the lines, so no stale lines from the previous
+service/level mix in.
+
 ## i18n (languages)
 
 The GUI is translated with **react-i18next + i18next** (the
@@ -658,6 +671,75 @@ before it ships. A missing `ru` key is allowed (it falls back
 to English) but is reported by the check, so the gap stays
 visible.
 
+## Filter + Pagination: generic, opt-in (0.2.17)
+
+Filter and Pagination are GENERIC, standalone components —
+usable with or without a table — and `DataTable` composes
+them. They are OPTIONAL per table: a page opts in by passing
+`filters` and/or `pagination` to `DataTable`; a plain
+`DataTable` has neither.
+
+- `FilterBar` (`web/frontend/src/components/FilterBar.tsx`):
+  the collapsible filter box — on small screens it starts
+  COLLAPSED behind a "Filter" disclosure button (active-filter
+  count as a badge), from `sm` up it is always open with the
+  fields side-by-side in a flex row with wrapping. `FilterSearch`
+  / `FilterSelect` are the shared field blocks. With `onSubmit`
+  it renders a `<form>` (Apply/Reset inside, Audit pattern);
+  without it the search applies on every keystroke.
+- `PaginationControls` (`web/frontend/src/components/Pagination.tsx`):
+  "Seite X von Y · N Einträge" + per-page select (25/50/100,
+  the Audit pattern) + Zurück/Weiter. `idPrefix` keeps the
+  per-page select id unique when several instances share one
+  page.
+- Hooks: `usePagination` (page/perPage state, per-page change
+  resets to page 0, out-of-range pages clamp) and `useFilter`
+  (query + memoised filtered list over a pure matcher from
+  `web/frontend/src/lib/tableFilters.ts`); pure pagination math
+  in `web/frontend/src/lib/pagination.ts`.
+- **One shared look:** the same components define the filter
+  and pagination look on every page — identical filter bar
+  styling, identical pagination controls, identical spacing and
+  behaviour everywhere. Pages must NOT restyle them locally:
+  no per-page filter/pagination CSS, no per-page copies of the
+  controls. If a page needs a different filter, it adds a field
+  to the shared bar; it does not build its own bar.
+
+**Opt-in rule:** every LONG, growing table opts in to filter +
+pagination; small fixed tables stay plain. Opted in: Audit
+(server-side, default 50/page), Clients (search by name/IP),
+Server Logs (search + source SELECT), Users (search by
+username/e-mail/role), Sessions (search by
+device/browser/OS/IP), ClientDetail history (standalone
+`FilterBar` WITHOUT a table over the last connections, capped
+at 5, no pagination — the reuse-without-a-table case). Plain:
+Server Details (fixed Eigenschaft | Wert property list),
+ClientDetail details table (fixed property list), Dashboard
+summaries (bounded lists linking to the full pages).
+
+**Audit filter rules (0.2.17):** From/To are FOUR native
+inputs (date + time per side), not `datetime-local` — on
+Android the combined wheel opens one date+time picker, while
+separate inputs open the native calendar / clock. Default
+window: the last 12 hours (From = now−12h, To = now,
+pre-filled). Editing ONLY a time keeps the current date
+(today) for that side; editing ONLY a date keeps the 12-hour
+span (the times stay, only the day moves). A partial edit
+never widens the window to a whole day and never jumps to a
+wrong date. Pure helpers: `web/frontend/src/lib/auditFilters.ts`
+(unit-tested, incl. the midnight crossing).
+
+**Audit actor + details (0.2.17):** an empty stored actor
+renders as "system". Installer/updater/migrator write audit
+rows as actors (`install`/`installer`, `update`/`updater`,
+`migrate`/`migrator`); the agent passes the real username as
+`client` where it used to pass `''` with `by=` in the detail.
+There is no Details column in the table: one action button per
+row opens a modal with the details as a key/value list — JSON
+object strings (new rows) parse directly, legacy `key=value`
+strings parse best-effort with a raw fallback. The modal works
+at 390px (scrollable content).
+
 ## Routes
 
 | Route | What it shows / does | Permission |
@@ -666,14 +748,14 @@ visible.
 | `/forgot-password` | Reset by e-mail when SMTP is configured (generic "check your inbox" response); CLI-token form as fallback when SMTP is not configured. | — |
 | `/change-password` | Voluntary password-change page (password + e-mail away from `superadmin@local` while the placeholder is still set); also reachable from the Security page (stepped modal). | logged in |
 | `/` | Dashboard: server state, client count, connected clients, doctor issues (summary endpoint). | `dashboard:read` |
-| `/clients` | Client table: search, pagination, add, revoke (confirm), export. Row actions (Details / Revoke) are icon-only on a phone and icon + text on a wider screen (shared `ActionButton`, 0.2.10). | `clients:read` / `create` / `delete` / `export` |
-| `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. Connection history (0.2.7): sessions, total connected time, last connections and a traffic graph (7/30/90 days). The details card is a real table since 0.2.9 (Eigenschaft \| Wert, same DataTable as the Server Details — the public key cell wraps with break-all instead of nowrap, it is one long token). | `clients:read` / `delete` / `export` |
-| `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), live console (Live-Konsole tab, 0.2.16: SSE tail of `wireguard-gui` + `wireguard-agent` (+ `wg-quick@<iface>`), service + level filter, pause, auto-scroll, 500-line cap — a reverse proxy must not buffer the stream, see "Reverse proxy" above), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). Details renders as a real table since 0.2.9 (Eigenschaft \| Wert header, horizontally scrollable on mobile, values whitespace-nowrap so the endpoint never wraps letter by letter; the agent-bind note is a second line inside its value cell). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
-| `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. Each row expands to that user's GUI sessions (0.2.10, `sessions:read` / `revoke`). | `users:read` / `create` / `update` / `delete` / `reset-password` |
+| `/clients` | Client table: generic FilterBar (search by name/IP) + generic PaginationControls (per-page 25/50/100), add, revoke (confirm), export. The Clients page is the proof case for the generic components: the same Filter box, Pagination and per-page select as the Audit page (0.2.17). Row actions (Details / Revoke) are icon-only on a phone and icon + text on a wider screen (shared `ActionButton`, 0.2.10). | `clients:read` / `create` / `delete` / `export` |
+| `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. Connection history (0.2.7): sessions, total connected time, last connections and a traffic graph (7/30/90 days). The details card is a real table since 0.2.9 (Eigenschaft \| Wert, same DataTable as the Server Details — the public key cell wraps with break-all instead of nowrap, it is one long token). The last-connections list has a standalone FilterBar (search by date/duration, 0.2.17) without a table, capped at 5, no pagination. | `clients:read` / `delete` / `export` |
+| `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), live console (Live-Konsole tab, 0.2.16: SSE tail of `wireguard-gui` + `wireguard-agent` (+ `wg-quick@<iface>`), service + level filter, pause, auto-scroll, 500-line cap — a reverse proxy must not buffer the stream, see "Reverse proxy" above; 0.2.17: connecting/error states with Retry, pending Apply/Reset filters), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). Details renders as a real table since 0.2.9 (Eigenschaft \| Wert header, horizontally scrollable on mobile, values whitespace-nowrap so the endpoint never wraps letter by letter; the agent-bind note is a second line inside its value cell). Details is a FIXED property list: no filter, no pagination (0.2.17, opt-in rule). The Logs tab opts in to the generic FilterBar (search + source SELECT) + PaginationControls (0.2.17). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
+| `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. Generic FilterBar (search by username/e-mail/role) + generic PaginationControls (0.2.17); the redundant outer Card with its duplicate title is gone (the PageHeader already carries it). Each row expands to that user's GUI sessions (0.2.10, `sessions:read` / `revoke`) — the shared `SessionList` has the same FilterBar (search by device/browser/OS/IP) + PaginationControls (0.2.17). | `users:read` / `create` / `update` / `delete` / `reset-password` |
 | `/account` | Own account in tabs (Profil \| E-Mail \| Darstellung, 0.2.11): username, display name, e-mail. Appearance (own language + theme, stored with the user — "Deine Sprache" / "Dein Theme", each with an "App-…" option that follows the app default; 0.2.16, see "Appearance" above). Every role. | `account:read` / `profile:update` / `email:update` |
 | `/security` | Own security in tabs (Sitzungen \| Passwort \| Zwei-Faktor-Authentifizierung, 0.2.11; real 2FA tab since 0.2.13): own GUI sessions with per-session logout, password-change button (opens the stepped modal), 2FA setup in a stepped modal (0.2.14: current password, QR + masked manual key, code, backup codes with a required saved-checkbox)/disable/backup codes. Every role. | `account:read` / `password:update` / `sessions:read` / `sessions:revoke` / `two-factor:update` |
 | `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance, Security (0.2.13: the 2FA policy — optional / required for all / required per role). Tabs persist in the URL (`?tab=`, 0.2.15). The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. General holds the app default language (`APP_LANGUAGE`, 0.2.16), Appearance the app default theme (`APP_THEME`, 0.2.16) — both app-wide defaults, NOT per-user. | `settings:read` / `settings:write` |
-| `/audit` | Audit log (0.2.16, superadmin only): the viewer for the audit data the agent has written since the beginning. Real table (Zeit \\| Akteur \\| Aktion \\| Details), filters (action dropdown, free-text search, from/to dates), pagination. Sidebar entry in the admin group, visible only with `audit:read`. | `audit:read` |
+| `/audit` | Audit log (0.2.16, superadmin only): the viewer for the audit data the agent has written since the beginning. Real table (Zeit \\| Akteur \\| Aktion, plus a per-row Details button opening a modal with the details as a key/value list, 0.2.17 — no Details column anymore). Generic collapsible FilterBar (action dropdown, free-text search, From/To as four separate date/time inputs with a 12-hour default window, see "Filter + Pagination" above), generic PaginationControls (server-side, per-page 25/50/100, default 50). Empty actor renders as "system"; installer/updater/migrator write rows as actors (0.2.17). Sidebar entry in the admin group, visible only with `audit:read`. | `audit:read` |
 
 Destructive actions (revoke, server restart, user delete) need
 an explicit confirm in the UI (type `YES`, like the CLI) and

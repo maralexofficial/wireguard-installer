@@ -3,17 +3,38 @@ import { useTranslation } from "react-i18next";
 import { api } from "../lib/api";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { Alert, AlertDescription } from "./ui/alert";
 import { Field, FieldLabel } from "./ui/field";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
-// LiveConsole (0.2.16): the live tail of the service journals
-// on the Server page ("Live-Konsole" tab). The browser opens an
-// EventSource to /api/server/logs/stream (Express proxies the
-// agent's SSE stream, permission server:logs — same as the Logs
-// tab). EventSource reconnects automatically after a drop; the
-// connection state is shown as a badge.
+// LiveConsole (0.2.16, reworked 0.2.17): the live tail of the
+// service journals on the Server page ("Live-Konsole" tab). The
+// browser opens an EventSource to /api/server/logs/stream
+// (Express proxies the agent's SSE stream, permission
+// server:logs — same as the Logs tab). EventSource reconnects
+// automatically after a drop; the connection state is shown as
+// a badge.
 //
 // Behaviour, decided and documented:
+// - The stream connects ON OPEN (mount, or when the tab
+//   opens): the initial state is "connecting", never the
+//   misleading "disconnected" the 0.2.16 screenshot showed. A
+//   stream that never opens shows a visible error with a Retry
+//   button instead of sitting on "Disconnected" with no lines.
+//   A drop AFTER a successful connect goes back to
+//   "connecting" (EventSource retries by itself).
+// - Service + Level are PENDING selections (0.2.17, Alex
+//   2026-12-11): changing a select no longer restarts the
+//   stream immediately. "Apply filters" applies the pending
+//   values and restarts the stream; "Reset filters" restores
+//   the defaults (gui,agent / info) and restarts with those.
+//   Same button styling as the Audit page (Apply primary,
+//   Reset outline). While a selection differs from the applied
+//   one, Apply is enabled (it is disabled when nothing is
+//   pending); Reset is disabled when pending and applied are
+//   already the defaults. Applying clears the lines: a fresh
+//   stream replays its own backlog, so no stale lines from the
+//   previous service/level mix in.
 // - Pause closes the EventSource (the agent then kills its
 //   journalctl child — a stream never outlives its viewer).
 //   Fortsetzen opens a fresh stream, which replays the backlog
@@ -28,6 +49,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 const MAX_LINES = 500;
 const BACKLOG = 100;
 
+const DEFAULT_SERVICES = "gui,agent";
+const DEFAULT_LEVEL = "info";
+
 const SERVICE_OPTIONS = [
   { id: "gui,agent", labelKey: "console.serviceBoth" },
   { id: "gui", labelKey: "console.serviceGui" },
@@ -37,7 +61,7 @@ const SERVICE_OPTIONS = [
 
 const LEVEL_OPTIONS = ["emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"] as const;
 
-type ConnectionState = "connected" | "disconnected" | "ended";
+type ConnectionState = "connecting" | "connected" | "disconnected" | "ended";
 
 interface ConsoleLine {
   id: number;
@@ -46,24 +70,38 @@ interface ConsoleLine {
 
 export function LiveConsole() {
   const { t } = useTranslation("server");
-  const [services, setServices] = useState("gui,agent");
-  const [level, setLevel] = useState("info");
+  const { t: ta } = useTranslation("audit");
+  const [services, setServices] = useState(DEFAULT_SERVICES);
+  const [level, setLevel] = useState(DEFAULT_LEVEL);
+  const [pendingServices, setPendingServices] = useState(DEFAULT_SERVICES);
+  const [pendingLevel, setPendingLevel] = useState(DEFAULT_LEVEL);
   const [paused, setPaused] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
   const [lines, setLines] = useState<ConsoleLine[]>([]);
-  const [connection, setConnection] = useState<ConnectionState>("disconnected");
+  const [connection, setConnection] = useState<ConnectionState>("connecting");
+  // streamFailed is a boolean on purpose: the translated text
+  // renders at render time, so the effect below never depends
+  // on `t` — a language change must not restart the stream
+  // (the reconnect would replay the backlog as duplicates).
+  const [streamFailed, setStreamFailed] = useState(false);
+  const [streamKey, setStreamKey] = useState(0);
   const [userScrolledUp, setUserScrolledUp] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(0);
+  const hasConnected = useRef(false);
 
   useEffect(() => {
     if (paused) {
       setConnection("disconnected");
       return;
     }
-    setConnection("disconnected");
+    setConnection("connecting");
     const source = new EventSource(api.serverLogsStreamUrl(services, level, BACKLOG));
-    source.onopen = () => setConnection("connected");
+    source.onopen = () => {
+      hasConnected.current = true;
+      setStreamFailed(false);
+      setConnection("connected");
+    };
     source.onmessage = (event) => {
       const id = nextId.current;
       nextId.current += 1;
@@ -73,9 +111,20 @@ export function LiveConsole() {
       setConnection("ended");
       source.close();
     });
-    source.onerror = () => setConnection("disconnected");
+    source.onerror = () => {
+      // Never connected at all: the stream failed to open —
+      // show a real error, do not sit on "Disconnected" with
+      // no lines. Connected before: EventSource retries by
+      // itself, so this is a reconnect attempt.
+      if (!hasConnected.current) {
+        setStreamFailed(true);
+        setConnection("disconnected");
+      } else {
+        setConnection("connecting");
+      }
+    };
     return () => source.close();
-  }, [services, level, paused]);
+  }, [services, level, paused, streamKey]);
 
   useEffect(() => {
     const box = boxRef.current;
@@ -92,12 +141,40 @@ export function LiveConsole() {
     setUserScrolledUp(box.scrollHeight - box.scrollTop - box.clientHeight > 40);
   }
 
+  const isDirty = pendingServices !== services || pendingLevel !== level;
+  const isDefault =
+    pendingServices === DEFAULT_SERVICES &&
+    pendingLevel === DEFAULT_LEVEL &&
+    services === DEFAULT_SERVICES &&
+    level === DEFAULT_LEVEL;
+
+  function onApply() {
+    setServices(pendingServices);
+    setLevel(pendingLevel);
+    setLines([]);
+  }
+
+  function onReset() {
+    setPendingServices(DEFAULT_SERVICES);
+    setPendingLevel(DEFAULT_LEVEL);
+    setServices(DEFAULT_SERVICES);
+    setLevel(DEFAULT_LEVEL);
+    setLines([]);
+  }
+
+  function onRetry() {
+    hasConnected.current = false;
+    setStreamFailed(false);
+    setConnection("connecting");
+    setStreamKey((k) => k + 1);
+  }
+
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
         <Field className="sm:w-56">
           <FieldLabel htmlFor="console-services">{t("console.services")}</FieldLabel>
-          <Select value={services} onValueChange={(v) => setServices(v ?? "gui,agent")}>
+          <Select value={pendingServices} onValueChange={(v) => setPendingServices(v ?? DEFAULT_SERVICES)}>
             <SelectTrigger id="console-services">
               <SelectValue />
             </SelectTrigger>
@@ -112,7 +189,7 @@ export function LiveConsole() {
         </Field>
         <Field className="sm:w-40">
           <FieldLabel htmlFor="console-level">{t("console.level")}</FieldLabel>
-          <Select value={level} onValueChange={(v) => setLevel(v ?? "info")}>
+          <Select value={pendingLevel} onValueChange={(v) => setPendingLevel(v ?? DEFAULT_LEVEL)}>
             <SelectTrigger id="console-level">
               <SelectValue />
             </SelectTrigger>
@@ -125,6 +202,14 @@ export function LiveConsole() {
             </SelectContent>
           </Select>
         </Field>
+        <div className="flex gap-2">
+          <Button type="button" disabled={!isDirty} onClick={onApply}>
+            {ta("applyFilters")}
+          </Button>
+          <Button type="button" variant="outline" disabled={isDefault} onClick={onReset}>
+            {ta("resetFilters")}
+          </Button>
+        </div>
         <div className="flex gap-2">
           <Button type="button" variant="outline" size="sm" onClick={() => setPaused(!paused)}>
             {paused ? t("console.resume") : t("console.pause")}
@@ -149,15 +234,27 @@ export function LiveConsole() {
         </label>
         <Badge
           variant="light"
-          color={connection === "connected" ? "success" : connection === "ended" ? "gray" : "gray"}
+          color={connection === "connected" ? "success" : connection === "connecting" ? "warning" : "gray"}
         >
           {connection === "connected"
             ? t("console.connected")
-            : connection === "ended"
-              ? t("console.ended")
-              : t("console.disconnected")}
+            : connection === "connecting"
+              ? t("console.connecting")
+              : connection === "ended"
+                ? t("console.ended")
+                : t("console.disconnected")}
         </Badge>
       </div>
+      {streamFailed && (
+        <Alert variant="destructive">
+          <AlertDescription className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <span>{t("console.streamFailed")}</span>
+            <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+              {t("console.retry")}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
       <p className="text-xs text-gray-500 dark:text-gray-400">{t("console.pauseHint")}</p>
       <div
         ref={boxRef}

@@ -4,6 +4,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.17] - 2026-12-11
+
+### Audit filters: collapsible on mobile, split date + time, 12-hour defaults
+
+Alex tested 0.2.16 live on node1 on his phone (2026-12-11, 8 screenshots) and reported that the Audit filter block takes most of the phone screen, and that the combined `datetime-local` wheel annoys him on Android.
+
+- **Collapsible filter box:** the filters live in the generic `FilterBar` — on small screens the box starts COLLAPSED behind a "Filter" disclosure button (with the number of active filters as a badge when any are set) and expands on tap; from the `sm` breakpoint up it is ALWAYS OPEN, fields side-by-side in a flex row with wrapping. The expanded state does not break the table below.
+- **From/To split into four native inputs:** From date (`type=date`), From time (`type=time`), To date, To time. The native pickers open separately (calendar for dates, clock for times). The API contract is unchanged — the frontend still sends ISO from/to to the existing endpoint.
+- **Smart defaults (the rules, exactly):** the default window is the **last 12 hours** (From = now−12h, To = now, pre-filled when the page loads — "Statt 6 lieber 12 Stunden", Alex 2026-12-11). Editing ONLY a time keeps the current date (today) for that side. Editing ONLY a date keeps the 12-hour span (the times stay as they are, only the day moves). A partial edit never silently widens the window to a whole day and never jumps to a wrong date. The rules live as pure helpers in `web/frontend/src/lib/auditFilters.ts` and are unit-tested (`tests/audit-filters-check.js`, incl. the midnight crossing).
+- **Filters apply on submit** (no request per keystroke), as before; Apply collapses the box on mobile. Reset restores fresh 12-hour defaults (not empty fields).
+
+### Generic Filter + Pagination components (opt-in per table)
+
+Alex (2026-12-11): "Filter Components und pagination Components generisch und table erbt das dann. So kann man Filter und pagination auch ohne Tabelle nutzen." — and: "Und vor allem sieht alles gleich gut aus :)".
+
+- **New standalone components** (usable with or without a table): `FilterBar` (collapsible mobile behaviour, `FilterSearch` + `FilterSelect` field blocks) and `PaginationControls` (page controls + per-page select 25/50/100, the Audit pattern). Shared hooks `usePagination` + `useFilter`; pure helpers in `web/frontend/src/lib/pagination.ts` and `web/frontend/src/lib/tableFilters.ts` (unit-tested in `tests/table-helpers-check.js`).
+- **`DataTable` composes them through optional `filters` / `pagination` props** — opt-in per table, never forced. A plain `DataTable` has neither. Pages must NOT restyle the shared components locally: same filter bar, same pagination controls, same spacing and behaviour everywhere.
+- **Inventory — opted in (long, growing lists):** Audit (server-side, default 50/page), Clients (search by name/IP — the proof case: the old search-only page now has the same Filter box, Pagination and per-page select as Audit), Server Logs (search over time/source/message + source SELECT over the distinct parsed sources), Users (search by username/e-mail/role; the redundant outer Card with its duplicate title is gone), Sessions (search by device/browser/OS/IP, inside the shared `SessionList` — `idPrefix` keeps ids unique across instances), ClientDetail history (standalone `FilterBar` WITHOUT a table over the last connections, capped at 5, no pagination).
+- **Left out, deliberately:** Server Details (fixed Eigenschaft | Wert property list — Alex 2026-12-11: "Nichts ändern"), ClientDetail details table (fixed property list), Dashboard summaries (bounded lists linking to the full pages).
+
+### Live console: connecting + error states, Apply/Reset filters
+
+- **Connect-on-open, honestly shown:** the console auto-connects when the tab opens (EventSource, as before — the "Disconnected" in Alex's screenshot was the misleading initial state, not a missing connect). The initial state is now "connecting" (warning badge) until the first `onopen`; a stream that never opens shows a visible error ("Der Stream konnte nicht geöffnet werden…") with a Retry button that creates a fresh EventSource. A drop after a successful connect goes back to "connecting" (EventSource retries by itself).
+- **Apply + Reset for the console filters** (Alex approved 2026-12-11): Service and Level are PENDING selections — changing a select no longer restarts the stream immediately. "Apply filters" applies the pending values and restarts the stream; "Reset filters" restores the defaults (gui,agent / info) and restarts with those. Same button styling as the Audit page (Apply primary, Reset outline); Apply is disabled while nothing is pending. Applying clears the lines (a fresh stream replays its own backlog). Pause/Clear/Auto-scroll behaviour unchanged.
+
+### Audit: actor "system", installer/updater/migrator rows, details modal
+
+- **Empty actor renders as "system"** (was "—"). Rows written without a user (token actions, rejected identities, pre-fix server actions) are system rows, not nameless ones. The stored value is unchanged; only the display maps `""` → `system`.
+- **Installer / updater / migrator are recognizable actors now:** `install.sh` writes an `install` row (actor `installer`, `version=<version>`) when an install finishes; `update.sh` writes an `update` row (actor `updater`, `from=<old> to=<new>`); `wireguard migrate` writes a `migrate` row (actor `migrator`, managed/unmanaged/skipped counts). They wrote no rows at all before (`cli_audit` in `lib/agent.sh` existed but was only used for token actions). All three are best-effort and never fail the install/update/migration. `update.sh` sources the freshly installed `lib/agent.sh` + `lib/common.sh` (pure function definitions) instead of duplicating the INSERT.
+- **Agent calls pass the real username as client** where they used to pass `''` with `by=<user>` buried in the detail string: `settings-change`, `settings-restart-services`, `smtp-password-change`, `server-*`, `sync`. Rows where the client is the SUBJECT (user-create, user-delete, …) keep `by=` in the detail — the modal shows it as a pair.
+- **Details column REMOVED from the table; per-row action button opens a modal** with the entry's details as a clean key/value list (Time / Actor / Action as a header, then the pairs) — not one long string. The audit logger was adapted for this: new rows MAY store a JSON object string (settings-change stores the changed keys as `{"APP_TITLE": "MX WG", …}`), legacy string rows parse best-effort (`key=value` tokens, spaces join the previous value) with a raw fallback — nothing is ever dropped. The modal works at 390px (scrollable content, close button). No token material is involved: the fingerprint rule is unchanged (stderr only, never the DB), and `updateSettings` cannot carry secrets (the SMTP password is rejected there and lives in its own file).
+
 ## [0.2.16] - 2026-12-11
 
 ### Audit-Log-Seite (GUI viewer for the existing audit data)

@@ -76,7 +76,7 @@ Usage:
   wireguard migrate [options]
 
 Migrate a v1 installation in <base> to the Phase 1 layout
-(wireguard-installer ${VERSION:-0.2.16}).
+(wireguard-installer ${VERSION:-0.2.17}).
 
 Options:
   --base <path>          Base install path (default: /etc/wireguard)
@@ -701,6 +701,13 @@ migrate_cmd() {
     printf 'Managed clients migrated: %d\n' "$managed_count"
     printf 'Unmanaged peers kept:     %d\n' "$unmanaged_count"
     printf 'Markers added in wg0.conf: %d\n' "$ADOPTED_MARKERS"
+    # Audit row for the finished migration (0.2.17, actor
+    # "migrator"). Best effort, never fails the migration.
+    # $BASE is set at the top of migrate_cmd; cli_audit lives
+    # in lib/agent.sh (sourced by bin/wireguard before this
+    # file). Written before the skipped-clients exit below, so
+    # a migration with skips still leaves its row.
+    cli_audit "migrate" "migrator" "managed=$managed_count unmanaged=$unmanaged_count skipped=${#skipped[@]}" 2>/dev/null || true
     if [[ ${#skipped[@]} -gt 0 ]]; then
         printf 'Skipped clients (%d):\n' "${#skipped[@]}"
         printf '  %s\n' "${skipped[@]}"

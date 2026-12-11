@@ -1370,7 +1370,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.16" "cli: version is 0.2.16"
+    assert_contains "$out" "wireguard-installer 0.2.17" "cli: version is 0.2.17"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -3075,8 +3075,30 @@ test_audit_console_gui() {
     assert_contains "$(cat "$audit_page")" "DataTable" "audit gui: entries render as a real table, not cards"
     assert_contains "$(cat "$audit_page")" 't("filterAction")' "audit gui: action filter wired"
     assert_contains "$(cat "$audit_page")" 't("filterSearch")' "audit gui: text search wired"
-    assert_contains "$(cat "$audit_page")" 't("filterFrom")' "audit gui: from-date filter wired"
-    assert_contains "$(cat "$audit_page")" 't("filterTo")' "audit gui: to-date filter wired"
+    assert_contains "$(cat "$audit_page")" 't("filterFromDate")' "audit gui: from-date input wired"
+    assert_contains "$(cat "$audit_page")" 't("filterFromTime")' "audit gui: from-time input wired"
+    assert_contains "$(cat "$audit_page")" 't("filterToDate")' "audit gui: to-date input wired"
+    assert_contains "$(cat "$audit_page")" 't("filterToTime")' "audit gui: to-time input wired"
+    assert_contains "$(cat "$audit_page")" 'type="date"' "audit gui: split date inputs (no combined wheel)"
+    assert_contains "$(cat "$audit_page")" 'type="time"' "audit gui: split time inputs (no combined wheel)"
+    assert_not_contains "$(cat "$audit_page")" 'datetime-local' "audit gui: no datetime-local left"
+    assert_not_contains "$(cat "$audit_page")" 't("filterFrom")' "audit gui: old combined from key is gone"
+    assert_not_contains "$(cat "$audit_page")" 't("filterTo")' "audit gui: old combined to key is gone"
+    assert_contains "$(cat "$audit_page")" "<FilterBar" "audit gui: filters live in the generic FilterBar"
+    assert_contains "$(cat "$audit_page")" 't("filtersToggle")' "audit gui: Filter disclosure wired"
+    assert_contains "$(cat "$audit_page")" "countActiveAuditFilters" "audit gui: active-filter badge counts against the captured defaults"
+    assert_contains "$(cat "$audit_page")" "defaultAuditWindow" "audit gui: default window comes from the 12h helper"
+    assert_contains "$(cat "$audit_page")" "resolveDateForTime" "audit gui: time-only edit keeps today's date"
+    assert_contains "$(cat "$audit_page")" "resolveTimeForDate" "audit gui: date-only edit keeps the 12h span"
+    assert_contains "$(cat "$audit_page")" "<PaginationControls" "audit gui: pagination is the generic component"
+    assert_contains "$(cat "$audit_page")" "usePagination(total, 50)" "audit gui: server-side pagination keeps its 50 default"
+    assert_contains "$(cat "$audit_page")" "displayAuditActor(entry.client)" "audit gui: empty actor renders as system"
+    assert_contains "$(cat "$audit_page")" "parseAuditDetail" "audit gui: details modal parses the detail"
+    assert_contains "$(cat "$audit_page")" 't("detailsTitle")' "audit gui: details modal has a title"
+    assert_contains "$(cat "$audit_page")" 'icon={EyeIcon}' "audit gui: per-row details button (same style as other row actions)"
+    assert_not_contains "$(cat "$audit_page")" 'entry.detail || "—"' "audit gui: no raw detail string in the table anymore"
+    assert_not_contains "$(cat "$audit_page")" 't("perPage")' "audit gui: per-page moved to the shared pagination component"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/DataTable.tsx")" "overflow-x-auto" "audit table: scroll container present (mobile-first, table stays a table)"
     assert_contains "$(cat "$ROOT/web/frontend/src/App.tsx")" 'path="/audit"' "audit gui: /audit route exists"
     assert_contains "$(cat "$ROOT/web/frontend/src/App.tsx")" 'permission="audit:read"' "audit gui: /audit route is gated on audit:read"
     assert_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" 'to: "/audit"' "audit gui: sidebar links to /audit"
@@ -3100,8 +3122,127 @@ test_audit_console_gui() {
     assert_contains "$(cat "$console")" 't("console.level")' "console gui: level filter wired"
     assert_contains "$(cat "$console")" 't("console.services")' "console gui: service selector wired"
     assert_contains "$(cat "$console")" 't("console.connected")' "console gui: connection state is shown"
+    assert_contains "$(cat "$console")" 't("console.connecting")' "console gui: initial state is connecting, not disconnected"
+    assert_contains "$(cat "$console")" 't("console.streamFailed")' "console gui: failed stream shows a real error"
+    assert_contains "$(cat "$console")" 't("console.retry")' "console gui: Retry button re-opens the stream"
+    assert_contains "$(cat "$console")" "streamKey" "console gui: Retry creates a fresh EventSource"
+    assert_contains "$(cat "$console")" "hasConnected" "console gui: error only when the stream never opened"
+    assert_contains "$(cat "$console")" "pendingServices" "console gui: service select is a pending selection"
+    assert_contains "$(cat "$console")" "pendingLevel" "console gui: level select is a pending selection"
+    assert_contains "$(cat "$console")" "isDirty" "console gui: Apply is enabled only while a selection differs"
+    assert_contains "$(cat "$console")" 'ta("applyFilters")' "console gui: Apply reuses the Audit button label"
+    assert_contains "$(cat "$console")" 'ta("resetFilters")' "console gui: Reset reuses the Audit button label"
+    assert_contains "$(cat "$console")" 'DEFAULT_SERVICES = "gui,agent"' "console gui: Reset restores gui,agent"
+    assert_contains "$(cat "$console")" 'DEFAULT_LEVEL = "info"' "console gui: Reset restores info"
+    assert_not_contains "$(cat "$console")" "setServices(v ?? " "console gui: changing the service select no longer restarts the stream"
+    assert_not_contains "$(cat "$console")" "setLevel(v ?? " "console gui: changing the level select no longer restarts the stream"
     assert_contains "$(cat "$console")" "MAX_LINES = 500" "console gui: 500-line cap"
     assert_contains "$(cat "$ROOT/docs/GUI.md")" "proxy_buffering off" "console gui: docs warn the proxy must not buffer the stream"
+}
+
+# test_table_helpers (0.2.17): the pure helpers behind the
+# generic Filter/Pagination components — the 12h date/time
+# rules, the pagination math, the per-table matchers and the
+# audit-details parsing. Checked for real by the three node
+# files (same pattern as test_language_switcher_label).
+test_table_helpers() {
+    if ! command -v node >/dev/null 2>&1; then fail "table-helpers: node is not installed"; return 0; fi
+    local out count check
+    for check in audit-filters-check table-helpers-check audit-details-check; do
+        out="$(node "$ROOT/tests/$check.js" 2>&1)" || { printf '%s\n' "$out"; fail "table-helpers: $check failed"; return 0; }
+        count="$(printf '%s' "$out" | grep -c '^\[PASS\]')"
+        PASS=$((PASS + count))
+        printf '%s\n' "$out" | grep '^\[PASS\]'
+    done
+}
+
+# test_pagination_generic (0.2.17): Filter + Pagination are
+# generic, standalone components (FilterBar, PaginationControls,
+# useFilter/usePagination) that DataTable COMPOSES through
+# optional props — opt-in per table, never forced. Long,
+# growing lists opt in (Clients, Audit, Server Logs, Users,
+# Sessions, ClientDetail history); small fixed tables stay
+# plain (Server Details Eigenschaft | Wert, Dashboard
+# summaries). Source-level assertions (the behaviour is
+# covered by test_table_helpers + the page tests).
+test_pagination_generic() {
+    local table="$ROOT/web/frontend/src/components/DataTable.tsx"
+    assert_contains "$(cat "$table")" "filters?:" "generic: DataTable takes an optional filters prop"
+    assert_contains "$(cat "$table")" "pagination?:" "generic: DataTable takes an optional pagination prop"
+    assert_contains "$(cat "$table")" "{filters &&" "generic: filters render only when the page opts in"
+    assert_contains "$(cat "$table")" "{pagination &&" "generic: pagination renders only when the page opts in"
+    assert_file "$ROOT/web/frontend/src/components/FilterBar.tsx" "generic: FilterBar component exists"
+    assert_file "$ROOT/web/frontend/src/components/Pagination.tsx" "generic: Pagination component exists"
+    assert_file "$ROOT/web/frontend/src/lib/usePagination.ts" "generic: usePagination hook exists"
+    assert_file "$ROOT/web/frontend/src/lib/useFilter.ts" "generic: useFilter hook exists"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/FilterBar.tsx")" "hidden sm:block" "generic: FilterBar is collapsed on mobile, always open on desktop"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/FilterBar.tsx")" "activeCount" "generic: FilterBar shows the active-filter count as a badge"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/Pagination.tsx")" "PER_PAGE_OPTIONS" "generic: per-page select offers 25/50/100"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/Pagination.tsx")" "pagination.pageOf" "generic: pagination shows Seite X von Y"
+    local clients="$ROOT/web/frontend/src/pages/Clients.tsx"
+    assert_contains "$(cat "$clients")" "<FilterBar" "clients: same FilterBar as Audit (proof case)"
+    assert_contains "$(cat "$clients")" "<PaginationControls" "clients: same PaginationControls as Audit"
+    assert_contains "$(cat "$clients")" "useFilter(clients ?? [], matchClient)" "clients: search filters by name/IP through useFilter"
+    assert_contains "$(cat "$clients")" "usePagination(filtered.length)" "clients: pagination through usePagination"
+    assert_contains "$(cat "$clients")" 't("filtersToggle")' "clients: Filter disclosure wired"
+    assert_not_contains "$(cat "$clients")" "PAGE_SIZE" "clients: old fixed PAGE_SIZE = 10 is gone"
+    assert_not_contains "$(cat "$clients")" 't("countOf"' "clients: old count line is replaced by the pagination total"
+    local users="$ROOT/web/frontend/src/pages/Users.tsx"
+    assert_contains "$(cat "$users")" "<FilterBar" "users: same FilterBar as Audit"
+    assert_contains "$(cat "$users")" "<PaginationControls" "users: same PaginationControls as Audit"
+    assert_contains "$(cat "$users")" "matchUser" "users: search filters by username/e-mail/role"
+    assert_not_contains "$(cat "$users")" 'from "../components/ui/card"' "users: redundant Card wrapper around the table is gone"
+    local server="$ROOT/web/frontend/src/pages/Server.tsx"
+    assert_contains "$(cat "$server")" "<DataTable labelledBy={t(\"details\")}>" "server details: plain DataTable, no filter/pagination props (fixed property list)"
+    assert_contains "$(cat "$server")" "<FilterBar" "server logs: Logs tab opts in to the FilterBar"
+    assert_contains "$(cat "$server")" "<PaginationControls" "server logs: Logs tab opts in to PaginationControls"
+    assert_contains "$(cat "$server")" "matchLogLine" "server logs: search matches time/source/message"
+    assert_contains "$(cat "$server")" 't("logsSourceLabel")' "server logs: source SELECT is the second filter"
+    assert_contains "$(cat "$server")" "logSources" "server logs: source options are the distinct parsed sources"
+    local sessions="$ROOT/web/frontend/src/components/SessionList.tsx"
+    assert_contains "$(cat "$sessions")" "idPrefix" "sessions: idPrefix keeps ids unique across instances"
+    assert_contains "$(cat "$sessions")" "<FilterBar" "sessions: same FilterBar as Audit"
+    assert_contains "$(cat "$sessions")" "<PaginationControls" "sessions: same PaginationControls as Audit"
+    assert_contains "$(cat "$sessions")" "matchSession" "sessions: search filters by device/browser/OS/IP"
+    local detail="$ROOT/web/frontend/src/pages/ClientDetail.tsx"
+    assert_contains "$(cat "$detail")" "<FilterBar" "client history: standalone FilterBar without a table"
+    assert_contains "$(cat "$detail")" "matchConnection" "client history: search filters last connections by date/duration"
+    assert_contains "$(cat "$detail")" 't("detail.historyFilterToggle")' "client history: Filter disclosure wired"
+    assert_not_contains "$(cat "$detail")" "paginateItems" "client history: capped at 5, no pagination"
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/pages/Dashboard.tsx")" "PaginationControls" "dashboard: summary lists stay without pagination"
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/pages/Dashboard.tsx")" "<FilterBar" "dashboard: summary lists stay without a filter bar"
+}
+
+# test_audit_actors (0.2.17): installer / updater / migrator
+# write audit rows as recognizable actors, the agent passes
+# the real username as client where it used to pass '' with
+# by= buried in the detail, and an empty actor renders as
+# "system" in the GUI. The writer itself (cli_audit) is
+# exercised for real against a temp base; the call sites are
+# source-level assertions (the live rows appear on node1 after
+# the next install/update/migrate).
+test_audit_actors() {
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "audit actors: sqlite3 is not installed"; return 0; fi
+    assert_contains "$(cat "$ROOT/install.sh")" '_audit_install' "actors: install.sh audits the finished install"
+    assert_contains "$(cat "$ROOT/install.sh")" 'cli_audit "install" "installer"' "actors: install rows carry the installer actor"
+    assert_contains "$(cat "$ROOT/update.sh")" 'cli_audit "update" "updater"' "actors: update rows carry the updater actor"
+    assert_contains "$(cat "$ROOT/lib/migrate.sh")" 'cli_audit "migrate" "migrator"' "actors: migrate rows carry the migrator actor"
+    assert_contains "$(cat "$ROOT/agent/lib/router.js")" "'settings-change', ctx.identity.username, result.updated" "actors: settings-change passes the username as client, detail as JSON"
+    assert_contains "$(cat "$ROOT/agent/lib/router.js")" "'smtp-password-change', ctx.identity.username" "actors: smtp-password-change passes the username as client"
+    assert_contains "$(cat "$ROOT/agent/lib/router.js")" "'settings-restart-services', ctx.identity.username" "actors: settings-restart-services passes the username as client"
+    assert_contains "$(cat "$ROOT/agent/lib/handlers.js")" "server-\${action}\`, (ctx.identity && ctx.identity.username)" "actors: server actions pass the username as client"
+    assert_contains "$(cat "$ROOT/agent/lib/handlers.js")" "'sync', (ctx.identity && ctx.identity.username)" "actors: sync passes the username as client"
+    assert_contains "$(cat "$ROOT/agent/lib/audit.js")" "detailToString" "actors: audit logger stores object details as JSON"
+    assert_contains "$(cat "$ROOT/agent/lib/audit.js")" "JSON.stringify(detail)" "actors: object details serialize to JSON"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/auditDetails.ts")" "displayAuditActor" "actors: GUI maps an empty actor to system"
+    # Functional: cli_audit writes a row with the given actor.
+    local tmpbase
+    tmpbase="$(mktemp -d)"
+    BASE="$tmpbase" bash -c "source \"$ROOT/lib/common.sh\"; source \"$ROOT/lib/agent.sh\"; cli_audit install installer 'version=0.2.17'" >/dev/null 2>&1
+    local row
+    row="$(sqlite3 "$tmpbase/audit.db" "SELECT action || '|' || client || '|' || detail FROM audit_log;" 2>/dev/null)"
+    if [[ "$row" == "install|installer|version=0.2.17" ]]; then pass "actors: cli_audit writes the installer row"; else fail "actors: cli_audit row is '$row' (expected install|installer|version=0.2.17)"; fi
+    rm -rf "$tmpbase"
 }
 
 # test_prefs_gui (0.2.16): the language/theme model in the
@@ -5583,6 +5724,9 @@ main() {
     test_tabs_persist_in_url
     test_tabs_pills
     test_audit_console_gui
+    test_table_helpers
+    test_pagination_generic
+    test_audit_actors
     test_prefs_gui
     test_server_details_agent_rows
     test_server_details_table

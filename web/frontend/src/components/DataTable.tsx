@@ -13,26 +13,44 @@ import { Table } from "./ui/table";
 // "Details" heading next to the titled Profile card); pages
 // whose tab already names the table (Server Details, Logs)
 // pass no title.
+//
+// Filter + pagination (0.2.17) are OPTIONAL and opt-in: pass
+// `filters` (usually a <FilterBar>) and/or `pagination` (a
+// <PaginationControls>) and they render above/below the table
+// with the same spacing everywhere. A plain <DataTable> has
+// neither — small fixed tables (Server Details Eigenschaft |
+// Wert, ClientDetail details, Dashboard summaries) stay exactly
+// as they are; only long, growing lists opt in (Audit, Clients,
+// Server Logs, Users, Sessions, ClientDetail history). See
+// docs/GUI.md, "Filter + Pagination: generic, opt-in".
 export function DataTable({
   children,
   labelledBy,
   title,
+  filters,
+  pagination,
 }: {
   children: ReactNode;
   labelledBy?: string;
   title?: string;
+  filters?: ReactNode;
+  pagination?: ReactNode;
 }) {
   return (
-    <Card className="p-0! overflow-hidden">
-      {title && (
-        <div className="border-b border-gray-200 px-4 py-3 dark:border-gray-800">
-          <div className="text-theme-xl font-medium text-gray-800 dark:text-white/90">{title}</div>
+    <>
+      {filters && <div className="mb-4">{filters}</div>}
+      <Card className="p-0! overflow-hidden">
+        {title && (
+          <div className="border-b border-gray-200 px-4 py-3 dark:border-gray-800">
+            <div className="text-theme-xl font-medium text-gray-800 dark:text-white/90">{title}</div>
+          </div>
+        )}
+        <div className="overflow-x-auto" aria-label={labelledBy}>
+          <Table className="text-sm">{children}</Table>
         </div>
-      )}
-      <div className="overflow-x-auto" aria-label={labelledBy}>
-        <Table className="text-sm">{children}</Table>
-      </div>
-    </Card>
+      </Card>
+      {pagination && <div className="mt-4">{pagination}</div>}
+    </>
   );
 }
 

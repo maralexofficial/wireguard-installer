@@ -553,3 +553,18 @@ progress_done
 info ""
 info "Updated wireguard-installer from $OLD_VERSION to $NEW_VERSION."
 info "Backup: $BACKUP_DIR"
+
+# Audit row for the finished update (0.2.17, actor "updater").
+# Best effort, never fails the update. update.sh is
+# standalone, so it sources the freshly installed agent lib
+# (lib/agent.sh + lib/common.sh are pure function definitions
+# — common.sh only sets three progress counters) instead of
+# duplicating cli_audit's INSERT. The canonical writer stays
+# cli_audit in lib/agent.sh.
+if [[ -f "$LIB_DIR/lib/common.sh" && -f "$LIB_DIR/lib/agent.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$LIB_DIR/lib/common.sh" 2>/dev/null || true
+    # shellcheck source=/dev/null
+    source "$LIB_DIR/lib/agent.sh" 2>/dev/null || true
+    cli_audit "update" "updater" "from=$OLD_VERSION to=$NEW_VERSION" 2>/dev/null || true
+fi

@@ -2,10 +2,16 @@ import { Fragment, useCallback, useEffect, useState, type FormEvent } from "reac
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, formatDateTime, ApiError, isValidEmail, type GuiUser, type GuiSession } from "../lib/api";
+import { matchUser } from "../lib/tableFilters";
+import { paginateItems } from "../lib/pagination";
+import { useFilter } from "../lib/useFilter";
+import { usePagination } from "../lib/usePagination";
 import { STANDARD_ROLES } from "../lib/permissions";
 import { useAuth } from "../lib/auth";
 import { PageHeader } from "../components/Layout";
 import { DataTable, EmptyRow } from "../components/DataTable";
+import { FilterBar, FilterSearch } from "../components/FilterBar";
+import { PaginationControls } from "../components/Pagination";
 import { ActionButton } from "../components/ActionButton";
 import { SessionList } from "../components/SessionList";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -14,7 +20,6 @@ import { Alert, AlertDescription } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { ChevronDownIcon, KeyIcon, PencilIcon, TrashIcon } from "../icons";
-import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Field, FieldLabel } from "../components/ui/field";
 import { Input } from "../components/ui/input";
@@ -38,7 +43,12 @@ const ROLES = STANDARD_ROLES;
 //
 // The table stays a table on mobile (DataTable: horizontal scroll
 // inside the container, per-column min-widths), like every other
-// table in this GUI.
+// table in this GUI. Filter + pagination (0.2.17) are the generic
+// FilterBar / PaginationControls, same as Clients and Audit —
+// search by username/e-mail/role, per-page 25/50/100. The page
+// used to wrap the table in its own Card with a duplicate title;
+// the PageHeader already carries title + description + the add
+// button, so the Card is gone (0.2.17).
 export function UsersPage() {
   const { t } = useTranslation("users");
   const { t: tc, i18n } = useTranslation("common");
@@ -48,6 +58,18 @@ export function UsersPage() {
   const toast = useToast();
   const [users, setUsers] = useState<GuiUser[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+
+  const { query: search, setQuery: setSearch, filtered } = useFilter(users ?? [], matchUser);
+  const pagination = usePagination(filtered.length);
+  const pageUsers = paginateItems(filtered, pagination.page, pagination.perPage);
+
+  // A new search starts on page 0 — the old page may not
+  // exist in the narrowed list at all.
+  function onSearchChange(value: string) {
+    setSearch(value);
+    pagination.resetPage();
+  }
 
   const [addOpen, setAddOpen] = useState(false);
   const [newUsername, setNewUsername] = useState("");
@@ -278,13 +300,37 @@ export function UsersPage() {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("title")}</CardTitle>
-        </CardHeader>
-        <CardContent className="p-0!">
-          <DataTable labelledBy={t("title")}>
-            <TableHeader>
+      <DataTable
+        labelledBy={t("title")}
+        filters={
+          <FilterBar
+            toggleLabel={t("filtersToggle")}
+            activeCount={search.trim() ? 1 : 0}
+            open={filtersOpen}
+            onToggle={() => setFiltersOpen(!filtersOpen)}
+          >
+            <FilterSearch
+              id="users-search"
+              label={t("searchLabel")}
+              placeholder={t("searchPlaceholder")}
+              value={search}
+              onChange={onSearchChange}
+            />
+          </FilterBar>
+        }
+        pagination={
+          <PaginationControls
+            page={pagination.page}
+            pageCount={pagination.pageCount}
+            total={filtered.length}
+            perPage={pagination.perPage}
+            onPageChange={pagination.setPage}
+            onPerPageChange={pagination.setPerPage}
+            idPrefix="users"
+          />
+        }
+      >
+        <TableHeader>
               <TableRow className="border-b border-gray-200 dark:border-gray-800">
                 <TableCell isHeader className="min-w-28 px-4 py-3 text-left font-medium text-gray-500">
                   {t("username")}
@@ -318,7 +364,10 @@ export function UsersPage() {
                 </TableRow>
               )}
               {users && users.length === 0 && <EmptyRow colSpan={7}>{t("noUsers")}</EmptyRow>}
-              {users?.map((u) => (
+              {users && users.length > 0 && pageUsers.length === 0 && (
+                <EmptyRow colSpan={7}>{t("noMatch")}</EmptyRow>
+              )}
+              {pageUsers.map((u) => (
                 <Fragment key={u.username}>
                   <TableRow className="border-b border-gray-100 last:border-0 dark:border-gray-800">
                     <TableCell className="min-w-28 px-4 py-3 font-medium whitespace-nowrap">
@@ -386,6 +435,7 @@ export function UsersPage() {
                     <TableRow className="border-b border-gray-100 bg-gray-50 last:border-0 dark:border-gray-800 dark:bg-gray-800/50">
                       <TableCell colSpan={7} className="px-4 py-3">
                         <SessionList
+                          idPrefix={`sessions-${u.username}`}
                           sessions={sessionsLoading ? null : (userSessions[u.username] ?? [])}
                           revokingId={revokeSessionBusy ? (revokeSession?.session.id ?? null) : null}
                           onRevoke={(session) => setRevokeSession({ username: u.username, session })}
@@ -397,9 +447,7 @@ export function UsersPage() {
               ))}
             </TableBody>
           </DataTable>
-          <p className="p-4 text-xs text-gray-500 dark:text-gray-400">{t("note")}</p>
-        </CardContent>
-      </Card>
+          <p className="mt-4 text-xs text-gray-500 dark:text-gray-400">{t("note")}</p>
 
       <Dialog
         open={addOpen}

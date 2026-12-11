@@ -1,11 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, formatBytes, formatHandshake, ApiError, type Client } from "../lib/api";
+import { matchClient } from "../lib/tableFilters";
+import { paginateItems } from "../lib/pagination";
+import { useFilter } from "../lib/useFilter";
+import { usePagination } from "../lib/usePagination";
 import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
 import { DataTable, EmptyRow } from "../components/DataTable";
+import { FilterBar, FilterSearch } from "../components/FilterBar";
+import { PaginationControls } from "../components/Pagination";
 import { ActionButton } from "../components/ActionButton";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useToast } from "../components/Toast";
@@ -19,11 +25,18 @@ import { Input } from "../components/ui/input";
 import { Spinner } from "../components/ui/spinner";
 import { TableBody, TableCell, TableHeader, TableRow } from "../components/ui/table";
 
-const PAGE_SIZE = 10;
-
 const headerCell = "min-w-28 px-4 py-3 text-left font-medium text-gray-500";
 const bodyCell = "px-4 py-3 whitespace-nowrap";
 
+// ClientsPage (0.2.17): the Clients list is the proof case
+// for the generic Filter/Pagination components — the same
+// collapsible FilterBar, the same PaginationControls and the
+// same per-page select (25/50/100) as the Audit page, built
+// from the shared components. The old search box is part of
+// the filter bar now, not a separate one-off; the old
+// the old fixed 10-rows-per-page pagination (no per-page select, controls only
+// when pages > 1) is gone. Filter: name or tunnel IP (see
+// lib/tableFilters.ts matchClient).
 export function ClientsPage() {
   const { t } = useTranslation("clients");
   const { t: tc } = useTranslation("common");
@@ -32,8 +45,7 @@ export function ClientsPage() {
   const toast = useToast();
   const [clients, setClients] = useState<Client[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(0);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [addName, setAddName] = useState("");
   const [addKey, setAddKey] = useState("");
@@ -54,15 +66,16 @@ export function ClientsPage() {
     load();
   }, [load]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const list = clients || [];
-    if (!q) return list;
-    return list.filter((c) => c.name.toLowerCase().includes(q) || c.tunnel_ip.includes(q));
-  }, [clients, search]);
+  const { query: search, setQuery: setSearch, filtered } = useFilter(clients ?? [], matchClient);
+  const pagination = usePagination(filtered.length);
+  const pageClients = paginateItems(filtered, pagination.page, pagination.perPage);
 
-  const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const pageClients = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  // A new search starts on page 0 — the old page may not
+  // exist in the narrowed list at all.
+  function onSearchChange(value: string) {
+    setSearch(value);
+    pagination.resetPage();
+  }
   const canCreate = can(user?.role, "clients:create");
   const canDelete = can(user?.role, "clients:delete");
 
@@ -115,43 +128,57 @@ export function ClientsPage() {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <Input
-          type="search"
-          placeholder={t("searchPlaceholder")}
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setPage(0);
-          }}
-          className="w-full sm:max-w-xs"
-          aria-label={t("searchLabel")}
-        />
-        <span className="text-sm text-gray-500 dark:text-gray-400">
-          {t("countOf", { filtered: filtered.length, total: clients?.length ?? 0 })}
-        </span>
-      </div>
-
-      {!clients ? (
-        <div className="flex items-center gap-2 py-12 text-sm text-gray-500">
-          <Spinner /> {tc("loading")}
-        </div>
-      ) : (
-        <DataTable labelledBy={t("title")}>
-          <TableHeader>
-            <TableRow className="border-b border-gray-200 dark:border-gray-800">
-              <TableCell isHeader className={headerCell}>{t("name")}</TableCell>
-              <TableCell isHeader className={headerCell}>{t("tunnelIp")}</TableCell>
-              <TableCell isHeader className={headerCell}>{t("status")}</TableCell>
-              <TableCell isHeader className={headerCell}>{t("lastHandshake")}</TableCell>
-              <TableCell isHeader className={headerCell}>{t("received")}</TableCell>
-              <TableCell isHeader className={headerCell}>{t("sent")}</TableCell>
-              <TableCell isHeader className="min-w-40 px-4 py-3 text-left font-medium text-gray-500">{t("actions")}</TableCell>
+      <DataTable
+        labelledBy={t("title")}
+        filters={
+          <FilterBar
+            toggleLabel={t("filtersToggle")}
+            activeCount={search.trim() ? 1 : 0}
+            open={filtersOpen}
+            onToggle={() => setFiltersOpen(!filtersOpen)}
+          >
+            <FilterSearch
+              id="clients-search"
+              label={t("searchLabel")}
+              placeholder={t("searchPlaceholder")}
+              value={search}
+              onChange={onSearchChange}
+            />
+          </FilterBar>
+        }
+        pagination={
+          <PaginationControls
+            page={pagination.page}
+            pageCount={pagination.pageCount}
+            total={filtered.length}
+            perPage={pagination.perPage}
+            onPageChange={pagination.setPage}
+            onPerPageChange={pagination.setPerPage}
+            idPrefix="clients"
+          />
+        }
+      >
+        <TableHeader>
+          <TableRow className="border-b border-gray-200 dark:border-gray-800">
+            <TableCell isHeader className={headerCell}>{t("name")}</TableCell>
+            <TableCell isHeader className={headerCell}>{t("tunnelIp")}</TableCell>
+            <TableCell isHeader className={headerCell}>{t("status")}</TableCell>
+            <TableCell isHeader className={headerCell}>{t("lastHandshake")}</TableCell>
+            <TableCell isHeader className={headerCell}>{t("received")}</TableCell>
+            <TableCell isHeader className={headerCell}>{t("sent")}</TableCell>
+            <TableCell isHeader className="min-w-40 px-4 py-3 text-left font-medium text-gray-500">{t("actions")}</TableCell>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {!clients && (
+            <TableRow>
+              <TableCell colSpan={7} className="px-4 py-8 text-center text-sm text-gray-500">
+                <Spinner /> {tc("loading")}
+              </TableCell>
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {pageClients.length === 0 && <EmptyRow colSpan={7}>{t("noMatch")}</EmptyRow>}
-            {pageClients.map((client) => (
+          )}
+          {clients && pageClients.length === 0 && <EmptyRow colSpan={7}>{t("noMatch")}</EmptyRow>}
+          {pageClients.map((client) => (
               <TableRow key={client.name} className="border-b border-gray-100 last:border-0 dark:border-gray-800">
                 <TableCell className={`${bodyCell} font-medium`}>
                   <Link to={`/clients/${encodeURIComponent(client.name)}`} className="text-brand-500 hover:underline">
@@ -188,23 +215,6 @@ export function ClientsPage() {
             ))}
           </TableBody>
         </DataTable>
-      )}
-
-      {pages > 1 && (
-        <div className="mt-3 flex items-center justify-between text-sm">
-          <span className="text-gray-500 dark:text-gray-400">
-            {t("pageOf", { page: page + 1, pages })}
-          </span>
-          <div className="flex gap-2">
-            <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
-              {t("previous")}
-            </Button>
-            <Button variant="outline" size="sm" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>
-              {t("next")}
-            </Button>
-          </div>
-        </div>
-      )}
 
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
         <DialogContent className="sm:max-w-2xl">

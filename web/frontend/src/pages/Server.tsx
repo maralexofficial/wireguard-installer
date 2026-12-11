@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, type ServerShow } from "../lib/api";
+import { matchLogLine } from "../lib/tableFilters";
+import { paginateItems } from "../lib/pagination";
+import { useFilter } from "../lib/useFilter";
+import { usePagination } from "../lib/usePagination";
 import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
@@ -9,6 +13,8 @@ import { LiveConsole } from "../components/LiveConsole";
 import { Tabs } from "../components/Tabs";
 import { usePersistentTab } from "../lib/usePersistentTab";
 import { DataTable, EmptyRow } from "../components/DataTable";
+import { FilterBar, FilterSearch, FilterSelect } from "../components/FilterBar";
+import { PaginationControls } from "../components/Pagination";
 import { parseLogLine } from "../lib/logparse";
 import { TableBody, TableCell, TableHeader, TableRow } from "../components/ui/table";
 import { useToast } from "../components/Toast";
@@ -28,6 +34,47 @@ export function ServerPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [restartOpen, setRestartOpen] = useState(false);
+  const [logsFiltersOpen, setLogsFiltersOpen] = useState(false);
+  const [logsSource, setLogsSource] = useState("");
+
+  // Logs filter + pagination (0.2.17): the Logs tab opts in
+  // to the generic FilterBar / PaginationControls — search over
+  // the raw journal line (time, source, message) plus a source
+  // SELECT over the distinct parsed sources, per-page
+  // 25/50/100. Parsed log lines carry no level field, so a
+  // level filter would filter nothing; the source SELECT is
+  // the second filter instead. The Details tab stays plain
+  // (fixed property list, no filter, no pagination).
+  const logSources = useMemo(() => {
+    const seen = new Set<string>();
+    for (const line of logs) {
+      const source = parseLogLine(line).source;
+      if (source) seen.add(source);
+    }
+    return [...seen].sort();
+  }, [logs]);
+  const sourceFilteredLogs = useMemo(
+    () => (logsSource ? logs.filter((line) => parseLogLine(line).source === logsSource) : logs),
+    [logs, logsSource],
+  );
+  const {
+    query: logsSearch,
+    setQuery: setLogsSearch,
+    filtered: filteredLogs,
+  } = useFilter(sourceFilteredLogs, matchLogLine);
+  const logsPagination = usePagination(filteredLogs.length);
+  const pageLogs = paginateItems(filteredLogs, logsPagination.page, logsPagination.perPage);
+
+  // A new search or source starts on page 0 — the old page
+  // may not exist in the narrowed list at all.
+  function onLogsSearchChange(value: string) {
+    setLogsSearch(value);
+    logsPagination.resetPage();
+  }
+  function onLogsSourceChange(value: string) {
+    setLogsSource(value);
+    logsPagination.resetPage();
+  }
 
   const load = useCallback(async () => {
     try {
@@ -290,7 +337,45 @@ export function ServerPage() {
               {tc("refresh")}
             </Button>
           </div>
-          <DataTable labelledBy={t("logs")}>
+          <DataTable labelledBy={t("logs")}
+            filters={
+              <FilterBar
+                toggleLabel={t("logsFilterToggle")}
+                activeCount={(logsSearch.trim() ? 1 : 0) + (logsSource ? 1 : 0)}
+                open={logsFiltersOpen}
+                onToggle={() => setLogsFiltersOpen(!logsFiltersOpen)}
+              >
+                <FilterSearch
+                  id="logs-search"
+                  label={t("logsSearchLabel")}
+                  placeholder={t("logsSearchPlaceholder")}
+                  value={logsSearch}
+                  onChange={onLogsSearchChange}
+                />
+                <FilterSelect
+                  id="logs-source"
+                  label={t("logsSourceLabel")}
+                  value={logsSource}
+                  onValueChange={onLogsSourceChange}
+                  options={[
+                    { value: "", label: t("logsSourceAll") },
+                    ...logSources.map((s) => ({ value: s, label: s })),
+                  ]}
+                />
+              </FilterBar>
+            }
+            pagination={
+              <PaginationControls
+                page={logsPagination.page}
+                pageCount={logsPagination.pageCount}
+                total={filteredLogs.length}
+                perPage={logsPagination.perPage}
+                onPageChange={logsPagination.setPage}
+                onPerPageChange={logsPagination.setPerPage}
+                idPrefix="logs"
+              />
+            }
+          >
             <TableHeader>
               <TableRow className="border-b border-gray-200 dark:border-gray-800">
                 <TableCell isHeader className="min-w-32 px-4 py-3 text-left font-medium text-gray-500">
@@ -305,10 +390,10 @@ export function ServerPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {logs.length === 0 ? (
-                <EmptyRow colSpan={3}>{t("noLogs")}</EmptyRow>
+              {pageLogs.length === 0 ? (
+                <EmptyRow colSpan={3}>{logs.length === 0 ? t("noLogs") : t("logsNoMatch")}</EmptyRow>
               ) : (
-                logs.map((line, i) => {
+                pageLogs.map((line, i) => {
                   const parsed = parseLogLine(line);
                   return (
                     <TableRow key={i} className="border-b border-gray-100 dark:border-gray-800">

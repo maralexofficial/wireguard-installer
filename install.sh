@@ -393,6 +393,16 @@ adopt_existing_config() {
     echo "wg0.conf was not changed and WireGuard was not restarted."
 }
 
+# _audit_install: best-effort audit row for a finished install
+# (0.2.17, actor "installer"). Skipped in dry-run mode, where
+# nothing is really installed. cli_audit lives in lib/agent.sh
+# (sourced above); $BASE must point at the install base — the
+# finish_after_migrate path passes it as BASE="$base".
+_audit_install() {
+    [[ "${DRY_RUN:-0}" == "1" ]] && return 0
+    cli_audit "install" "installer" "version=$VERSION" 2>/dev/null || true
+}
+
 # adopt_finish <server_public>: shared tail of the adopt path —
 # install the CLI/agent/GUI on top of the adopted config, print
 # the summary, and point at `wireguard migrate` for the peer
@@ -405,6 +415,7 @@ adopt_finish() {
     echo "Next step: adopt the existing peers into management:"
     echo "  wireguard migrate"
     echo "  (preview first: wireguard migrate --dry-run)"
+    _audit_install
 }
 
 
@@ -571,6 +582,9 @@ finish_after_migrate() {
     server_public="$(printf '%s' "$server_private" | wg pubkey)"
     install_cli_agent_gui
     print_summary "$server_public"
+    # $BASE is not set on the adopted-install path (the prompts
+    # were skipped), so pass the base explicitly.
+    BASE="$base" _audit_install
 }
 
 main() {
@@ -783,6 +797,7 @@ EOF
     install_cli_agent_gui
     progress_done
     print_summary "$server_public"
+    _audit_install
 }
 
 main "$@"

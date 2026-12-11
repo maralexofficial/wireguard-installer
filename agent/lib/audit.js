@@ -24,9 +24,28 @@ function sqlEscape(value) {
   return String(value).replace(/'/g, "''");
 }
 
+// detailToString: the detail is a plain string for legacy
+// callers — or an OBJECT for new callers (0.2.17), stored as
+// a JSON string so the GUI details modal can render it as a
+// clean key/value list (see
+// web/frontend/src/lib/auditDetails.ts). A legacy plain
+// string keeps working unchanged: the modal parses it
+// best-effort. The token fingerprint is never part of the
+// detail — it only ever goes to the stderr line.
+function detailToString(detail) {
+  if (detail && typeof detail === 'object') {
+    try {
+      return JSON.stringify(detail);
+    } catch (e) {
+      return String(detail);
+    }
+  }
+  return detail || '';
+}
+
 function stderrAudit(action, client, detail, fingerprint) {
   const now = new Date().toISOString();
-  const line = `agent action=${action} client=${client || '-'} actor=${fingerprint || '-'} detail=${detail || '-'}`;
+  const line = `agent action=${action} client=${client || '-'} actor=${fingerprint || '-'} detail=${detailToString(detail) || '-'}`;
   process.stderr.write(`${now} ${line}\n`);
 }
 
@@ -35,7 +54,7 @@ function sqliteAudit(config, action, client, detail) {
     const dbPath = config.AUDIT_DB_PATH;
     if (!dbPath) return resolve(false);
     const now = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    const sql = `${AUDIT_SCHEMA} INSERT INTO audit_log (action, client, detail, created_at) VALUES ('${sqlEscape(action)}', '${sqlEscape(client || '')}', '${sqlEscape(detail || '')}', '${now}');`;
+    const sql = `${AUDIT_SCHEMA} INSERT INTO audit_log (action, client, detail, created_at) VALUES ('${sqlEscape(action)}', '${sqlEscape(client || '')}', '${sqlEscape(detailToString(detail))}', '${now}');`;
     execFile('sqlite3', [dbPath, sql], { timeout: 5000 }, (err) => {
       if (err) {
         process.stderr.write(`${new Date().toISOString()} agent audit-log failed: ${err.message}\n`);
@@ -51,6 +70,10 @@ function sqliteAudit(config, action, client, detail) {
 
 // audit(config, action, client, detail, fingerprint): log to stderr
 // and to the audit database. Always resolves, never throws.
+// `detail` is a plain string (legacy) or an object (0.2.17,
+// stored as JSON — see detailToString above). `client` is the
+// ACTOR (the username that did it), never '' when the actor is
+// known: the GUI shows an empty actor as "system".
 async function audit(config, action, client, detail, fingerprint) {
   stderrAudit(action, client, detail, fingerprint);
   await sqliteAudit(config, `${action} (agent)`, client, detail);
