@@ -1370,7 +1370,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.19" "cli: version is 0.2.19"
+    assert_contains "$out" "wireguard-installer 0.2.20" "cli: version is 0.2.20"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -2740,6 +2740,21 @@ test_sidebar_collapse() {
     PASS=$((PASS + count))
     printf '%s\n' "$out" | grep '^\[PASS\]'
     assert_contains "$(cat "$ROOT/CHANGELOG.md")" "icon-only rail" "sidebar collapse: CHANGELOG mentions the icon rail"
+    # Mobile drawer toggle (0.2.20, Alex 2026-12-11: drawer
+    # opens via the hamburger but does not close again; the
+    # backdrop click works). The hamburger must TOGGLE.
+    assert_contains "$(cat "$layout")" "function toggleDrawer()" "mobile drawer: toggle handler exists"
+    assert_contains "$(cat "$layout")" "setDrawerOpen((prev) => !prev)" "mobile drawer: hamburger toggles open AND closed"
+    assert_contains "$(cat "$layout")" "onClick={toggleDrawer}" "mobile drawer: hamburger uses the toggle handler"
+    assert_not_contains "$(cat "$layout")" "onClick={() => setDrawerOpen(true)}" "mobile drawer: no open-only hamburger handler left"
+    assert_contains "$(cat "$layout")" 'aria-label={drawerOpen ? t("closeMenu") : t("openMenu")}' "mobile drawer: hamburger label follows the state"
+    assert_contains "$(cat "$layout")" "aria-expanded={drawerOpen}" "mobile drawer: hamburger exposes aria-expanded"
+    assert_contains "$(cat "$layout")" 'aria-label={t("closeMenu")} className="absolute inset-0 bg-black/50" onClick={() => setDrawerOpen(false)}' "mobile drawer: backdrop click still closes"
+    assert_contains "$(cat "$layout")" 'className="fixed inset-0 z-40 xl:hidden"' "mobile drawer: backdrop/drawer layer below the header"
+    assert_contains "$(cat "$layout")" "sticky top-0 z-50" "mobile drawer: header (with hamburger) above the backdrop, stays tappable"
+    assert_contains "$(cat "$layout")" "useState(false)" "mobile drawer: open state is in-memory React state (not persisted)"
+    assert_contains "$(cat "$layout")" "onClick={toggleSidebar}" "sidebar collapse: desktop toggle handler unchanged"
+    assert_contains "$(cat "$ROOT/docs/GUI.md")" "in-memory React state" "mobile drawer: docs state where the drawer state lives"
 }
 
 # test_account_tabs_security: /account has tabs (0.2.11, Alex:
@@ -3326,6 +3341,38 @@ test_audit_console_gui() {
     assert_not_contains "$(cat "$console")" "setServices(v ?? " "console gui: changing the service select no longer restarts the stream"
     assert_not_contains "$(cat "$console")" "setLevel(v ?? " "console gui: changing the level select no longer restarts the stream"
     assert_contains "$(cat "$console")" "MAX_LINES = 500" "console gui: 500-line cap"
+    # 0.2.20: console filters in the generic FilterBar (Alex
+    # 2026-12-11: filter only open on PC / large displays, like
+    # the other pages); stream controls stay outside, visible.
+    assert_contains "$(cat "$console")" 'import { FilterBar, FilterSelect } from "./FilterBar";' "console gui: filters reuse the generic FilterBar/FilterSelect"
+    assert_contains "$(cat "$console")" "<FilterBar" "console gui: filter controls live in the generic FilterBar"
+    assert_contains "$(cat "$console")" 'toggleLabel={t("logsFilterToggle")}' "console gui: Filter disclosure reuses the Logs toggle label"
+    assert_contains "$(cat "$console")" "activeCount={activeCount}" "console gui: active-count badge wired"
+    assert_contains "$(cat "$console")" "pendingServices !== DEFAULT_SERVICES" "console gui: badge counts a non-default service selection"
+    assert_contains "$(cat "$console")" "pendingLevel !== DEFAULT_LEVEL" "console gui: badge counts a non-default level selection"
+    assert_contains "$(cat "$console")" 'id="console-services"' "console gui: service FilterSelect keeps its id"
+    assert_contains "$(cat "$console")" 'id="console-level"' "console gui: level FilterSelect keeps its id"
+    assert_not_contains "$(cat "$console")" "<Select " "console gui: no raw Select left (FilterSelect only)"
+    assert_not_contains "$(cat "$console")" "<Field" "console gui: no raw Field left (FilterSelect only)"
+    local fb_line svc_line lvl_line apply_line close_line pause_line clear_line scroll_line badge_line
+    fb_line="$(grep -n '<FilterBar' "$console" | head -1 | cut -d: -f1)"
+    svc_line="$(grep -n 'id="console-services"' "$console" | head -1 | cut -d: -f1)"
+    lvl_line="$(grep -n 'id="console-level"' "$console" | head -1 | cut -d: -f1)"
+    apply_line="$(grep -n 'ta("applyFilters")' "$console" | head -1 | cut -d: -f1)"
+    close_line="$(grep -n '</FilterBar>' "$console" | head -1 | cut -d: -f1)"
+    pause_line="$(grep -n 't("console.pause")' "$console" | head -1 | cut -d: -f1)"
+    clear_line="$(grep -n 't("console.clear")' "$console" | head -1 | cut -d: -f1)"
+    scroll_line="$(grep -n 't("console.autoScroll")' "$console" | head -1 | cut -d: -f1)"
+    badge_line="$(grep -n 't("console.connected")' "$console" | head -1 | cut -d: -f1)"
+    if [ "$fb_line" -lt "$svc_line" ] && [ "$svc_line" -lt "$lvl_line" ] && [ "$lvl_line" -lt "$apply_line" ] && [ "$apply_line" -lt "$close_line" ]; then pass "console gui: Services + Level + Apply/Reset are inside the FilterBar"; else fail "console gui: Services + Level + Apply/Reset are inside the FilterBar (bar $fb_line, services $svc_line, level $lvl_line, apply $apply_line, close $close_line)"; fi
+    if [ "$close_line" -lt "$pause_line" ] && [ "$close_line" -lt "$clear_line" ] && [ "$close_line" -lt "$scroll_line" ] && [ "$close_line" -lt "$badge_line" ]; then pass "console gui: Pause/Clear/Auto-scroll/badge stay outside the FilterBar (always visible)"; else fail "console gui: Pause/Clear/Auto-scroll/badge stay outside the FilterBar (close $close_line, pause $pause_line, clear $clear_line, scroll $scroll_line, badge $badge_line)"; fi
+    # Inventory (0.2.20): no search input outside the generic
+    # FilterSearch — every other Select/Input in the frontend is
+    # a form field (settings, account, create/edit dialogs,
+    # login), not a list filter.
+    local stray_search
+    stray_search="$(grep -rln 'type="search"' "$ROOT/web/frontend/src" --include='*.tsx' | grep -v 'components/FilterBar.tsx' || true)"
+    if [ -z "$stray_search" ]; then pass "filter inventory: no search input outside the generic FilterSearch"; else fail "filter inventory: search input outside FilterSearch: $stray_search"; fi
     assert_contains "$(cat "$ROOT/docs/GUI.md")" "proxy_buffering off" "console gui: docs warn the proxy must not buffer the stream"
 }
 

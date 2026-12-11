@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.20] - 2026-12-11
+
+### Live console: filters in the generic FilterBar
+
+Alex tested 0.2.19 live on node1 on his phone (2026-12-11, screenshot of the Server Live console tab) and asked: "Warum ist hier der Filter nicht einblendbar bzw ausblendbar ..? So wie auf den anderen Seiten? Filter soll nur am PC bzw auf grossen Displays offen sein." The console's filter controls were always expanded on mobile — the one place that did not use the generic collapsible `FilterBar`.
+
+- **Services + Level + Apply/Reset now live in the SAME generic `FilterBar`** (`FilterSelect` fields, no new component): collapsed behind the "Filter" disclosure with an active-count badge (non-default pending service/level selections) on mobile, always open side-by-side in flex on desktop — exactly the behaviour of Audit/Clients/Logs/Users/Sessions. The toggle label reuses the existing Logs "Filter" string (de/en/ru, no new i18n keys).
+- **Pause / Clear / Auto-scroll and the Connected badge stay always visible** below the FilterBar — they are stream controls, not filters, and are never hidden in the collapsible box.
+- **Apply/Reset semantics unchanged:** pending selections, Apply disabled while nothing is pending, Reset restores gui,agent / info, applying clears the lines (and collapses the box on mobile, like Audit).
+- **Filter-control inventory:** every list filter in the frontend now uses the generic FilterBar (Audit, Clients, Server Logs, Users, Sessions, ClientDetail history, Live console). All remaining `Select`/`Input` usages are form fields (settings, account, create/edit dialogs, login, language switcher), not list filters; no search input exists outside the generic `FilterSearch` (suite-asserted).
+- **Not verifiable here:** no browser exists in the build VM, so the collapsed console filter at 390px and the open bar on desktop could not be seen rendered — only source-level assertions. Live verification on node1 stays owed.
+
+### Mobile drawer: hamburger toggles open AND closed
+
+Alex tested live on node1 (2026-12-11, screenshot of the open mobile drawer on /account): "Sidebar lässt sich über das Icon zwar öffnen aber nicht mehr schließen. Das muss genauso gehen wie klick außerhalb, der geht."
+
+- **Root cause:** the mobile hamburger handler only ever set the drawer state to open (`setDrawerOpen(true)`); the header (`z-50`) already sat above the drawer backdrop (`z-40`), so the button was reachable — it just never closed anything.
+- **Fix:** the hamburger now toggles (`toggleDrawer`, functional state flip), with the label following the state (Menü öffnen / Menü schließen) and `aria-expanded` exposed. The backdrop click still closes exactly as before; desktop collapse behaviour is unchanged.
+- **Where the states live:** the mobile drawer open state is in-memory React state only (not persisted, resets closed on every load); only the desktop collapsed state persists in `localStorage` (`wg-sidebar-collapsed`).
+
 ## [0.2.19] - 2026-12-11
 
 ### Sidebar: TailAdmin icon-rail collapse on desktop

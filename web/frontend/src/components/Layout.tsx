@@ -135,7 +135,14 @@ export function Layout() {
   const toast = useToast();
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  // Mobile drawer open state (0.2.20 toggle fix): in-memory
+  // React state ONLY — never persisted, resets closed on every
+  // load. Only the DESKTOP collapsed state below persists
+  // (localStorage wg-sidebar-collapsed).
   const [drawerOpen, setDrawerOpen] = useState(false);
+  function toggleDrawer() {
+    setDrawerOpen((prev) => !prev);
+  }
   // Desktop icon-rail collapse (0.2.19): initial state from
   // localStorage, toggled by the header button, persisted on
   // every toggle. Mobile never reads this — the drawer is
@@ -370,10 +377,20 @@ export function Layout() {
       )}
       <div className={`transition-[padding] duration-300 ease-in-out ${sidebarCollapsed ? "xl:pl-22.5" : "xl:pl-72.5"}`}>
         <header className="sticky top-0 z-50 flex items-center gap-2 bg-white px-3 py-3 sm:px-6 xl:border-b xl:border-gray-200 dark:bg-gray-900 dark:xl:border-gray-800">
+          {/* Mobile drawer toggle (0.2.20, Alex 2026-12-11:
+              "Sidebar lässt sich über das Icon zwar öffnen aber
+              nicht mehr schließen. Das muss genauso gehen wie
+              klick außerhalb, der geht."): the hamburger TOGGLES
+              — tap opens, tap again closes, exactly like the
+              backdrop click. The header (z-50) sits above the
+              drawer backdrop (z-40), so the button stays
+              reachable while the drawer is open; the old
+              handler only ever set the state to true. */}
           <button
             type="button"
-            aria-label={t("openMenu")}
-            onClick={() => setDrawerOpen(true)}
+            aria-label={drawerOpen ? t("closeMenu") : t("openMenu")}
+            aria-expanded={drawerOpen}
+            onClick={toggleDrawer}
             className="rounded-lg p-2 text-gray-600 hover:bg-gray-100 xl:hidden dark:text-gray-300 dark:hover:bg-gray-800"
           >
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">

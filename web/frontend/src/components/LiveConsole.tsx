@@ -4,10 +4,9 @@ import { api } from "../lib/api";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Alert, AlertDescription } from "./ui/alert";
-import { Field, FieldLabel } from "./ui/field";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { FilterBar, FilterSelect } from "./FilterBar";
 
-// LiveConsole (0.2.16, reworked 0.2.17): the live tail of the
+// LiveConsole (0.2.16, reworked 0.2.17 + 0.2.20): the live tail of the
 // service journals on the Server page ("Live-Konsole" tab). The
 // browser opens an EventSource to /api/server/logs/stream
 // (Express proxies the agent's SSE stream, permission
@@ -16,6 +15,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 // a badge.
 //
 // Behaviour, decided and documented:
+// - The filter controls (Services + Level + Apply/Reset) live
+//   in the SAME generic FilterBar as Audit/Clients/Logs/Users/
+//   Sessions (0.2.20, Alex 2026-12-11: "Warum ist hier der
+//   Filter nicht einblendbar bzw ausblendbar ..? So wie auf
+//   den anderen Seiten? Filter soll nur am PC bzw auf grossen
+//   Displays offen sein."): collapsed behind the "Filter"
+//   disclosure (active-count badge for non-default pending
+//   selections) on mobile, always open side-by-side on
+//   desktop. Pause / Clear / Auto-scroll / the connection
+//   badge are STREAM controls, not filters — they stay always
+//   visible below the FilterBar.
 // - The stream connects ON OPEN (mount, or when the tab
 //   opens): the initial state is "connecting", never the
 //   misleading "disconnected" the 0.2.16 screenshot showed. A
@@ -86,6 +96,7 @@ export function LiveConsole() {
   const [streamFailed, setStreamFailed] = useState(false);
   const [streamKey, setStreamKey] = useState(0);
   const [userScrolledUp, setUserScrolledUp] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(0);
   const hasConnected = useRef(false);
@@ -148,10 +159,15 @@ export function LiveConsole() {
     services === DEFAULT_SERVICES &&
     level === DEFAULT_LEVEL;
 
+  const activeCount =
+    (pendingServices !== DEFAULT_SERVICES ? 1 : 0) + (pendingLevel !== DEFAULT_LEVEL ? 1 : 0);
+
   function onApply() {
     setServices(pendingServices);
     setLevel(pendingLevel);
     setLines([]);
+    // Same as Audit: Apply collapses the box on mobile.
+    setFiltersOpen(false);
   }
 
   function onReset() {
@@ -171,45 +187,42 @@ export function LiveConsole() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
-        <Field className="sm:w-56">
-          <FieldLabel htmlFor="console-services">{t("console.services")}</FieldLabel>
-          <Select value={pendingServices} onValueChange={(v) => setPendingServices(v ?? DEFAULT_SERVICES)}>
-            <SelectTrigger id="console-services">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {SERVICE_OPTIONS.map((option) => (
-                <SelectItem key={option.id} value={option.id}>
-                  {t(option.labelKey)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-        <Field className="sm:w-40">
-          <FieldLabel htmlFor="console-level">{t("console.level")}</FieldLabel>
-          <Select value={pendingLevel} onValueChange={(v) => setPendingLevel(v ?? DEFAULT_LEVEL)}>
-            <SelectTrigger id="console-level">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {LEVEL_OPTIONS.map((l) => (
-                <SelectItem key={l} value={l}>
-                  {l}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
+      <FilterBar
+        toggleLabel={t("logsFilterToggle")}
+        activeCount={activeCount}
+        open={filtersOpen}
+        onToggle={() => setFiltersOpen(!filtersOpen)}
+        onSubmit={(e) => {
+          e.preventDefault();
+          onApply();
+        }}
+      >
+        <FilterSelect
+          id="console-services"
+          label={t("console.services")}
+          value={pendingServices}
+          onValueChange={(v) => setPendingServices(v || DEFAULT_SERVICES)}
+          options={SERVICE_OPTIONS.map((option) => ({ value: option.id, label: t(option.labelKey) }))}
+        />
+        <FilterSelect
+          id="console-level"
+          label={t("console.level")}
+          value={pendingLevel}
+          onValueChange={(v) => setPendingLevel(v || DEFAULT_LEVEL)}
+          options={LEVEL_OPTIONS.map((l) => ({ value: l, label: l }))}
+          className="sm:w-40"
+        />
         <div className="flex gap-2">
-          <Button type="button" disabled={!isDirty} onClick={onApply}>
+          <Button type="submit" disabled={!isDirty}>
             {ta("applyFilters")}
           </Button>
           <Button type="button" variant="outline" disabled={isDefault} onClick={onReset}>
             {ta("resetFilters")}
           </Button>
         </div>
+      </FilterBar>
+      {/* Stream controls, not filters: always visible. */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <div className="flex gap-2">
           <Button type="button" variant="outline" size="sm" onClick={() => setPaused(!paused)}>
             {paused ? t("console.resume") : t("console.pause")}

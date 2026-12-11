@@ -605,6 +605,18 @@ with the template's own layout behaviour, no new component:
   and theme (0.2.16). The same user on a second machine
   starts expanded there. Missing/unreadable storage means
   expanded.
+- **Mobile drawer toggle (0.2.20):** the header hamburger
+  TOGGLES the drawer — tap opens, tap again closes, exactly
+  like the backdrop click (Alex 2026-12-11: "Sidebar lässt
+  sich über das Icon zwar öffnen aber nicht mehr schließen.
+  Das muss genauso gehen wie klick außerhalb, der geht.").
+  The header (`z-50`) sits above the drawer backdrop
+  (`z-40`), so the hamburger stays tappable while the drawer
+  is open; the old handler only ever set the state to open.
+  Where the states live: the mobile drawer open state is
+  in-memory React state only (not persisted, resets closed
+  on every load); only the desktop collapsed state persists
+  in `localStorage` (`wg-sidebar-collapsed`).
 
 The login page keeps its own temporary toggles (it has no
 header): language switcher with `persist={false}` and the
@@ -728,6 +740,29 @@ restarts it, "Reset filters" restores gui,agent / info and
 restarts with those (same button styling as the Audit page).
 Applying clears the lines, so no stale lines from the previous
 service/level mix in.
+
+**Live-Konsole filter box (0.2.20):** the console's filter
+controls (Services + Level selects + Apply/Reset) live in the
+SAME generic `FilterBar` as Audit/Clients/Logs/Users/Sessions
+— collapsed behind the "Filter" disclosure (active-count badge
+for non-default pending selections) on mobile, always open
+side-by-side in flex on desktop (PC / large displays). Alex
+2026-12-11: "Warum ist hier der Filter nicht einblendbar bzw
+ausblendbar ..? So wie auf den anderen Seiten? Filter soll nur
+am PC bzw auf grossen Displays offen sein." Pause / Clear /
+Auto-scroll and the connection badge are STREAM controls, not
+filters: they stay always visible below the FilterBar, never
+hidden in the collapsible box. Apply/Reset semantics are
+unchanged (pending selections, Apply disabled while nothing is
+pending, Reset restores gui,agent / info, applying clears the
+lines and collapses the box on mobile, like Audit).
+Filter-control inventory (0.2.20): every list filter in the
+frontend now uses the generic FilterBar — Audit, Clients,
+Server Logs, Users, Sessions, ClientDetail history and the
+Live console. All remaining `Select`/`Input` usages are form
+fields (settings, account, create/edit dialogs, login,
+language switcher), not list filters; no search input exists
+outside the generic `FilterSearch` (suite-asserted).
 
 ## i18n (languages)
 
@@ -884,7 +919,7 @@ at 390px (scrollable content).
 | `/` | Dashboard: server state, client count, connected clients, doctor issues (summary endpoint). | `dashboard:read` |
 | `/clients` | Client table: generic FilterBar (search by name/IP) + generic PaginationControls (per-page 25/50/100), add, revoke (confirm), export. The Clients page is the proof case for the generic components: the same Filter box, Pagination and per-page select as the Audit page (0.2.17). Row actions (Details / Revoke) are icon-only on a phone and icon + text on a wider screen (shared `ActionButton`, 0.2.10). | `clients:read` / `create` / `delete` / `export` |
 | `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. Connection history (0.2.7): sessions, total connected time, last connections and a traffic graph (7/30/90 days). The details card is a real table since 0.2.9 (Eigenschaft \| Wert, same DataTable as the Server Details — the public key cell wraps with break-all instead of nowrap, it is one long token). The last-connections list has a standalone FilterBar (search by date/duration, 0.2.17) without a table, capped at 5, no pagination. | `clients:read` / `delete` / `export` |
-| `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), live console (Live-Konsole tab, 0.2.16: SSE tail of `wireguard-gui` + `wireguard-agent` (+ `wg-quick@<iface>`), service + level filter, pause, auto-scroll, 500-line cap — a reverse proxy must not buffer the stream, see "Reverse proxy" above; 0.2.17: connecting/error states with Retry, pending Apply/Reset filters), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). Details renders as a real table since 0.2.9 (Eigenschaft \| Wert header, horizontally scrollable on mobile, values whitespace-nowrap so the endpoint never wraps letter by letter; the agent-bind note is a second line inside its value cell). Details is a FIXED property list: no filter, no pagination (0.2.17, opt-in rule). The Logs tab opts in to the generic FilterBar (search + source SELECT) + PaginationControls (0.2.17). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
+| `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), live console (Live-Konsole tab, 0.2.16: SSE tail of `wireguard-gui` + `wireguard-agent` (+ `wg-quick@<iface>`), service + level filter, pause, auto-scroll, 500-line cap — a reverse proxy must not buffer the stream, see "Reverse proxy" above; 0.2.17: connecting/error states with Retry, pending Apply/Reset filters; 0.2.20: console filters in the generic collapsible FilterBar, stream controls always visible), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). Details renders as a real table since 0.2.9 (Eigenschaft \| Wert header, horizontally scrollable on mobile, values whitespace-nowrap so the endpoint never wraps letter by letter; the agent-bind note is a second line inside its value cell). Details is a FIXED property list: no filter, no pagination (0.2.17, opt-in rule). The Logs tab opts in to the generic FilterBar (search + source SELECT) + PaginationControls (0.2.17). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
 | `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. Generic FilterBar (search by username/e-mail/role) + generic PaginationControls (0.2.17); the redundant outer Card with its duplicate title is gone (the PageHeader already carries it). Each row expands to that user's GUI sessions (0.2.10, `sessions:read` / `revoke`) — the shared `SessionList` has the same FilterBar (search by device/browser/OS/IP) + PaginationControls (0.2.17). | `users:read` / `create` / `update` / `delete` / `reset-password` |
 | `/account` | Own account in tabs (Profil \| E-Mail \| Darstellung, 0.2.11): username, display name, e-mail. Appearance (own language + theme, stored with the user — "Deine Sprache" / "Dein Theme", each with an "App-…" option that follows the app default; 0.2.16, see "Appearance" above). Every role. | `account:read` / `profile:update` / `email:update` |
 | `/security` | Own security in tabs (Sitzungen \| Passwort \| Zwei-Faktor-Authentifizierung, 0.2.11; real 2FA tab since 0.2.13): own GUI sessions with per-session logout, password-change button (opens the stepped modal), 2FA setup in a stepped modal (0.2.14: current password, QR + masked manual key, code, backup codes with a required saved-checkbox)/disable/backup codes. Every role. | `account:read` / `password:update` / `sessions:read` / `sessions:revoke` / `two-factor:update` |
