@@ -5,11 +5,13 @@
   "cancel": "Abbrechen",
   "close": "Schließen",
   "closeMenu": "Menü schließen",
+  "collapseSidebar": "Sidebar einklappen",
   "confirm": "Bestätigen",
   "copied": "In die Zwischenablage kopiert.",
   "copyFailed": "Kopieren fehlgeschlagen.",
   "delete": "Löschen",
   "edit": "Bearbeiten",
+  "expandSidebar": "Sidebar ausklappen",
   "forbidden": {
     "description": "Dein Konto darf diese Seite nicht öffnen.",
     "title": "Kein Zugriff"

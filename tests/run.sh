@@ -1370,7 +1370,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.18" "cli: version is 0.2.18"
+    assert_contains "$out" "wireguard-installer 0.2.19" "cli: version is 0.2.19"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -2635,7 +2635,8 @@ test_topbar_account() {
 # same server-bound preference); sidebar audited — grouped nav
 # with section labels, icons and the template's menu-item
 # active state, no change needed (no sub-pages, so no
-# collapsible submenus; nothing to badge; always expanded).
+# collapsible submenus; nothing to badge; icon-collapse
+# followed in 0.2.19, see test_sidebar_collapse).
 # LEFT OUT — no notification bell (no notification data, no
 # notifications system in this version), no topbar search (no
 # search feature behind it), no "Support" item (no support
@@ -2681,6 +2682,64 @@ test_header_tailadmin() {
         assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/common.json")" "accountSettings" "header: accountSettings string exists ($lang)"
     done
     assert_contains "$(cat "$ROOT/CHANGELOG.md")" "TailAdmin layout as-is" "header: CHANGELOG mentions the TailAdmin alignment"
+}
+
+# test_sidebar_collapse (0.2.19, Alex 2026-12-11): the
+# TailAdmin sidebar collapses on the PC to an icon-only rail
+# ("diese sich auch am PC einklappen lässt und dann nur die
+# Icons der Kategorien zeigt"). Desktop only: the header
+# toggle is xl-only, the collapsed rail is the xl desktop
+# aside (90px), the mobile drawer always renders expanded —
+# the persisted state can never produce an icon rail at
+# phone width ("Mobil ist es aber nach wie vor so wie es
+# war! Das mit den Icons ist nur am PC"). Collapsed: logo
+# icon only, section headings become the template's "..."
+# marker, category icons stacked, active icon in the filled
+# brand pill, labels as tooltips. The state persists in
+# localStorage (device/view preference, NOT a server-bound
+# account setting) — the helper round-trip is checked for
+# real by tests/sidebar-state-check.js.
+test_sidebar_collapse() {
+    local layout="$ROOT/web/frontend/src/components/Layout.tsx"
+    local helper="$ROOT/web/frontend/src/lib/sidebarState.ts"
+    assert_file "$helper" "sidebar collapse: persistence helper exists"
+    assert_contains "$(cat "$helper")" "wg-sidebar-collapsed" "sidebar collapse: localStorage key"
+    assert_contains "$(cat "$layout")" "loadSidebarCollapsed" "sidebar collapse: initial state comes from localStorage"
+    assert_contains "$(cat "$layout")" "saveSidebarCollapsed" "sidebar collapse: toggle persists the state"
+    assert_contains "$(cat "$layout")" "toggleSidebar" "sidebar collapse: header toggle handler exists"
+    assert_contains "$(cat "$layout")" 't("collapseSidebar")' "sidebar collapse: toggle label (collapse)"
+    assert_contains "$(cat "$layout")" 't("expandSidebar")' "sidebar collapse: toggle label (expand)"
+    assert_contains "$(cat "$layout")" "aria-expanded={!sidebarCollapsed}" "sidebar collapse: toggle exposes aria-expanded"
+    # Desktop-only gating: toggle + rail behind xl, drawer
+    # always expanded.
+    assert_contains "$(cat "$layout")" "hidden rounded-lg p-2 text-gray-600 hover:bg-gray-100 xl:block" "sidebar collapse: toggle is desktop-only (xl)"
+    assert_contains "$(cat "$layout")" 'sidebarCollapsed ? "w-22.5" : "w-72.5"' "sidebar collapse: rail is 90px, expanded is 290px"
+    assert_contains "$(cat "$layout")" 'sidebarCollapsed ? "xl:pl-22.5" : "xl:pl-72.5"' "sidebar collapse: content padding follows the rail (xl only)"
+    assert_contains "$(cat "$layout")" "transition-[width] duration-300" "sidebar collapse: width transition like the template"
+    assert_contains "$(cat "$layout")" "{renderSidebar(false)}" "sidebar collapse: mobile drawer always renders expanded"
+    assert_contains "$(cat "$layout")" "{renderSidebar(sidebarCollapsed)}" "sidebar collapse: desktop aside renders the collapsed state"
+    assert_contains "$(cat "$layout")" "xl:hidden" "sidebar collapse: mobile drawer/hamburger unchanged"
+    # Collapsed presentation: "..." section markers, icon-only
+    # items, active icon in the filled brand pill, tooltip
+    # labels; expanded presentation untouched.
+    assert_contains "$(cat "$layout")" "..." "sidebar collapse: section headings collapse to the ... marker"
+    assert_contains "$(cat "$layout")" "bg-brand-500 text-white" "sidebar collapse: active icon sits in the filled brand pill"
+    assert_contains "$(cat "$layout")" "title={collapsed ? t(item.labelKey) : undefined}" "sidebar collapse: labels become tooltips in the rail"
+    assert_contains "$(cat "$layout")" "{!collapsed && <span" "sidebar collapse: labels/wordmark hidden in the rail"
+    assert_contains "$(cat "$layout")" "menu-item-active" "sidebar collapse: expanded active state kept (menu-item)"
+    assert_contains "$(cat "$layout")" "can(user?.role, item.permission)" "sidebar collapse: permission gating identical in both modes"
+    for lang in de en ru; do
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/common.json")" "collapseSidebar" "sidebar collapse: collapse string exists ($lang)"
+        assert_contains "$(cat "$ROOT/web/frontend/src/locales/$lang/common.json")" "expandSidebar" "sidebar collapse: expand string exists ($lang)"
+    done
+    # Persistence round-trip, checked for real.
+    if ! command -v node >/dev/null 2>&1; then fail "sidebar collapse: node is not installed"; return 0; fi
+    local out count
+    out="$(node "$ROOT/tests/sidebar-state-check.js" 2>&1)" || { printf '%s\n' "$out"; fail "sidebar collapse: sidebar-state-check failed"; return 0; }
+    count="$(printf '%s' "$out" | grep -c '^\[PASS\]')"
+    PASS=$((PASS + count))
+    printf '%s\n' "$out" | grep '^\[PASS\]'
+    assert_contains "$(cat "$ROOT/CHANGELOG.md")" "icon-only rail" "sidebar collapse: CHANGELOG mentions the icon rail"
 }
 
 # test_account_tabs_security: /account has tabs (0.2.11, Alex:
@@ -5839,6 +5898,7 @@ main() {
     test_responsive_action_buttons
     test_topbar_account
     test_header_tailadmin
+    test_sidebar_collapse
     test_account_tabs_security
     test_change_password_modal
     test_security_reminder_alert

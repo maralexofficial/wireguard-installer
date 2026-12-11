@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.19] - 2026-12-11
+
+### Sidebar: TailAdmin icon-rail collapse on desktop
+
+Alex clarified the sidebar point after the 0.2.18 audit (2026-12-11, reference screenshots of both TailAdmin states): in the TailAdmin preview the sidebar collapses on the PC to an icon-only rail — "diese sich auch am PC einklappen lässt und dann nur die Icons der Kategorien zeigt". The 0.2.18 audit had deliberately left the icon-collapse unimplemented; Alex explicitly wants it.
+
+- **Desktop only (xl and up).** The header hamburger toggle collapses the 290px sidebar to the 90px icon-only rail and expands it again, with the template's width transition; the content padding follows. Collapsed: logo icon only (no wordmark), section headings become the template's "..." marker, category icons stacked vertically, the active category icon in a filled brand pill, all other icons plain muted, labels as tooltips. Expanded: logo + wordmark, section labels, icon + label items with the template's pale `menu-item` active state. Nav content (Menü / Verwaltung / Konto) and permission gating are identical in both modes; no submenus, no "NEU" badges (nothing to show). No new component — the one sidebar renders in two presentations.
+- **Mobile unchanged** (Alex 2026-12-11: "Mobil ist es aber nach wie vor so wie es war! Das mit den Icons ist nur am PC .. bzw auf grossen Displays"): the slide-over drawer via the header hamburger always renders expanded. The collapse is gated behind the desktop breakpoint, so a persisted collapsed state can never appear at phone width — collapse on the PC, open on the phone, the drawer behaves normally.
+- **Persistence:** the collapsed state is stored in `localStorage` (`wg-sidebar-collapsed`, new `lib/sidebarState.ts` with a node-checked round-trip) — a device/view preference, NOT one of the server-bound account settings like language/theme (0.2.16). Missing or unreadable storage means expanded.
+- New i18n strings `collapseSidebar` / `expandSidebar` (de/en/ru) for the toggle label; tooltips reuse the existing nav labels.
+- **Not verifiable here:** no browser exists in the build VM, so the collapsed rail on desktop and the drawer at 390px could not be seen rendered — only source-level assertions plus the persistence round-trip. Live verification on node1 stays owed.
+
 ## [0.2.18] - 2026-12-11
 
 ### Native date/time inputs match TailAdmin (app-wide `color-scheme`)

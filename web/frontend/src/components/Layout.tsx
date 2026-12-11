@@ -12,6 +12,7 @@ import { changeLanguage, type LanguageCode } from "../lib/i18n";
 import { SUPPORTED_LANGUAGES, languageLabel } from "../lib/languages";
 import { resolveLanguage, resolveTheme } from "../lib/preferences";
 import { applyThemeMode, type ThemeMode } from "../lib/theme";
+import { loadSidebarCollapsed, saveSidebarCollapsed } from "../lib/sidebarState";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -88,15 +89,26 @@ const NAV_GROUPS: { labelKey: string; items: NavItem[] }[] = [
 // icons — no custom lookalikes. The sidebar follows the
 // template: light in light mode, grouped nav with section
 // labels and icons, pale active state (menu-item utilities
-// from index.css). It is intentionally always expanded — the
-// template's icon-collapse is not implemented. There are no
-// collapsible submenus (no page has children) and no "NEU"
-// badges (nothing to badge). The logo is our own shield mark +
+// from index.css). On desktop (xl and up) the header toggle
+// collapses it to the template's icon-only rail (0.2.19,
+// Alex 2026-12-11: "diese sich auch am PC einklappen lässt
+// und dann nur die Icons der Kategorien zeigt"): logo icon
+// only, section headings become the template's "..."
+// marker, category icons stacked, the active icon in a
+// filled brand pill, labels as tooltips. The collapsed
+// state persists in localStorage (lib/sidebarState.ts) — a
+// device/view preference, NOT one of the server-bound
+// account settings like language/theme. On phones nothing
+// changes: the sidebar stays a slide-over drawer, always
+// expanded. There are no collapsible submenus (no page has
+// children) and no "NEU" badges (nothing to badge). The
+// logo is our own shield mark +
 // the configurable APP_TITLE (from /api/settings, re-read on
 // every settings GET) instead of a hardcoded name, so renaming
 // the app in Settings takes effect without a rebuild.
 //
-// The header holds the hamburger (mobile), the title, the
+// The header holds the hamburger (mobile drawer + desktop
+// sidebar collapse, 0.2.19), the title, the
 // theme toggle and the user menu — the TailAdmin header, as
 // the template has it. The theme toggle cycles Hell ->
 // Dunkel -> Automatisch (same cycle and labels as the login
@@ -124,6 +136,17 @@ export function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // Desktop icon-rail collapse (0.2.19): initial state from
+  // localStorage, toggled by the header button, persisted on
+  // every toggle. Mobile never reads this — the drawer is
+  // always expanded.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => loadSidebarCollapsed());
+  function toggleSidebar() {
+    setSidebarCollapsed((prev) => {
+      saveSidebarCollapsed(!prev);
+      return !prev;
+    });
+  }
   const [appTitle, setAppTitle] = useState(t("appName"));
   const [appLogoUrl, setAppLogoUrl] = useState("");
   // Own language/theme for the header controls (0.2.18): the
@@ -239,19 +262,36 @@ export function Layout() {
     navigate("/login");
   }
 
-  const sidebar = (
+  // renderSidebar: the one sidebar, two presentations. The
+  // mobile drawer always renders expanded (collapsed=false);
+  // the desktop sidebar renders the icon rail when collapsed.
+  // Nav content and permission gating are identical in both.
+  const renderSidebar = (collapsed: boolean) => (
     <div className="flex h-full flex-col border-e border-gray-200 bg-white text-gray-900 dark:border-gray-800 dark:bg-gray-900">
-      <div className="flex items-center gap-2 px-5 pt-5 pb-8">
+      <div className={`flex items-center gap-2 px-5 pt-5 pb-8 ${collapsed ? "justify-center px-0" : ""}`}>
         <AppLogo logoUrl={appLogoUrl} alt={appTitle} />
-        <span className="text-base font-semibold text-gray-900 dark:text-white">{appTitle}</span>
+        {!collapsed && (
+          <span className="text-base font-semibold whitespace-nowrap text-gray-900 dark:text-white">{appTitle}</span>
+        )}
       </div>
-      <nav className="custom-scrollbar flex-1 overflow-y-auto px-3">
+      <nav className="custom-scrollbar flex-1 overflow-x-hidden overflow-y-auto px-3">
         {NAV_GROUPS.map((group) => {
           const items = group.items.filter((item) => can(user?.role, item.permission));
           if (items.length === 0) return null;
           return (
             <div key={group.labelKey} className="mb-4">
-              <p className="mb-2 px-3 text-xs leading-5 font-medium text-gray-400 uppercase">{t(group.labelKey)}</p>
+              {collapsed ? (
+                <p
+                  aria-hidden="true"
+                  className="mb-2 text-center text-xs leading-5 font-medium tracking-widest text-gray-400"
+                >
+                  ...
+                </p>
+              ) : (
+                <p className="mb-2 px-3 text-xs leading-5 font-medium whitespace-nowrap text-gray-400 uppercase">
+                  {t(group.labelKey)}
+                </p>
+              )}
               <div className="flex flex-col gap-1">
                 {items.map((item) => {
                   const Icon = item.icon;
@@ -261,16 +301,32 @@ export function Layout() {
                       to={item.to}
                       end={item.end}
                       onClick={() => setDrawerOpen(false)}
+                      title={collapsed ? t(item.labelKey) : undefined}
+                      aria-label={collapsed ? t(item.labelKey) : undefined}
                       className={({ isActive }) =>
-                        `menu-item group ${isActive ? "menu-item-active" : "menu-item-inactive"}`
+                        collapsed
+                          ? `group relative flex w-full items-center justify-center rounded-lg px-0 py-2 ${
+                              isActive
+                                ? "bg-brand-500 text-white"
+                                : "text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-gray-300"
+                            }`
+                          : `menu-item group ${isActive ? "menu-item-active" : "menu-item-inactive"}`
                       }
                     >
                       {({ isActive }) => (
                         <>
-                          <span className={`menu-item-icon ${isActive ? "menu-item-icon-active" : "menu-item-icon-inactive"}`}>
+                          <span
+                            className={
+                              collapsed
+                                ? isActive
+                                  ? "text-white"
+                                  : "text-gray-500 group-hover:text-gray-700 dark:text-gray-400 dark:group-hover:text-gray-300"
+                                : `menu-item-icon ${isActive ? "menu-item-icon-active" : "menu-item-icon-inactive"}`
+                            }
+                          >
                             <Icon className="size-6" />
                           </span>
-                          <span>{t(item.labelKey)}</span>
+                          {!collapsed && <span className="whitespace-nowrap">{t(item.labelKey)}</span>}
                         </>
                       )}
                     </NavLink>
@@ -281,33 +337,60 @@ export function Layout() {
           );
         })}
       </nav>
-      <div className="mt-auto border-t border-gray-200 px-5 py-4 text-xs text-gray-500 dark:border-gray-800 dark:text-gray-400">
-        <p>
-          {user?.username} · {user?.role}
-        </p>
-      </div>
+      {!collapsed && (
+        <div className="mt-auto border-t border-gray-200 px-5 py-4 text-xs whitespace-nowrap text-gray-500 dark:border-gray-800 dark:text-gray-400">
+          <p>
+            {user?.username} · {user?.role}
+          </p>
+        </div>
+      )}
     </div>
   );
 
   return (
     <div className="min-h-screen">
       <ScrollToTop />
-      {/* Desktop sidebar */}
-      <aside className="fixed inset-y-0 left-0 hidden w-72.5 xl:block">{sidebar}</aside>
-      {/* Mobile drawer */}
+      {/* Desktop sidebar: expanded (290px, the template width)
+          or collapsed to the icon rail (90px), with the
+          template's width transition. */}
+      <aside
+        className={`fixed inset-y-0 left-0 hidden transition-[width] duration-300 ease-in-out xl:block ${
+          sidebarCollapsed ? "w-22.5" : "w-72.5"
+        }`}
+      >
+        {renderSidebar(sidebarCollapsed)}
+      </aside>
+      {/* Mobile drawer: always expanded, collapse never
+          applies here. */}
       {drawerOpen && (
         <div className="fixed inset-0 z-40 xl:hidden">
           <button aria-label={t("closeMenu")} className="absolute inset-0 bg-black/50" onClick={() => setDrawerOpen(false)} />
-          <aside className="absolute inset-y-0 left-0 w-72.5 shadow-theme-xl">{sidebar}</aside>
+          <aside className="absolute inset-y-0 left-0 w-72.5 shadow-theme-xl">{renderSidebar(false)}</aside>
         </div>
       )}
-      <div className="xl:pl-72.5">
+      <div className={`transition-[padding] duration-300 ease-in-out ${sidebarCollapsed ? "xl:pl-22.5" : "xl:pl-72.5"}`}>
         <header className="sticky top-0 z-50 flex items-center gap-2 bg-white px-3 py-3 sm:px-6 xl:border-b xl:border-gray-200 dark:bg-gray-900 dark:xl:border-gray-800">
           <button
             type="button"
             aria-label={t("openMenu")}
             onClick={() => setDrawerOpen(true)}
             className="rounded-lg p-2 text-gray-600 hover:bg-gray-100 xl:hidden dark:text-gray-300 dark:hover:bg-gray-800"
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <path d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
+          {/* Desktop sidebar toggle (0.2.19): the template's
+              header hamburger — collapses the sidebar to the
+              icon rail and expands it again. Desktop only;
+              phones keep the drawer button above. */}
+          <button
+            type="button"
+            aria-label={sidebarCollapsed ? t("expandSidebar") : t("collapseSidebar")}
+            aria-expanded={!sidebarCollapsed}
+            title={sidebarCollapsed ? t("expandSidebar") : t("collapseSidebar")}
+            onClick={toggleSidebar}
+            className="hidden rounded-lg p-2 text-gray-600 hover:bg-gray-100 xl:block dark:text-gray-300 dark:hover:bg-gray-800"
           >
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
               <path d="M4 6h16M4 12h16M4 18h16" />

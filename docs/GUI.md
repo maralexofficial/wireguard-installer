@@ -557,13 +557,12 @@ found these deviations, and this is what happened to each:
   `userMenu.editProfile` / `userMenu.accountSettings`
   (de/en/ru); `language` and the `switchTo*` labels already
   existed.
-- **Sidebar — AUDITED, no change.** Grouped nav with
+- **Sidebar — AUDITED, no change (0.2.18); icon-collapse
+  implemented in 0.2.19 (see below).** Grouped nav with
   section labels (Menü / Verwaltung / Konto), icons and the
   template's `menu-item` active state — already the
   template's structure. No collapsible submenus: no page has
-  children. No "NEU" badges: nothing to badge. Always
-  expanded: the template's icon-collapse is intentionally
-  not implemented (pre-existing decision).
+  children. No "NEU" badges: nothing to badge.
 - **Notification bell — LEFT OUT.** There is no
   notification data behind it, and no notifications system
   is built in this version. A bell showing nothing (or fake
@@ -572,6 +571,40 @@ found these deviations, and this is what happened to each:
   behind the "Suchen oder Befehl eingeben..." field.
 - **"Support" menu item — LEFT OUT.** There is no support
   target to link to; a dead link stays out.
+
+### Sidebar collapse: icon rail on desktop (0.2.19)
+
+Alex clarified the sidebar point (2026-12-11): in the
+TailAdmin preview the sidebar collapses on the PC to an
+icon-only rail — and that is what he wants. Implemented
+with the template's own layout behaviour, no new component:
+
+- **Desktop only (xl and up).** The header hamburger toggle
+  (next to the app title, desktop-only) collapses the
+  290px sidebar to the 90px icon rail and expands it
+  again, with the template's width transition; the content
+  padding follows. Collapsed state: logo icon only (no
+  wordmark), section headings become the template's "..."
+  marker, category icons stacked vertically, the active
+  category icon in a filled brand pill, all other icons
+  plain muted, labels as tooltips (`title` + `aria-label`).
+  Nav content and permission gating are identical in both
+  modes; there are still no submenus and no badges (nothing
+  to show).
+- **Mobile is unchanged** (Alex 2026-12-11: "Mobil ist es
+  aber nach wie vor so wie es war! Das mit den Icons ist
+  nur am PC .. bzw auf grossen Displays"): the slide-over
+  drawer via the header hamburger always renders expanded.
+  The collapse is gated behind the desktop breakpoint, so
+  a persisted collapsed state can never produce an icon
+  rail at phone width.
+- **Persistence:** the collapsed state lives in
+  `localStorage` (`wg-sidebar-collapsed`,
+  `lib/sidebarState.ts`) — a device/view preference, NOT
+  one of the server-bound account settings like language
+  and theme (0.2.16). The same user on a second machine
+  starts expanded there. Missing/unreadable storage means
+  expanded.
 
 The login page keeps its own temporary toggles (it has no
 header): language switcher with `persist={false}` and the

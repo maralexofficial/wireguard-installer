@@ -5,11 +5,13 @@
   "cancel": "Cancel",
   "close": "Close",
   "closeMenu": "Close menu",
+  "collapseSidebar": "Collapse sidebar",
   "confirm": "Confirm",
   "copied": "Copied to the clipboard.",
   "copyFailed": "Copying failed.",
   "delete": "Delete",
   "edit": "Edit",
+  "expandSidebar": "Expand sidebar",
   "forbidden": {
     "description": "Your account may not open this page.",
     "title": "Access denied"
