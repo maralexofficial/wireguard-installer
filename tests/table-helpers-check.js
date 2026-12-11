@@ -13,6 +13,7 @@ import {
 } from '../web/frontend/src/lib/pagination.ts';
 import {
   matchClient,
+  matchClientStatus,
   matchConnection,
   matchLogLine,
   matchSession,
@@ -62,6 +63,25 @@ check(matchesQuery([null, undefined, 'x'], 'x'), true, 'match: null/undefined ha
 check(matchClient({ name: 'laptop', tunnel_ip: '10.66.66.3' }, 'lap'), true, 'clients: name matches');
 check(matchClient({ name: 'laptop', tunnel_ip: '10.66.66.3' }, '10.66.66.3'), true, 'clients: IP matches');
 check(matchClient({ name: 'laptop', tunnel_ip: '10.66.66.3' }, 'phone'), false, 'clients: no match');
+// Clients connection-status SELECT (All / Connected / Offline).
+check(matchClientStatus({ name: 'a', tunnel_ip: '10.66.66.2', connected: true }, ''), true, 'clients status: all matches connected client');
+check(matchClientStatus({ name: 'a', tunnel_ip: '10.66.66.2', connected: true }, 'connected'), true, 'clients status: connected matches connected client');
+check(matchClientStatus({ name: 'a', tunnel_ip: '10.66.66.2', connected: true }, 'offline'), false, 'clients status: offline hides connected client');
+check(matchClientStatus({ name: 'b', tunnel_ip: '10.66.66.3', connected: false }, 'connected'), false, 'clients status: connected hides offline client');
+check(matchClientStatus({ name: 'b', tunnel_ip: '10.66.66.3', connected: false }, 'offline'), true, 'clients status: offline matches offline client');
+check(matchClientStatus({ name: 'b', tunnel_ip: '10.66.66.3' }, 'offline'), true, 'clients status: missing connected flag counts as offline');
+check(matchClientStatus({ name: 'b', tunnel_ip: '10.66.66.3' }, ''), true, 'clients status: all matches client without flag');
+// Search AND status combined, as Clients.tsx applies them.
+const clientRows = [
+  { name: 'android-s22', tunnel_ip: '10.66.66.2', connected: true },
+  { name: 'laptop', tunnel_ip: '10.66.66.3', connected: false },
+  { name: 'android-tab', tunnel_ip: '10.66.66.4', connected: false },
+];
+const filterClients = (q, status) => clientRows.filter((c) => matchClient(c, q) && matchClientStatus(c, status)).map((c) => c.name);
+check(filterClients('', 'connected'), ['android-s22'], 'clients filter: connected only');
+check(filterClients('', 'offline'), ['laptop', 'android-tab'], 'clients filter: offline only');
+check(filterClients('android', 'offline'), ['android-tab'], 'clients filter: search AND offline');
+check(filterClients('android', ''), ['android-s22', 'android-tab'], 'clients filter: search AND all');
 check(matchUser({ username: 'dev', email: 'dev@example.com', role: 'developer' }, 'DEV'), true, 'users: username matches (case-insensitive)');
 check(matchUser({ username: 'dev', email: 'dev@example.com', role: 'developer' }, 'example.com'), true, 'users: e-mail matches');
 check(matchUser({ username: 'dev', email: 'dev@example.com', role: 'developer' }, 'superadmin'), false, 'users: role does not match');

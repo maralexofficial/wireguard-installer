@@ -76,7 +76,7 @@ Usage:
   wireguard migrate [options]
 
 Migrate a v1 installation in <base> to the Phase 1 layout
-(wireguard-installer ${VERSION:-0.2.21}).
+(wireguard-installer ${VERSION:-0.2.22}).
 
 Options:
   --base <path>          Base install path (default: /etc/wireguard)

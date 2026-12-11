@@ -16,11 +16,23 @@ export function matchesQuery(haystacks: (string | number | null | undefined)[], 
 export interface FilterableClient {
   name: string;
   tunnel_ip: string;
+  // Connection flag from the API (recent handshake).
+  // Absent counts as offline/disconnected.
+  connected?: boolean;
 }
 
 // matchClient (Clients list): name or tunnel IP.
 export function matchClient(client: FilterableClient, query: string): boolean {
   return matchesQuery([client.name, client.tunnel_ip], query);
+}
+
+// matchClientStatus (Clients list): the connection-status
+// SELECT — '' (all) matches everyone, 'connected' only
+// clients with a recent handshake, 'offline' only the rest.
+export function matchClientStatus(client: FilterableClient, status: string): boolean {
+  if (status === "connected") return client.connected === true;
+  if (status === "offline") return client.connected !== true;
+  return true;
 }
 
 export interface FilterableUser {

@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.2.22] - 2026-12-11
+
+### Clients: connection-status filter
+
+Alex, live on the Clients page (2026-12-11, screenshot): "Hier fehlen Filter wie connected / disconnected" — Clients had only the search field; it now has the connection-status select next to it, same pattern as the Users online-status filter:
+
+- **Connection status (All / Connected / Offline)** in the generic FilterBar with the shared `FilterSelect`, combined with the search (AND); the active-count badge counts both, changing either resets to page 0, pagination/count come from the filtered list. Matcher `matchClientStatus` in the shared `lib/tableFilters.ts` (node-checked, incl. search+status combination); a missing `connected` flag counts as offline. Client-side only — the list is already fully loaded, no API change.
+- New i18n strings (de/en/ru) for the status label and the All option; the empty-state text now mentions search or filter. Table stays a table on mobile (DataTable unchanged).
+
 ## [0.2.21] - 2026-12-11
 
 ### List action buttons: left, below the filter bar, above the table

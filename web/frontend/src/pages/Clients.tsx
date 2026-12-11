@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, formatBytes, formatHandshake, ApiError, type Client } from "../lib/api";
-import { matchClient } from "../lib/tableFilters";
+import { matchClient, matchClientStatus } from "../lib/tableFilters";
 import { paginateItems } from "../lib/pagination";
 import { useFilter } from "../lib/useFilter";
 import { usePagination } from "../lib/usePagination";
@@ -10,7 +10,7 @@ import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
 import { DataTable, EmptyRow } from "../components/DataTable";
-import { FilterBar, FilterSearch } from "../components/FilterBar";
+import { FilterBar, FilterSearch, FilterSelect } from "../components/FilterBar";
 import { PaginationControls } from "../components/Pagination";
 import { ActionButton } from "../components/ActionButton";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -36,7 +36,9 @@ const bodyCell = "px-4 py-3 whitespace-nowrap";
 // the filter bar now, not a separate one-off; the old
 // the old fixed 10-rows-per-page pagination (no per-page select, controls only
 // when pages > 1) is gone. Filter: name or tunnel IP (see
-// lib/tableFilters.ts matchClient).
+// lib/tableFilters.ts matchClient) plus a connection-status
+// select (All / Connected / Offline, matchClientStatus) —
+// same pattern as the Users online-status filter.
 export function ClientsPage() {
   const { t } = useTranslation("clients");
   const { t: tc } = useTranslation("common");
@@ -66,14 +68,23 @@ export function ClientsPage() {
     load();
   }, [load]);
 
-  const { query: search, setQuery: setSearch, filtered } = useFilter(clients ?? [], matchClient);
+  const { query: search, setQuery: setSearch, filtered: searched } = useFilter(clients ?? [], matchClient);
+  const [statusFilter, setStatusFilter] = useState("");
+  const filtered = useMemo(
+    () => searched.filter((c) => matchClientStatus(c, statusFilter)),
+    [searched, statusFilter],
+  );
   const pagination = usePagination(filtered.length);
   const pageClients = paginateItems(filtered, pagination.page, pagination.perPage);
 
-  // A new search starts on page 0 — the old page may not
-  // exist in the narrowed list at all.
+  // A new search/filter starts on page 0 — the old page may
+  // not exist in the narrowed list at all.
   function onSearchChange(value: string) {
     setSearch(value);
+    pagination.resetPage();
+  }
+  function onStatusChange(value: string) {
+    setStatusFilter(value);
     pagination.resetPage();
   }
   const canCreate = can(user?.role, "clients:create");
@@ -126,7 +137,7 @@ export function ClientsPage() {
         filters={
           <FilterBar
             toggleLabel={t("filtersToggle")}
-            activeCount={search.trim() ? 1 : 0}
+            activeCount={(search.trim() ? 1 : 0) + (statusFilter ? 1 : 0)}
             open={filtersOpen}
             onToggle={() => setFiltersOpen(!filtersOpen)}
           >
@@ -136,6 +147,17 @@ export function ClientsPage() {
               placeholder={t("searchPlaceholder")}
               value={search}
               onChange={onSearchChange}
+            />
+            <FilterSelect
+              id="clients-status"
+              label={t("statusLabel")}
+              value={statusFilter}
+              onValueChange={onStatusChange}
+              options={[
+                { value: "", label: t("statusAll") },
+                { value: "connected", label: t("connected") },
+                { value: "offline", label: t("offline") },
+              ]}
             />
           </FilterBar>
         }
