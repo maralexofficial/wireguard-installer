@@ -11,6 +11,7 @@ const KNOWN_KEYS = new Set([
   'ENDPOINT', 'CLIENT_DNS', 'IP_FORWARDING',
   'GUI_ENABLED', 'AGENT_BIND', 'AGENT_PORT',
   'APP_TITLE', 'APP_URL', 'TRUST_PROXY',
+  'APP_LANGUAGE', 'APP_THEME',
   'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_FROM', 'SMTP_SECURE',
   'TWOFA_POLICY', 'TWOFA_REQUIRED_ROLES',
 ]);
@@ -30,6 +31,8 @@ const DEFAULTS = {
   APP_TITLE: 'WireGuard Installer',
   APP_URL: '',
   TRUST_PROXY: 'no',
+  APP_LANGUAGE: 'en',
+  APP_THEME: 'light',
   SMTP_HOST: '',
   SMTP_PORT: '587',
   SMTP_USER: '',
@@ -123,7 +126,7 @@ function readVersion() {
       if (v) return v;
     } catch (e) { /* try the next candidate */ }
   }
-  return '0.2.15';
+  return '0.2.16';
 }
 
 module.exports = { loadConfig, DEFAULTS };

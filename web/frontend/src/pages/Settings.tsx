@@ -9,7 +9,7 @@ import { Tabs } from "../components/Tabs";
 import { usePersistentTab } from "../lib/usePersistentTab";
 import { AppLogo } from "../components/AppLogo";
 import { useToast } from "../components/Toast";
-import { LanguageSwitcher } from "../components/LanguageSwitcher";
+import { SUPPORTED_LANGUAGES, languageLabel } from "../lib/languages";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -28,6 +28,8 @@ const EDITABLE_KEYS = [
   "APP_TITLE",
   "APP_URL",
   "APP_LOGO_URL",
+  "APP_LANGUAGE",
+  "APP_THEME",
   "TRUST_PROXY",
   "IP_FORWARDING",
   "ENDPOINT",
@@ -347,6 +349,73 @@ export function SettingsPage() {
     return t("twofa.modeOptional");
   }
 
+  // languageLabelValue / themeLabelValue: the trigger texts for
+  // the app-default language + theme selects (0.2.16). Same
+  // render-function form as above — a bare <SelectValue />
+  // would show the raw code ("de") or mode ("auto").
+  function languageLabelValue(value: string | null | undefined): string {
+    return languageLabel(value);
+  }
+
+  function themeLabelValue(value: string | null | undefined): string {
+    if (value === "dark") return t("appearance.themeDark");
+    if (value === "auto") return t("appearance.themeAuto");
+    return t("appearance.themeLight");
+  }
+
+  // appLanguageField: the APP_LANGUAGE default on the General
+  // tab (0.2.16) — the app-wide default language, NOT a user's
+  // own language (that lives on the user's Account page). Saved
+  // through the settings API like every other key; takes effect
+  // immediately, no restart.
+  function appLanguageField() {
+    return (
+      <Field>
+        <FieldLabel htmlFor="setting-APP_LANGUAGE">{t("languageTitle")}</FieldLabel>
+        <Select value={form.APP_LANGUAGE || "en"} onValueChange={(v) => setField("APP_LANGUAGE", v ?? "en")} disabled={!canEdit}>
+          <SelectTrigger id="setting-APP_LANGUAGE">
+            <SelectValue>
+              {(value: string | null) => languageLabelValue(value ?? form.APP_LANGUAGE ?? "en")}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {SUPPORTED_LANGUAGES.map((lang) => (
+              <SelectItem key={lang.code} value={lang.code}>
+                {lang.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("languageDescription")}</p>
+      </Field>
+    );
+  }
+
+  // appThemeField: the APP_THEME default on the Appearance tab
+  // (0.2.16) — the app-wide default theme, NOT a user's own
+  // theme (that lives on the user's Account page). Same save
+  // path and immediacy as the language default.
+  function appThemeField() {
+    return (
+      <Field>
+        <FieldLabel htmlFor="setting-APP_THEME">{t("appearance.themeLabel")}</FieldLabel>
+        <Select value={form.APP_THEME || "light"} onValueChange={(v) => setField("APP_THEME", v ?? "light")} disabled={!canEdit}>
+          <SelectTrigger id="setting-APP_THEME">
+            <SelectValue>
+              {(value: string | null) => themeLabelValue(value ?? form.APP_THEME ?? "light")}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="light">{t("appearance.themeLight")}</SelectItem>
+            <SelectItem value="dark">{t("appearance.themeDark")}</SelectItem>
+            <SelectItem value="auto">{t("appearance.themeAuto")}</SelectItem>
+          </SelectContent>
+        </Select>
+        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("appearance.themeHint")}</p>
+      </Field>
+    );
+  }
+
   function smtpSecureField() {
     return (
       <Field>
@@ -426,13 +495,7 @@ export function SettingsPage() {
                 <p className="text-sm text-gray-500 dark:text-gray-400">{t("generalDescription")}</p>
                 {textField("APP_TITLE", t("appTitle"), t("appTitleHint"))}
                 {textField("APP_URL", t("appUrl"), t("appUrlHint"), "url")}
-                <Field>
-                  <FieldLabel>{t("languageTitle")}</FieldLabel>
-                  <div>
-                    <LanguageSwitcher />
-                  </div>
-                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("languageDescription")}</p>
-                </Field>
+                {appLanguageField()}
               </CardContent>
             </Card>
           )}
@@ -578,6 +641,7 @@ export function SettingsPage() {
               <CardContent className="flex flex-col gap-4">
                 <p className="text-sm text-gray-500 dark:text-gray-400">{t("appearance.description")}</p>
                 {textField("APP_LOGO_URL", t("appearance.logoUrl"), t("appearance.logoUrlHint"), "url")}
+                {appThemeField()}
                 <Field>
                   <FieldLabel>{t("appearance.preview")}</FieldLabel>
                   <div className="mt-2 flex items-center gap-3">

@@ -5,6 +5,7 @@ import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { LiveConsole } from "../components/LiveConsole";
 import { Tabs } from "../components/Tabs";
 import { usePersistentTab } from "../lib/usePersistentTab";
 import { DataTable, EmptyRow } from "../components/DataTable";
@@ -72,14 +73,15 @@ export function ServerPage() {
   const canRestart = can(user?.role, "server:restart");
   const canSync = can(user?.role, "server:sync");
 
-  // Tabs: Details | Logs (0.2.6). The raw `wg show` Status card
-  // is gone — it duplicated the Details card and the per-peer
-  // handshake/transfer on the Clients page. The server-show API
-  // endpoint still returns the data (the CLI uses it); only the
-  // frontend stopped rendering the card. The active tab lives in
-  // the URL (?tab=, usePersistentTab), so a reload keeps it.
+  // Tabs: Details | Logs | Live-Konsole (0.2.6 / 0.2.16). The raw
+  // `wg show` Status card is gone — it duplicated the Details
+  // card and the per-peer handshake/transfer on the Clients
+  // page. The server-show API endpoint still returns the data
+  // (the CLI uses it); only the frontend stopped rendering the
+  // card. The active tab lives in the URL (?tab=,
+  // usePersistentTab), so a reload keeps it.
   const [tab, setTab] = usePersistentTab(
-    ["details", "logs"] as const,
+    ["details", "logs", "console"] as const,
     "details",
   );
 
@@ -125,9 +127,10 @@ export function ServerPage() {
         tabs={[
           { id: "details", label: t("details") },
           { id: "logs", label: t("logs") },
+          { id: "console", label: t("consoleTab") },
         ]}
         active={tab}
-        onChange={(id) => setTab(id as "details" | "logs")}
+        onChange={(id) => setTab(id as "details" | "logs" | "console")}
         label={t("title")}
       />
       {tab === "details" &&
@@ -326,6 +329,7 @@ export function ServerPage() {
           </DataTable>
         </>
       )}
+      {tab === "console" && <LiveConsole />}
       <ConfirmDialog
         open={restartOpen}
         onOpenChange={setRestartOpen}

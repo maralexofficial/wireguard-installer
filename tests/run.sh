@@ -1370,7 +1370,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.15" "cli: version is 0.2.15"
+    assert_contains "$out" "wireguard-installer 0.2.16" "cli: version is 0.2.16"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -2599,6 +2599,11 @@ test_responsive_action_buttons() {
 # has no header. (0.2.11: the own sessions moved from /account
 # to the dedicated /security page — see
 # test_account_tabs_security.)
+# (0.2.16: Account no longer renders the shared LanguageSwitcher
+# or the local setMode toggle — language and theme are now
+# per-user values stored in users.db and saved through
+# api.updatePreferences. The login switcher stays, but only as a
+# temporary pre-login choice: persist={false}.)
 test_topbar_account() {
     local layout="$ROOT/web/frontend/src/components/Layout.tsx"
     local account="$ROOT/web/frontend/src/pages/Account.tsx"
@@ -2607,13 +2612,13 @@ test_topbar_account() {
     assert_not_contains "$(cat "$layout")" "LanguageSwitcher" "topbar: no language switcher in the header"
     assert_not_contains "$(cat "$layout")" "useTheme" "topbar: no theme toggle in the header"
     assert_not_contains "$(cat "$layout")" "switchToDark" "topbar: no theme switch strings in the header"
-    assert_contains "$(cat "$account")" "<LanguageSwitcher />" "account: language switcher lives on the Account page"
-    assert_contains "$(cat "$account")" "setMode" "account: theme select sets the mode directly"
+    assert_not_contains "$(cat "$account")" "LanguageSwitcher" "account: no shared LanguageSwitcher on the Account page (user prefs are server-bound now)"
+    assert_contains "$(cat "$account")" "api.updatePreferences" "account: language/theme save through updatePreferences"
     assert_contains "$(cat "$account")" 'appearance.theme.light' "account: theme select offers light/dark/auto"
     assert_contains "$(cat "$security")" "<SessionList" "security: own sessions live on the Security page now"
-    assert_contains "$(cat "$login")" "<LanguageSwitcher />" "login: login page keeps its own language switcher"
+    assert_contains "$(cat "$login")" "<LanguageSwitcher persist={false} />" "login: login page keeps its own language switcher (temporary, does not persist)"
     assert_contains "$(cat "$login")" "cycle}" "login: login page keeps its own theme toggle"
-    assert_contains "$(cat "$ROOT/web/frontend/src/lib/theme.ts")" "setMode" "theme: hook exposes setMode for the Account select"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/theme.ts")" "setMode" "theme: hook exposes setMode for the Login toggle"
 }
 
 # test_account_tabs_security: /account has tabs (0.2.11, Alex:
@@ -3027,6 +3032,114 @@ test_tabs_persist_in_url() {
     assert_not_contains "$(cat "$ROOT/web/frontend/src/pages/Security.tsx")" 'if (q === "password" || q === "twoFactor") setTab(q)' "security: old read-only deep link replaced by the hook"
     assert_contains "$(cat "$ROOT/web/frontend/src/pages/Server.tsx")" '"details", "logs"' "server: Details/Logs tabs go through the hook"
     assert_contains "$(cat "$ROOT/web/frontend/src/pages/Settings.tsx")" "visibleTabs.map((entry) => entry.id)" "settings: hook validates against the visible (permission-gated) tabs"
+}
+
+# test_tabs_pills (0.2.16, Alex 2026-12-11): the underline tabs
+# looked dated — the shared Tabs component now renders PILL
+# tabs (rounded-full buttons, active pill filled brand-500 with
+# white text, inactive pills muted + hover). Responsive: row
+# with wrap on wide screens, stacked full-width below `sm`.
+# Same component API (tabs/active/onChange/label, no caller
+# changes) and the same aria roles.
+test_tabs_pills() {
+    local tabs="$ROOT/web/frontend/src/components/Tabs.tsx"
+    assert_file "$tabs" "tabs pills: shared Tabs component exists"
+    assert_contains "$(cat "$tabs")" "rounded-full" "tabs pills: tabs are rounded-full buttons"
+    assert_contains "$(cat "$tabs")" "bg-brand-500 text-white" "tabs pills: active pill is filled brand-500 with white text"
+    assert_contains "$(cat "$tabs")" "bg-gray-100" "tabs pills: inactive pill has a muted background"
+    assert_contains "$(cat "$tabs")" "hover:bg-gray-200" "tabs pills: inactive pill has a visible hover state"
+    assert_contains "$(cat "$tabs")" "flex-col" "tabs pills: pills stack vertically below sm"
+    assert_contains "$(cat "$tabs")" "sm:flex-row" "tabs pills: pills sit in a row from sm up"
+    assert_contains "$(cat "$tabs")" "sm:flex-wrap" "tabs pills: the row wraps so a long tab list never gets cut off"
+    assert_contains "$(cat "$tabs")" "w-full" "tabs pills: pills are full width on narrow screens"
+    assert_contains "$(cat "$tabs")" "sm:w-auto" "tabs pills: pills are auto width in the row"
+    assert_contains "$(cat "$tabs")" 'role="tablist"' "tabs pills: tablist role kept"
+    assert_contains "$(cat "$tabs")" 'role="tab"' "tabs pills: tab role kept"
+    assert_contains "$(cat "$tabs")" "aria-selected" "tabs pills: aria-selected kept"
+    assert_not_contains "$(cat "$tabs")" "border-b-2" "tabs pills: no underline active border left"
+    assert_not_contains "$(cat "$tabs")" "border-brand-500" "tabs pills: no underline brand border left"
+    assert_not_contains "$(cat "$tabs")" "overflow-x-auto" "tabs pills: no horizontal scroll container left"
+    assert_contains "$(cat "$ROOT/CHANGELOG.md")" "Tabs restyled to pills" "tabs pills: CHANGELOG mentions the restyle"
+}
+
+# test_audit_console_gui (0.2.16): the Audit page and the
+# Live-Konsole tab exist and are wired — route + nav entry +
+# permission gate, i18n namespace, API helpers, console
+# controls. Source-level assertions following the
+# test_twofa_gui pattern (the live behaviour is covered by
+# test_audit_log / test_logstream / test_gui_api).
+test_audit_console_gui() {
+    local audit_page="$ROOT/web/frontend/src/pages/Audit.tsx"
+    assert_file "$audit_page" "audit gui: Audit page exists"
+    assert_contains "$(cat "$audit_page")" "api.auditList" "audit gui: page fetches through api.auditList"
+    assert_contains "$(cat "$audit_page")" "DataTable" "audit gui: entries render as a real table, not cards"
+    assert_contains "$(cat "$audit_page")" 't("filterAction")' "audit gui: action filter wired"
+    assert_contains "$(cat "$audit_page")" 't("filterSearch")' "audit gui: text search wired"
+    assert_contains "$(cat "$audit_page")" 't("filterFrom")' "audit gui: from-date filter wired"
+    assert_contains "$(cat "$audit_page")" 't("filterTo")' "audit gui: to-date filter wired"
+    assert_contains "$(cat "$ROOT/web/frontend/src/App.tsx")" 'path="/audit"' "audit gui: /audit route exists"
+    assert_contains "$(cat "$ROOT/web/frontend/src/App.tsx")" 'permission="audit:read"' "audit gui: /audit route is gated on audit:read"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" 'to: "/audit"' "audit gui: sidebar links to /audit"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" 'permission: "audit:read"' "audit gui: sidebar entry is permission-gated"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/Layout.tsx")" "ListIcon" "audit gui: nav uses the ListIcon"
+    assert_file "$ROOT/web/frontend/src/icons/list.tsx" "audit gui: ListIcon exists"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/i18n.ts")" '"audit"' "audit gui: audit namespace is loaded"
+    assert_contains "$(cat "$ROOT/tests/i18n-check.js")" "'audit'" "audit gui: i18n check covers the audit namespace"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/api.ts")" "auditList" "audit gui: api.auditList helper exists"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/permissions.ts")" "audit:read" "audit gui: frontend permission mirror lists audit:read"
+    local server_page="$ROOT/web/frontend/src/pages/Server.tsx"
+    assert_contains "$(cat "$server_page")" '"details", "logs", "console"' "console gui: Server tabs are Details/Logs/Live-Konsole"
+    assert_contains "$(cat "$server_page")" "<LiveConsole />" "console gui: console tab renders the LiveConsole"
+    assert_contains "$(cat "$server_page")" 't("consoleTab")' "console gui: console tab has a translated label"
+    local console="$ROOT/web/frontend/src/components/LiveConsole.tsx"
+    assert_contains "$(cat "$console")" "api.serverLogsStreamUrl" "console gui: stream URL comes from the api helper"
+    assert_contains "$(cat "$console")" 't("console.pause")' "console gui: Pause control wired"
+    assert_contains "$(cat "$console")" 't("console.resume")' "console gui: Fortsetzen control wired"
+    assert_contains "$(cat "$console")" 't("console.autoScroll")' "console gui: auto-scroll toggle wired"
+    assert_contains "$(cat "$console")" 't("console.clear")' "console gui: Clear button wired"
+    assert_contains "$(cat "$console")" 't("console.level")' "console gui: level filter wired"
+    assert_contains "$(cat "$console")" 't("console.services")' "console gui: service selector wired"
+    assert_contains "$(cat "$console")" 't("console.connected")' "console gui: connection state is shown"
+    assert_contains "$(cat "$console")" "MAX_LINES = 500" "console gui: 500-line cap"
+    assert_contains "$(cat "$ROOT/docs/GUI.md")" "proxy_buffering off" "console gui: docs warn the proxy must not buffer the stream"
+}
+
+# test_prefs_gui (0.2.16): the language/theme model in the
+# frontend — user prefs on Account, app defaults in Settings,
+# resolution order + one-time adoption in App, temporary
+# pre-login controls. Source-level assertions (the round-trip
+# is covered by test_user_preferences).
+test_prefs_gui() {
+    local account="$ROOT/web/frontend/src/pages/Account.tsx"
+    assert_contains "$(cat "$account")" "api.updatePreferences" "prefs gui: Account saves through updatePreferences"
+    assert_contains "$(cat "$account")" 't("appearance.language.appDefault")' "prefs gui: Account language select offers App-Sprache"
+    assert_contains "$(cat "$account")" 't("appearance.theme.appDefault")' "prefs gui: Account theme select offers App-Theme"
+    assert_contains "$(cat "$account")" "resolveLanguage" "prefs gui: Account applies the resolved language after save"
+    assert_contains "$(cat "$account")" "resolveTheme" "prefs gui: Account applies the resolved theme after save"
+    assert_not_contains "$(cat "$account")" "LanguageSwitcher" "prefs gui: Account no longer renders the shared LanguageSwitcher"
+    assert_not_contains "$(cat "$account")" "useTheme()" "prefs gui: Account no longer reads the theme from localStorage"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/de/account.json")" "Gilt nur für dein Konto" "prefs gui: Account hints say the setting is user-scoped"
+    local settings="$ROOT/web/frontend/src/pages/Settings.tsx"
+    assert_contains "$(cat "$settings")" '"APP_LANGUAGE",' "prefs gui: APP_LANGUAGE is saved with the settings form"
+    assert_contains "$(cat "$settings")" '"APP_THEME",' "prefs gui: APP_THEME is saved with the settings form"
+    assert_contains "$(cat "$settings")" "appLanguageField()" "prefs gui: General tab renders the app-default language select"
+    assert_contains "$(cat "$settings")" "appThemeField()" "prefs gui: Appearance tab renders the app-default theme select"
+    assert_not_contains "$(cat "$settings")" "LanguageSwitcher" "prefs gui: Settings no longer renders the shared LanguageSwitcher"
+    assert_contains "$(cat "$ROOT/web/frontend/src/locales/de/settings.json")" "Standard für die ganze App" "prefs gui: Settings hints say the setting is the app-wide default"
+    assert_contains "$(cat "$ROOT/agent/lib/settings.js")" "APP_LANGUAGE: {" "prefs gui: agent validates APP_LANGUAGE"
+    assert_contains "$(cat "$ROOT/agent/lib/settings.js")" "APP_THEME: {" "prefs gui: agent validates APP_THEME"
+    assert_contains "$(cat "$ROOT/web/server/routes/settings.js")" "'APP_LANGUAGE'" "prefs gui: Express exposes APP_LANGUAGE in the settings read-back"
+    assert_contains "$(cat "$ROOT/web/server/routes/settings.js")" "'APP_THEME'" "prefs gui: Express exposes APP_THEME in the settings read-back"
+    assert_contains "$(cat "$ROOT/web/server/app.js")" "app_language" "prefs gui: branding returns the app language"
+    assert_contains "$(cat "$ROOT/web/server/app.js")" "app_theme" "prefs gui: branding returns the app theme"
+    assert_contains "$(cat "$ROOT/web/frontend/src/App.tsx")" "PreferencesApplier" "prefs gui: App applies the logged-in user's prefs"
+    assert_contains "$(cat "$ROOT/web/frontend/src/App.tsx")" "readStoredLanguage" "prefs gui: App adopts a legacy stored language once"
+    assert_contains "$(cat "$ROOT/web/frontend/src/App.tsx")" "readStoredTheme" "prefs gui: App adopts a legacy stored theme once"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/preferences.ts")" "resolveLanguage" "prefs gui: resolution order lives in preferences.ts"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/preferences.ts")" "resolveTheme" "prefs gui: theme resolution mirrors language resolution"
+    assert_contains "$(cat "$ROOT/web/frontend/src/pages/Login.tsx")" "<LanguageSwitcher persist={false} />" "prefs gui: login switcher is temporary (does not persist)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/pages/ForgotPassword.tsx")" "<LanguageSwitcher persist={false} />" "prefs gui: forgot-password switcher is temporary (does not persist)"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/LanguageSwitcher.tsx")" "persist" "prefs gui: LanguageSwitcher supports a non-persisting mode"
 }
 
 # test_server_tabs_logs: the Server page shows Details | Logs
@@ -3742,7 +3855,250 @@ EOF
     teardown_env
 }
 
-# test_gui_api: start the real agent AND the real Express backend
+# test_audit_log (0.2.16): the audit-log reader — GET
+# /api/v1/audit on the real agent. The audit data has existed
+# since the beginning (agent/lib/audit.js -> audit.db); only
+# the reader was missing. Seeded rows use BOTH stored timestamp
+# formats (agent 'YYYY-MM-DD HH:MM:SS', CLI ISO with T/Z).
+# Checks: pagination, action/search/date filters, invalid
+# params rejected with 400, and permission denial for a
+# non-superadmin (audit:read, superadmin only).
+test_audit_log() {
+    if ! command -v node >/dev/null 2>&1; then fail "audit: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "audit: sqlite3 is not installed"; return 0; fi
+    setup_env
+    printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
+    local port=51899
+    local out status body agent_pid="" token
+    api() { node "$ROOT/tests/agent_http.js" "$port" "$1" "$2" "${3:-}" "${4:-}" "${5:-}"; }
+    sign() { node "$ROOT/tests/agent_identity.js" "$BASE/agent-identity-secret" "$1" "$2" "$3" "${4:-}"; }
+    split() {
+        status="$(printf '%s' "$1" | head -n 1)"
+        body="$(printf '%s' "$1" | tail -n +2)"
+    }
+    start_agent() {
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        agent_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/agent_http.js" "$port" GET /health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    stop_agent() {
+        if [[ -n "${agent_pid:-}" ]]; then
+            kill "$agent_pid" 2>/dev/null || true
+            wait "$agent_pid" 2>/dev/null || true
+            agent_pid=""
+        fi
+    }
+    token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
+    ensure_superadmin
+    wg_cli user create dev --role developer --password 'DevPass123' --email 'dev@example.com' >/dev/null 2>&1
+    # Seed audit.db directly (both timestamp formats, newest last
+    # so id order is deterministic): the agent writes the same
+    # table via audit(), this only skips the running agent.
+    sqlite3 "$BASE/audit.db" "DROP TABLE IF EXISTS audit_log; CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, client TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL); INSERT INTO audit_log (action, client, detail, created_at) VALUES ('login', 'superadmin', 'ok', '2026-12-11 01:00:00'), ('user-create', 'superadmin', 'user=dev', '2026-12-11T01:30:00Z'), ('settings-change', 'dev', 'key=APP_TITLE', '2026-12-11 02:00:00');" >/dev/null 2>&1
+    if ! start_agent; then fail "audit: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
+    out="$(api POST /api/v1/auth/login "$token" '' "{\"username\":\"superadmin\",\"password\":\"$SUPER_PASS\"}")"; split "$out"
+    assert_exit "$status" 200 "audit: superadmin login succeeds"
+    local super_id
+    super_id="$(printf '%s' "$body" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).user_id)}catch(e){}})")"
+    local super_idt dev_idt
+    super_idt="$(sign "$super_id" superadmin superadmin)"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"dev","password":"DevPass123"}')"; split "$out"
+    assert_exit "$status" 200 "audit: developer login succeeds"
+    local dev_id
+    dev_id="$(printf '%s' "$body" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).user_id)}catch(e){}})")"
+    dev_idt="$(sign "$dev_id" dev developer)"
+
+    out="$(api GET "/api/v1/audit" "$token" "$super_idt")"; split "$out"
+    assert_exit "$status" 200 "audit: superadmin reads the log (200)"
+    assert_contains "$body" '"total":3' "audit: total counts all three seeded rows"
+    assert_contains "$body" '"actions":["login","settings-change","user-create"]' "audit: actions lists the distinct actions"
+    assert_contains "$body" '"created_at":"2026-12-11T02:00:00.000Z"' "audit: the space-format timestamp normalises to ISO"
+    assert_contains "$body" '"created_at":"2026-12-11T01:30:00.000Z"' "audit: the ISO timestamp normalises to ISO"
+    out="$(api GET "/api/v1/audit?limit=1" "$token" "$super_idt")"; split "$out"
+    assert_exit "$status" 200 "audit: limit=1 succeeds"
+    assert_contains "$body" '"total":3' "audit: limit does not change the total"
+    assert_contains "$body" '"action":"settings-change"' "audit: limit=1 returns the newest row first"
+    out="$(api GET "/api/v1/audit?limit=1&offset=2" "$token" "$super_idt")"; split "$out"
+    assert_contains "$body" '"action":"login"' "audit: offset pages to the oldest row"
+    out="$(api GET "/api/v1/audit?action=user-create" "$token" "$super_idt")"; split "$out"
+    assert_exit "$status" 200 "audit: action filter succeeds"
+    assert_contains "$body" '"total":1' "audit: action filter narrows to one row"
+    out="$(api GET "/api/v1/audit?action=nope" "$token" "$super_idt")"; split "$out"
+    assert_exit "$status" 400 "audit: unknown action is rejected (400)"
+    out="$(api GET "/api/v1/audit?search=dev" "$token" "$super_idt")"; split "$out"
+    assert_contains "$body" '"total":2' "audit: search matches client and detail"
+    out="$(api GET "/api/v1/audit?from=2026-12-11T01:15:00Z&to=2026-12-11T01:45:00Z" "$token" "$super_idt")"; split "$out"
+    assert_contains "$body" '"total":1' "audit: from/to range matches across both timestamp formats"
+    out="$(api GET "/api/v1/audit?from=2026-12-11T02:00:00Z&to=2026-12-11T01:00:00Z" "$token" "$super_idt")"; split "$out"
+    assert_exit "$status" 400 "audit: from after to is rejected (400)"
+    out="$(api GET "/api/v1/audit?from=not-a-date" "$token" "$super_idt")"; split "$out"
+    assert_exit "$status" 400 "audit: unparsable from is rejected (400)"
+    out="$(api GET "/api/v1/audit?limit=abc" "$token" "$super_idt")"; split "$out"
+    assert_exit "$status" 400 "audit: non-integer limit is rejected (400)"
+    out="$(api GET "/api/v1/audit?limit=999" "$token" "$super_idt")"; split "$out"
+    assert_exit "$status" 200 "audit: oversized limit is clamped, not rejected"
+    out="$(api GET "/api/v1/audit" "$token" "$dev_idt")"; split "$out"
+    assert_exit "$status" 403 "audit: developer is denied (audit:read is superadmin only)"
+    assert_not_contains "$body" "settings-change" "audit: denial leaks no rows"
+    out="$(api GET "/api/v1/audit" "$token" '')"; split "$out"
+    assert_exit "$status" 403 "audit: no identity is denied (403)"
+    stop_agent
+    teardown_env
+}
+
+# test_user_preferences (0.2.16): language + theme are stored
+# with the user in users.db ('' = app default), APP_LANGUAGE /
+# APP_THEME are installer.conf defaults via the settings API.
+# Checks: (A) a pre-0.2.16 database gains the columns on read
+# and login still works; (B) the own-account prefs round-trip
+# through the agent (get/set, bad values rejected, one user
+# cannot write another user's prefs — the route is structural,
+# identity user only); (C) the settings keys round-trip through
+# the agent settings API and land in installer.conf.
+test_user_preferences() {
+    if ! command -v node >/dev/null 2>&1; then fail "prefs: node is not installed"; return 0; fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then fail "prefs: sqlite3 is not installed"; return 0; fi
+    setup_env
+    printf 'GUI_ENABLED=yes\nAGENT_BIND=127.0.0.1\nAGENT_PORT=51899\n' >> "$BASE/installer.conf"
+    local port=51899
+    local out status body agent_pid="" token
+    api() { node "$ROOT/tests/agent_http.js" "$port" "$1" "$2" "${3:-}" "${4:-}" "${5:-}"; }
+    sign() { node "$ROOT/tests/agent_identity.js" "$BASE/agent-identity-secret" "$1" "$2" "$3" "${4:-}"; }
+    split() {
+        status="$(printf '%s' "$1" | head -n 1)"
+        body="$(printf '%s' "$1" | tail -n +2)"
+    }
+    start_agent() {
+        WG_AGENT_CLI="$ROOT/bin/wireguard" node "$ROOT/agent/server.js" >>"$TMP/agent.log" 2>&1 &
+        agent_pid=$!
+        local _
+        for _ in $(seq 1 50); do
+            out="$(node "$ROOT/tests/agent_http.js" "$port" GET /health 2>/dev/null || true)"
+            if [[ "$out" == 200* ]]; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    stop_agent() {
+        if [[ -n "${agent_pid:-}" ]]; then
+            kill "$agent_pid" 2>/dev/null || true
+            wait "$agent_pid" 2>/dev/null || true
+            agent_pid=""
+        fi
+    }
+    token="$(wg_cli agent token-create 2>/dev/null | tail -n 1)"
+    ensure_superadmin
+    wg_cli user create dev --role developer --password 'DevPass123' --email 'dev@example.com' >/dev/null 2>&1
+
+    # Phase A: the pre-0.2.16 database (no language/theme
+    # columns) is migrated by a plain read, and the user comes
+    # back with '' (= app default) for both.
+    sqlite3 "$BASE/users.db" "ALTER TABLE users DROP COLUMN language; ALTER TABLE users DROP COLUMN theme;" >/dev/null 2>&1
+    assert_not_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "language" "prefs: fixture has no language column (pre-0.2.16 schema)"
+    cat > "$TMP/prefs_migrate.js" <<'EOF'
+const assert = require('node:assert');
+const users = require(process.argv[2]);
+const config = { BASE: process.argv[3] };
+(async () => {
+  const user = await users.getUser(config, 'superadmin');
+  assert.ok(user, 'getUser returns the user on the old-schema db');
+  assert.strictEqual(user.language, '', 'language defaults to empty (app default)');
+  assert.strictEqual(user.theme, '', 'theme defaults to empty (app default)');
+  console.log('prefs migration ok');
+})().catch((e) => { console.error(e.message); process.exit(1); });
+EOF
+    out="$(node "$TMP/prefs_migrate.js" "$ROOT/agent/lib/users.js" "$BASE" 2>&1)"; local rc=$?
+    [[ "$rc" == "0" ]] && pass "prefs: getUser migrates the old-schema db" || fail "prefs: getUser migrates the old-schema db ($out)"
+    assert_contains "$out" "prefs migration ok" "prefs: migration script reports success"
+    assert_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "language" "prefs: migration adds the language column"
+    assert_contains "$(sqlite3 "$BASE/users.db" 'PRAGMA table_info(users);')" "theme" "prefs: migration adds the theme column"
+
+    # Phase B: own prefs through the agent.
+    if ! start_agent; then fail "prefs: agent did not start (see $TMP/agent.log)"; teardown_env; return 0; fi
+    out="$(api POST /api/v1/auth/login "$token" '' "{\"username\":\"superadmin\",\"password\":\"$SUPER_PASS\"}")"; split "$out"
+    assert_exit "$status" 200 "prefs: superadmin login succeeds on the migrated db"
+    local super_id
+    super_id="$(printf '%s' "$body" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).user_id)}catch(e){}})")"
+    local super_idt dev_idt
+    super_idt="$(sign "$super_id" superadmin superadmin)"
+    out="$(api POST /api/v1/auth/login "$token" '' '{"username":"dev","password":"DevPass123"}')"; split "$out"
+    local dev_id
+    dev_id="$(printf '%s' "$body" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).user_id)}catch(e){}})")"
+    dev_idt="$(sign "$dev_id" dev developer)"
+    out="$(api GET /api/v1/account "$token" "$super_idt")"; split "$out"
+    assert_exit "$status" 200 "prefs: own account reads (200)"
+    assert_contains "$body" '"language":""' "prefs: fresh user has no own language (app default)"
+    assert_contains "$body" '"theme":""' "prefs: fresh user has no own theme (app default)"
+    out="$(api PATCH /api/v1/account/profile "$token" "$super_idt" '{"language":"de","theme":"dark"}')"; split "$out"
+    assert_exit "$status" 200 "prefs: own language/theme save succeeds (200)"
+    assert_contains "$body" '"language":"de"' "prefs: save returns the language"
+    assert_contains "$body" '"theme":"dark"' "prefs: save returns the theme"
+    out="$(api GET /api/v1/account "$token" "$super_idt")"; split "$out"
+    assert_contains "$body" '"language":"de"' "prefs: language persists on re-read"
+    assert_contains "$body" '"theme":"dark"' "prefs: theme persists on re-read"
+    out="$(api PATCH /api/v1/account/profile "$token" "$super_idt" '{"language":"xx"}')"; split "$out"
+    assert_exit "$status" 400 "prefs: unknown language is rejected (400)"
+    out="$(api PATCH /api/v1/account/profile "$token" "$super_idt" '{"theme":"neon"}')"; split "$out"
+    assert_exit "$status" 400 "prefs: unknown theme is rejected (400)"
+    out="$(api GET /api/v1/account "$token" "$super_idt")"; split "$out"
+    assert_contains "$body" '"language":"de"' "prefs: rejected save leaves the stored language alone"
+    # One user cannot write another user's prefs: the route is
+    # structural (identity user only) — dev saving their own
+    # prefs must not touch the superadmin's.
+    out="$(api PATCH /api/v1/account/profile "$token" "$dev_idt" '{"language":"ru","theme":"light"}')"; split "$out"
+    assert_exit "$status" 200 "prefs: developer saves their OWN prefs (200)"
+    out="$(api GET /api/v1/account "$token" "$super_idt")"; split "$out"
+    assert_contains "$body" '"language":"de"' "prefs: another user's save does not touch the superadmin"
+    out="$(api GET /api/v1/account "$token" "$dev_idt")"; split "$out"
+    assert_contains "$body" '"language":"ru"' "prefs: developer's own prefs are stored separately"
+    # A prefs-only save must not clear the display name.
+    out="$(api PATCH /api/v1/account/profile "$token" "$super_idt" '{"display_name":"Alex"}')"; split "$out"
+    assert_contains "$body" '"display_name":"Alex"' "prefs: display name save still works"
+    out="$(api PATCH /api/v1/account/profile "$token" "$super_idt" '{"theme":"auto"}')"; split "$out"
+    assert_contains "$body" '"display_name":"Alex"' "prefs: prefs-only save keeps the display name"
+
+    # Phase C: the app defaults round-trip through the agent
+    # settings API and land in installer.conf.
+    out="$(api POST /api/v1/settings "$token" "$super_idt" '{"settings":{"APP_LANGUAGE":"ru","APP_THEME":"dark"}}')"; split "$out"
+    assert_exit "$status" 200 "prefs: APP_LANGUAGE/APP_THEME save succeeds (200)"
+    assert_contains "$(cat "$BASE/installer.conf")" "APP_LANGUAGE=ru" "prefs: APP_LANGUAGE lands in installer.conf"
+    assert_contains "$(cat "$BASE/installer.conf")" "APP_THEME=dark" "prefs: APP_THEME lands in installer.conf"
+    out="$(api POST /api/v1/settings "$token" "$super_idt" '{"settings":{"APP_LANGUAGE":"xx"}}')"; split "$out"
+    assert_exit "$status" 400 "prefs: unknown APP_LANGUAGE is rejected (400)"
+    out="$(api POST /api/v1/settings "$token" "$super_idt" '{"settings":{"APP_THEME":"neon"}}')"; split "$out"
+    assert_exit "$status" 400 "prefs: unknown APP_THEME is rejected (400)"
+    out="$(api POST /api/v1/settings "$token" "$dev_idt" '{"settings":{"APP_LANGUAGE":"de"}}')"; split "$out"
+    assert_exit "$status" 403 "prefs: developer cannot write settings (settings:write is superadmin only)"
+    stop_agent
+    teardown_env
+}
+
+# test_logstream (0.2.16): the SSE live tail, unit-tested —
+# journalctl argument construction, query validation, line
+# sanitising and the kill-on-disconnect lifecycle (fake spawn,
+# see tests/logstream-check.js). The live stream itself is NOT
+# tested here: there is no systemd journal in the sandbox, so
+# no real journalctl -f is ever spawned in the suite.
+test_logstream() {
+    if ! command -v node >/dev/null 2>&1; then fail "logstream: node is not installed"; return 0; fi
+    local out
+    out="$(node "$ROOT/tests/logstream-check.js" 2>&1)" || { printf '%s\n' "$out"; fail "logstream: unit check failed"; return 0; }
+    local count
+    count="$(printf '%s' "$out" | grep -c '^\[PASS\]')"
+    PASS=$((PASS + count))
+    printf '%s\n' "$out" | grep '^\[PASS\]'
+    assert_contains "$(cat "$ROOT/agent/lib/router.js")" "logs/stream" "logstream: agent route exists"
+    assert_contains "$(cat "$ROOT/agent/lib/router.js")" "permission: 'server:logs'" "logstream: stream reuses the server:logs permission (no new permission)"
+    assert_contains "$(cat "$ROOT/web/server/routes/server.js")" "logs/stream" "logstream: Express SSE proxy exists"
+    assert_contains "$(cat "$ROOT/web/frontend/src/lib/api.ts")" "serverLogsStreamUrl" "logstream: frontend stream URL helper exists"
+    assert_contains "$(cat "$ROOT/web/frontend/src/components/LiveConsole.tsx")" "EventSource" "logstream: frontend uses EventSource (auto-reconnect)"
+}
 # (mocked wg/systemctl/journalctl, temp BASE) and
 # exercise the GUI API end to end: login, session cookie,
 # must-change-password gate, permission matrix per route (new
@@ -5225,6 +5581,9 @@ main() {
     test_settings_tabs
     test_server_tabs_logs
     test_tabs_persist_in_url
+    test_tabs_pills
+    test_audit_console_gui
+    test_prefs_gui
     test_server_details_agent_rows
     test_server_details_table
     test_login_split
@@ -5236,6 +5595,9 @@ main() {
     test_master_user_immunity
     test_users_schema_migration
     test_users_schema_upgrade
+    test_audit_log
+    test_user_preferences
+    test_logstream
     test_gui_revocations_unprivileged
     test_migrate_dry_run
     test_migrate_file

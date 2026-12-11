@@ -20,7 +20,9 @@
 // one else.
 //
 // Canonical permission list (28) — the same list is documented in
-// docs/SECURITY.md; do not invent synonyms:
+// docs/SECURITY.md; do not invent synonyms. (Note: the old comment
+// said 28 before audit:read existed — the list actually had 27;
+// audit:read makes it 28.)
 //   auth:login, dashboard:read, account:read, profile:update,
 //   email:update, password:update, two-factor:update,
 //   users:read, users:create, users:update, users:delete,
@@ -29,7 +31,8 @@
 //   server:read, server:start, server:stop, server:restart,
 //   server:logs, server:sync, server:doctor,
 //   settings:read, settings:write,
-//   sessions:read, sessions:revoke
+//   sessions:read, sessions:revoke,
+//   audit:read
 //
 // Sessions (0.2.10): a GUI login is a session — who is logged in
 // from where (device, IP). `sessions:read` lists sessions,
@@ -45,6 +48,17 @@
 // Every role holds it (like password:update) — the scope is
 // structural (own account only), never another user's.
 //
+// Audit (0.2.16): `audit:read` guards the audit-log viewer (GET
+// /api/v1/audit). The audit data itself (audit.db, audit_log
+// table) has existed since the beginning — only the reader was
+// missing. Superadmin only: the log records every mutating action
+// by every user, including user management, so no lesser role
+// gets it. It is listed explicitly in the superadmin row below
+// even though `*` already covers it, so the permission shows up
+// in the seeded role_permissions rows and in role listings. The
+// live console (SSE tail of the service journals) reuses
+// `server:logs` instead — it shows the same journals the Server
+// page Logs tab already shows, so no new permission was needed.
 // Standard roles (the only four seeded by default):
 //   user       - log in, see the dashboard (read-only status view),
 //                manage ONLY their own account (profile, e-mail,
@@ -73,6 +87,7 @@ const PERMISSIONS = [
   'server:logs', 'server:sync', 'server:doctor',
   'settings:read', 'settings:write',
   'sessions:read', 'sessions:revoke',
+  'audit:read',
 ];
 
 const USER_PERMISSIONS = [
@@ -94,7 +109,7 @@ const ROLE_PERMISSIONS = {
     'server:read', 'server:start', 'server:stop', 'server:restart',
     'server:logs', 'server:sync', 'server:doctor',
   ],
-  superadmin: ['*'],
+  superadmin: ['*', 'audit:read'],
 };
 
 const ROLES = Object.keys(ROLE_PERMISSIONS);

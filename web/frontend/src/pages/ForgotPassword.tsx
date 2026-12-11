@@ -2,6 +2,9 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, isValidEmail } from "../lib/api";
+import { changeLanguage } from "../lib/i18n";
+import { applyThemeMode } from "../lib/theme";
+import { resolveLanguage, resolveTheme } from "../lib/preferences";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
@@ -45,6 +48,27 @@ export function ForgotPasswordPage() {
   const [repeat, setRepeat] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Pre-login defaults (0.2.16): like the login page, this
+  // page renders in the app defaults (APP_LANGUAGE / APP_THEME
+  // from /api/branding) — localStorage is not the fallback. The
+  // language switcher below is temporary (persist={false}).
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .branding()
+      .then((b) => {
+        if (cancelled) return;
+        void changeLanguage(resolveLanguage("", b.app_language), { persist: false });
+        applyThemeMode(resolveTheme("", b.app_theme));
+      })
+      .catch(() => {
+        // Defaults stay.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -112,7 +136,7 @@ export function ForgotPasswordPage() {
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-sm flex-col justify-center px-3 py-8">
       <div className="mb-4 flex justify-end">
-        <LanguageSwitcher />
+        <LanguageSwitcher persist={false} />
       </div>
       <Card>
         <CardHeader>

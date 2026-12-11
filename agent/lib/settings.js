@@ -150,6 +150,20 @@ const EDITABLE = {
     validate: (v) => (validAppUrl(v) ? null : 'must be empty or a valid http(s) URL without credentials'),
     restart: 'none',
   },
+  // App defaults for language + theme (0.2.16): the language /
+  // theme shown when a user has no own preference (or chose
+  // "App-Sprache" / "App-Theme" on their Account page). Also the
+  // language/theme of the login page, before anyone is logged
+  // in. Effective immediately — the GUI re-reads them on every
+  // branding / settings fetch, so no restart.
+  APP_LANGUAGE: {
+    validate: (v) => (v === 'de' || v === 'en' || v === 'ru' ? null : 'must be de, en or ru'),
+    restart: 'none',
+  },
+  APP_THEME: {
+    validate: (v) => (v === 'light' || v === 'dark' || v === 'auto' ? null : 'must be light, dark or auto'),
+    restart: 'none',
+  },
   TRUST_PROXY: {
     validate: (v) => (v === 'yes' || v === 'no' ? null : 'must be yes or no'),
     restart: 'gui',

@@ -67,7 +67,14 @@ CREATE TABLE IF NOT EXISTS users (
   -- writes this column anymore. It stays in the schema so
   -- existing users.db files need no migration.
   first_login_skipped INTEGER NOT NULL DEFAULT 0,
-  is_master INTEGER NOT NULL DEFAULT 0
+  is_master INTEGER NOT NULL DEFAULT 0,
+  -- Per-user language + theme (0.2.16): '' means "use the app
+  -- default" (APP_LANGUAGE / APP_THEME in installer.conf);
+  -- otherwise de/en/ru and light/dark/auto. Stored with the
+  -- user row, not in the browser — a user reads the GUI in
+  -- their language on every device.
+  language TEXT NOT NULL DEFAULT '',
+  theme TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS roles (
   name TEXT PRIMARY KEY,
@@ -147,6 +154,16 @@ async function migrateUsersSchema(config) {
   }
   if (!columns.includes('totp_enabled_at')) {
     await sqlite3(dbPath, 'ALTER TABLE users ADD COLUMN totp_enabled_at TEXT;');
+  }
+  // Per-user language + theme (0.2.16): '' means "app default".
+  // Same pattern: add when missing, never touch existing data
+  // (existing rows keep '' = the app default, so nothing changes
+  // for them until they pick their own language/theme).
+  if (!columns.includes('language')) {
+    await sqlite3(dbPath, "ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT '';")
+  }
+  if (!columns.includes('theme')) {
+    await sqlite3(dbPath, "ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT '';");
   }
   const masters = await sqlite3(dbPath, 'SELECT COUNT(*) FROM users WHERE is_master = 1;');
   if ((Number.parseInt(masters.trim(), 10) || 0) === 0) {
@@ -283,6 +300,30 @@ function validateDisplayName(displayName) {
   return value;
 }
 
+// validateUserLanguage / validateUserTheme (0.2.16): the
+// per-user preferences. '' means "use the app default"
+// (APP_LANGUAGE / APP_THEME in installer.conf); anything else
+// must be one of the allowlisted values. Anything else is
+// rejected — never stored raw.
+const USER_LANGUAGES = ['', 'de', 'en', 'ru'];
+const USER_THEMES = ['', 'light', 'dark', 'auto'];
+function validateUserLanguage(value) {
+  if (value === null || value === undefined) return '';
+  const v = String(value);
+  if (!USER_LANGUAGES.includes(v)) {
+    throw new Error('Invalid language (expected empty, de, en or ru).');
+  }
+  return v;
+}
+function validateUserTheme(value) {
+  if (value === null || value === undefined) return '';
+  const v = String(value);
+  if (!USER_THEMES.includes(v)) {
+    throw new Error('Invalid theme (expected empty, light, dark or auto).');
+  }
+  return v;
+}
+
 function usersDbPath(config) {
   return path.join(config.BASE, 'users.db');
 }
@@ -316,7 +357,7 @@ function verifyPassword(password, stored) {
 
 // --- users -----------------------------------------------------------------
 
-const USER_COLUMNS = 'id, username, password_hash, role, must_change_password, password_changed_at, reset_token_hash, reset_expires_at, created_at, email, display_name, last_login_at, first_login_skipped, is_master, totp_secret, totp_enabled, totp_enabled_at';
+const USER_COLUMNS = 'id, username, password_hash, role, must_change_password, password_changed_at, reset_token_hash, reset_expires_at, created_at, email, display_name, last_login_at, first_login_skipped, is_master, totp_secret, totp_enabled, totp_enabled_at, language, theme';
 
 async function getUser(config, username) {
   const dbPath = usersDbPath(config);
@@ -349,6 +390,9 @@ function rowToUser(line) {
     totp_secret: f[14] || null,
     totp_enabled: f[15] === '1',
     totp_enabled_at: f[16] || null,
+    // Per-user preferences (0.2.16): '' = app default.
+    language: f[17] || '',
+    theme: f[18] || '',
   };
 }
 
@@ -530,8 +574,9 @@ async function updateUserRole(config, username, role, actorUsername) {
   return { username, role };
 }
 
-// updateUserProfile(config, username, { email, display_name }, actorUsername):
-// change a user's e-mail and/or display name. At least one field
+// updateUserProfile(config, username, { email, display_name, language, theme }, actorUsername):
+// change a user's e-mail, display name and/or per-user
+// preferences (0.2.16: language, theme). At least one field
 // must be given; a field that is not given is left alone. An
 // e-mail can NEVER be cleared (empty means "missing", and every
 // user must have one) — it can only be changed to another valid,
@@ -549,11 +594,15 @@ async function updateUserRole(config, username, role, actorUsername) {
 async function updateUserProfile(config, username, fields, actorUsername) {
   const hasEmail = fields && fields.email !== undefined;
   const hasName = fields && fields.display_name !== undefined;
-  if (!hasEmail && !hasName) {
-    throw new Error('Nothing to update (expected email and/or display_name).');
+  const hasLanguage = fields && fields.language !== undefined;
+  const hasTheme = fields && fields.theme !== undefined;
+  if (!hasEmail && !hasName && !hasLanguage && !hasTheme) {
+    throw new Error('Nothing to update (expected email, display_name, language and/or theme).');
   }
   const email = hasEmail ? validateEmail(fields.email) : undefined;
   const displayName = hasName ? validateDisplayName(fields.display_name) : undefined;
+  const language = hasLanguage ? validateUserLanguage(fields.language) : undefined;
+  const theme = hasTheme ? validateUserTheme(fields.theme) : undefined;
   await ensureUsersDb(config);
   const user = await getUser(config, username);
   if (!user) throw new Error(`User not found: ${username}`);
@@ -568,12 +617,14 @@ async function updateUserProfile(config, username, fields, actorUsername) {
   const sets = [];
   if (hasEmail) sets.push(`email = '${sqlEscape(email)}'`);
   if (hasName) sets.push(`display_name = ${displayName ? `'${sqlEscape(displayName)}'` : 'NULL'}`);
+  if (hasLanguage) sets.push(`language = '${sqlEscape(language)}'`);
+  if (hasTheme) sets.push(`theme = '${sqlEscape(theme)}'`);
   const now = dbDate(new Date());
   sets.push(`updated_at = '${now}'`);
   await sqlite3(usersDbPath(config),
     `UPDATE users SET ${sets.join(', ')} WHERE username = '${sqlEscape(username)}';`);
   const updated = await getUser(config, username);
-  return { username: updated.username, email: updated.email, display_name: updated.display_name };
+  return { username: updated.username, email: updated.email, display_name: updated.display_name, language: updated.language, theme: updated.theme };
 }
 
 // renameUser(config, username, newUsername, actorUsername): change
@@ -913,6 +964,8 @@ module.exports = {
   deleteUser,
   updateUserRole,
   updateUserProfile,
+  validateUserLanguage,
+  validateUserTheme,
   renameUser,
   recordLoginAt,
   setPassword,

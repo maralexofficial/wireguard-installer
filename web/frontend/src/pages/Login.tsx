@@ -3,6 +3,8 @@ import { Link, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "../lib/auth";
 import { api, ApiError } from "../lib/api";
+import { changeLanguage } from "../lib/i18n";
+import { resolveLanguage, resolveTheme } from "../lib/preferences";
 import { useTheme } from "../lib/theme";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
@@ -19,9 +21,10 @@ import { MoonIcon, SunIcon } from "../icons";
 // right half is a dark-navy branded panel with a grid pattern,
 // the app logo, the app title and a tagline. Below the lg
 // breakpoint the panel is hidden and only the form shows.
-// The form side follows the stored page theme (light / dark /
-// auto, same hook as the Account page); the branded panel stays
-// dark navy in both modes, like the demo.
+// The form side follows the app default theme (APP_THEME,
+// same temporary local toggle as before — the choice never
+// persists); the branded panel stays dark navy in both modes,
+// like the demo.
 //
 // Deliberately NOT copied from the demo: social sign-in
 // buttons (no OAuth here), a self-registration link (no
@@ -39,7 +42,7 @@ export function LoginPage() {
   const { t: tc } = useTranslation("common");
   const { login, completeTwoFaLogin, completeTwoFaSetup } = useAuth();
   const navigate = useNavigate();
-  const { mode, dark, cycle } = useTheme();
+  const { mode, dark, cycle, setMode } = useTheme();
   const [appTitle, setAppTitle] = useState("WireGuard Installer");
   const [appLogoUrl, setAppLogoUrl] = useState("");
   const [username, setUsername] = useState("");
@@ -70,7 +73,14 @@ export function LoginPage() {
 
   // Branding is public (GET /api/branding, no session): the
   // title and logo URL from installer.conf, re-read on every
-  // request. A failed fetch keeps the defaults.
+  // request. A failed fetch keeps the defaults. The branding
+  // also carries the app defaults for language + theme
+  // (0.2.16): before login the page renders in the APP default
+  // — localStorage is NOT the pre-login fallback anymore. Both
+  // are applied without persisting: the language switcher and
+  // the theme toggle on this page are temporary (persist={false}
+  // / local state only) and never become the user's stored
+  // language/theme.
   useEffect(() => {
     let alive = true;
     api
@@ -79,6 +89,8 @@ export function LoginPage() {
         if (!alive) return;
         if (b.app_title) setAppTitle(b.app_title);
         setAppLogoUrl(b.app_logo_url || "");
+        void changeLanguage(resolveLanguage("", b.app_language), { persist: false });
+        setMode(resolveTheme("", b.app_theme));
       })
       .catch(() => {
         // Defaults stay.
@@ -86,7 +98,7 @@ export function LoginPage() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [setMode]);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -156,7 +168,7 @@ export function LoginPage() {
           <div className="mb-6 flex items-center justify-between">
             <AppLogo logoUrl={appLogoUrl} alt={appTitle} />
             <div className="flex items-center gap-1">
-              <LanguageSwitcher />
+              <LanguageSwitcher persist={false} />
               <Button
                 variant="outline"
                 size="icon-lg"

@@ -7,7 +7,7 @@
 // existing `wg` CLI (mutations, list, status, sync, doctor), the
 // `wg` binary itself (read-only `show <if> dump` for live status),
 // and `journalctl` (read-only logs).
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -147,8 +147,18 @@ async function runWgDump(iface) {
 
 // runJournalctl(iface, lines): last N lines of the wg-quick unit log.
 // Fixed arguments only; `lines` is clamped by the caller.
+// spawnProcess(cmd, args): spawn WITHOUT a shell and return the
+// ChildProcess — the caller owns its lifetime (kill on
+// disconnect). Used only by the live log stream (lib/logstream.js):
+// every other agent spawn goes through run() above. No shell
+// means no validated (or unvalidated) value can ever become
+// shell syntax, same as run().
+function spawnProcess(cmd, args) {
+  return spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
 function runJournalctl(iface, lines) {
   return run('journalctl', ['-u', `wg-quick@${iface}`, '-n', String(lines), '--no-pager']);
 }
 
-module.exports = { run, runCli, runWgDump, runJournalctl, resolveCli, resolveWg };
+module.exports = { run, runCli, runWgDump, runJournalctl, spawnProcess, resolveCli, resolveWg };

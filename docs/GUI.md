@@ -368,18 +368,54 @@ unique across users). The routes act on the session user only
 `user` role can change nothing except this page and
 `/security`.
 
-**Appearance (0.2.10).** The theme toggle (Hell / Dunkel /
-Automatisch) and the language switcher moved from the topbar
-to `/account` (Alex: "Topbar ist mir zu voll") — the topbar
-now holds only the hamburger, the title and the avatar user
-menu. The theme is a TailAdmin Select that sets the mode
-directly (`useTheme().setMode`, same `lib/theme.ts` logic);
-the language reuses the existing `LanguageSwitcher`. Both
-apply immediately and persist exactly as before
-(`localStorage` `wg-theme` / `wg-lang`). The login page keeps
-its own theme toggle + language switcher — it sits outside
-`Layout` and has no topbar. Since 0.2.11 the Appearance
-section lives in the Darstellung tab.
+**Appearance (0.2.10, model reworked in 0.2.16).** The theme
+toggle (Hell / Dunkel / Automatisch) and the language switcher
+moved from the topbar to `/account` (Alex: "Topbar ist mir zu
+voll") — the topbar now holds only the hamburger, the title
+and the avatar user menu. Since 0.2.11 the Appearance section
+lives in the Darstellung tab.
+
+Language and theme are TWO scopes, symmetric (0.2.16, Alex
+2026-12-11 — the Account control and the Settings control used
+to be the same `LanguageSwitcher`, and they must not be):
+
+- **USER preference** — per-user, stored with the user data in
+  `users.db` (`language` / `theme` columns, `''` = app
+  default), edited on Account > Appearance ("Deine Sprache" /
+  "Dein Theme", each with an "App-Sprache" / "App-Theme"
+  option). The hints say they apply only to this user's own
+  account. Saved server-side through the own-account update
+  path (`PATCH /api/v1/account/profile`, agent validates
+  against allowlists); the scope is visible in the UI, not
+  just in the docs.
+- **APP default** — `APP_LANGUAGE` (default `en`) on Settings >
+  General, `APP_THEME` (default `light`) on Settings >
+  Appearance, superadmin only via the settings API. The hints
+  say they are the app-wide default, NOT per-user.
+
+Resolution order (same for both): logged in → user value,
+else app default when the user chose app/empty; before login
+(login page) → app default; final fallback en / light. The
+public `GET /api/branding` returns `app_language` +
+`app_theme` next to the title and logo URL, so the login page
+renders in the app default.
+
+**One-time adoption:** a user with a stored `wg-lang` /
+`wg-theme` in the browser (from before 0.2.16, when both lived
+only in `localStorage`) and no server value yet gets the local
+value adopted into their user record on the first login after
+0.2.16. An existing server value is never overwritten with a
+local one. `localStorage` is then only the adoption source —
+it is NOT the pre-login fallback anymore, and resolved values
+are deliberately NOT mirrored back into it (mirroring would
+re-adopt on the next login and silently turn "follow the app
+default" into a frozen personal value).
+
+**LanguageSwitcher** survives only on the login /
+forgot-password pages, as a temporary pre-login choice
+(`persist={false}`): it changes the language in memory and
+never persists. The theme toggle on the login page is likewise
+temporary (local state only).
 
 ### Security page (`/security`, every role)
 
@@ -452,6 +488,17 @@ localStorage, deliberately: the tab is part of the address, so
 it survives reloads and can be linked to; tab changes use
 `replace`, so switching tabs does not fill the browser history.
 
+Tabs are PILL tabs (0.2.16, Alex 2026-12-11): the shared
+`Tabs` component renders each tab as a rounded-full button —
+active pill filled brand-500 with white text, inactive pills
+on a subtle muted background with gray text and a visible
+hover state, readable in light and dark themes. Responsive:
+on wide screens the pills sit side by side in a row
+(wrapping, so a long tab list never gets cut off or forces
+page-level sideways scrolling); on a phone they stack
+vertically, each pill full width. Same component API, same
+aria roles — all tabbed pages get the new look at once.
+
 The agent's rewrite of `installer.conf` preserves the file's
 mode and owner/group (0.2.15): the installer grants the
 `wireguard-gui` group read access (`root:wireguard-gui` 0640),
@@ -468,6 +515,8 @@ stale startup config.
 | `APP_TITLE` | Display name in the GUI header/title | Immediately (frontend re-reads `/api/settings`) |
 | `APP_LOGO_URL` | URL of a logo image, shown in the sidebar header and on the login page (empty = the bundled shield logo); a failing image falls back to the shield too | Immediately (frontend re-reads `/api/settings`) |
 | `APP_URL` | Public URL the GUI is reachable at; basis for links shown to users | Immediately |
+| `APP_LANGUAGE` | Default language of the app (0.2.16, General tab): `de` / `en` / `ru`. Shown on the login page and for users without their own language (or who chose "App-Sprache") | Immediately |
+| `APP_THEME` | Default theme of the app (0.2.16, Appearance tab): `light` / `dark` / `auto`. Shown on the login page and for users without their own theme (or who chose "App-Theme") | Immediately |
 | `ENDPOINT` | Public endpoint for clients (`host:port`) | Immediately (the CLI reads `installer.conf` fresh on every run) |
 | `CLIENT_DNS` | DNS server in client profiles | Immediately, for newly created profiles |
 | `IP_FORWARDING` | Kernel IPv4 forwarding (`sysctl`, as `install.sh` does) + persistent `sysctl.d` file + NAT `PostUp`/`PostDown` rules in `wg0.conf` | Kernel flag immediately; NAT rules after a WireGuard interface restart |
@@ -509,7 +558,9 @@ settings API (no new endpoint for logged-in use); the public
 and logo URL for the login page. There is no file-upload flow
 yet — that would need multipart handling, file storage and
 serving; follow-up candidates are a file upload, a favicon
-URL and a server-side default theme.
+URL and a server-side default theme. Since 0.2.16 the tab also
+holds `APP_THEME`, the app-wide default theme (see "Appearance"
+under `/account` for the user/app split).
 
 The save response carries `restart_required: {gui, agent,
 interface}` plus `applied` / `apply_failed` lists. When
@@ -547,6 +598,13 @@ URL-prefix setting: a sub-path deployment needs a build-time
 Vite base plus a router basename, which the GUI does not
 manage; the admin configures the proxy prefix manually.
 
+**SSE streaming (0.2.16):** the Live-Konsole tab streams
+`GET /api/server/logs/stream` (Server-Sent Events). A reverse
+proxy in front of the GUI must NOT buffer this endpoint
+(`proxy_buffering off` in nginx, or the equivalent) — with
+buffering on, the stream arrives in chunks or not at all, and
+the console looks dead while the services are logging.
+
 ## i18n (languages)
 
 The GUI is translated with **react-i18next + i18next** (the
@@ -557,12 +615,15 @@ files live as JSON, organised by language and namespace:
 ```text
 web/frontend/src/locales/<lang>/<namespace>.json
   <lang>:      de | en | ru
-  <namespace>: common | auth | dashboard | clients | server | settings | users
+  <namespace>: common | auth | dashboard | clients | server | settings | users | account | security | audit
 ```
 
-- **Default language is English** when the user has not chosen
-  one (a stored `wg-lang` choice still wins); **English
-  is the fallback** for missing keys.
+- **Default language is English** when nobody has chosen one.
+  The language a user reads is resolved per user (0.2.16):
+  the user's stored language, else the app default
+  (`APP_LANGUAGE`, Settings > General), else English; before
+  login the app default applies. **English is the fallback**
+  for missing keys.
 - **Russian is fully translated** (all namespaces, same key
   set as de/en) — written by the agent, not by a native
   speaker; native review is welcome. Nothing in `ru/` is
@@ -571,9 +632,11 @@ web/frontend/src/locales/<lang>/<namespace>.json
 - Files are lazy-loaded per language and namespace (dynamic
   `import()` in `src/lib/i18n.ts`, code-split by Vite): only
   the active language is ever fetched.
-- The language switcher sits in the header (and on the login /
-  forgot-password pages, before login); the choice persists in
-  `localStorage` (`wg-lang`).
+- The language switcher lives only on the login /
+  forgot-password pages, as a temporary pre-login choice — it
+  never persists (0.2.16). A logged-in user changes their
+  language on Account > Appearance (stored with the user);
+  the app default lives in Settings > General.
 - All user-visible strings come from the locale files. The
   intentional exceptions are: brand/product names
   ("WireGuard", "WireGuard Installer" as the default app title,
@@ -605,11 +668,12 @@ visible.
 | `/` | Dashboard: server state, client count, connected clients, doctor issues (summary endpoint). | `dashboard:read` |
 | `/clients` | Client table: search, pagination, add, revoke (confirm), export. Row actions (Details / Revoke) are icon-only on a phone and icon + text on a wider screen (shared `ActionButton`, 0.2.10). | `clients:read` / `create` / `delete` / `export` |
 | `/clients/:name` | Client details, live status, profile export (confirm) + QR code + download. Connection history (0.2.7): sessions, total connected time, last connections and a traffic graph (7/30/90 days). The details card is a real table since 0.2.9 (Eigenschaft \| Wert, same DataTable as the Server Details — the public key cell wraps with break-all instead of nowrap, it is one long token). | `clients:read` / `delete` / `export` |
-| `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). Details renders as a real table since 0.2.9 (Eigenschaft \| Wert header, horizontally scrollable on mobile, values whitespace-nowrap so the endpoint never wraps letter by letter; the agent-bind note is a second line inside its value cell). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
+| `/server` | Server details (Details tab) and logs (Logs tab, one row per journal line: Zeit \| Quelle \| Meldung), live console (Live-Konsole tab, 0.2.16: SSE tail of `wireguard-gui` + `wireguard-agent` (+ `wg-quick@<iface>`), service + level filter, pause, auto-scroll, 500-line cap — a reverse proxy must not buffer the stream, see "Reverse proxy" above), start/stop/restart (restart needs confirm), sync, doctor. The raw `wg show` Status card was removed in 0.2.6 — it duplicated the Details card and the Clients page; the server-show API endpoint still returns the data (the CLI uses it). Details also shows the agent bind address, GUI enabled and the agent version (0.2.8, moved from the removed Settings Overview tab — the other Overview rows already lived here and are not repeated). Details renders as a real table since 0.2.9 (Eigenschaft \| Wert header, horizontally scrollable on mobile, values whitespace-nowrap so the endpoint never wraps letter by letter; the agent-bind note is a second line inside its value cell). | `server:read` / `start` / `stop` / `restart` / `logs` / `sync` / `doctor` |
 | `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. Each row expands to that user's GUI sessions (0.2.10, `sessions:read` / `revoke`). | `users:read` / `create` / `update` / `delete` / `reset-password` |
-| `/account` | Own account in tabs (Profil \| E-Mail \| Darstellung, 0.2.11): username, display name, e-mail. Appearance (theme + language, moved from the topbar in 0.2.10, Darstellung tab since 0.2.11). Every role. | `account:read` / `profile:update` / `email:update` |
+| `/account` | Own account in tabs (Profil \| E-Mail \| Darstellung, 0.2.11): username, display name, e-mail. Appearance (own language + theme, stored with the user — "Deine Sprache" / "Dein Theme", each with an "App-…" option that follows the app default; 0.2.16, see "Appearance" above). Every role. | `account:read` / `profile:update` / `email:update` |
 | `/security` | Own security in tabs (Sitzungen \| Passwort \| Zwei-Faktor-Authentifizierung, 0.2.11; real 2FA tab since 0.2.13): own GUI sessions with per-session logout, password-change button (opens the stepped modal), 2FA setup in a stepped modal (0.2.14: current password, QR + masked manual key, code, backup codes with a required saved-checkbox)/disable/backup codes. Every role. | `account:read` / `password:update` / `sessions:read` / `sessions:revoke` / `two-factor:update` |
-| `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance, Security (0.2.13: the 2FA policy — optional / required for all / required per role). Tabs persist in the URL (`?tab=`, 0.2.15). The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. Language switcher. | `settings:read` / `settings:write` |
+| `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance, Security (0.2.13: the 2FA policy — optional / required for all / required per role). Tabs persist in the URL (`?tab=`, 0.2.15). The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. General holds the app default language (`APP_LANGUAGE`, 0.2.16), Appearance the app default theme (`APP_THEME`, 0.2.16) — both app-wide defaults, NOT per-user. | `settings:read` / `settings:write` |
+| `/audit` | Audit log (0.2.16, superadmin only): the viewer for the audit data the agent has written since the beginning. Real table (Zeit \\| Akteur \\| Aktion \\| Details), filters (action dropdown, free-text search, from/to dates), pagination. Sidebar entry in the admin group, visible only with `audit:read`. | `audit:read` |
 
 Destructive actions (revoke, server restart, user delete) need
 an explicit confirm in the UI (type `YES`, like the CLI) and

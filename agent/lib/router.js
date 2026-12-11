@@ -73,6 +73,7 @@ const totp = require('./totp');
 const settings = require('./settings');
 const mail = require('./mail');
 const handlers = require('./handlers');
+const logstream = require('./logstream');
 const { ApiError } = handlers;
 
 // Login attempts: username -> [timestamps]. In-memory only.
@@ -146,6 +147,12 @@ function sendError(res, status, code, message) {
 //                    5 minutes (see lib/history.js); history
 //                    only accrues while the agent runs.
 //   server:*       - developer + superadmin only
+//   audit:read     - GET /api/v1/audit (0.2.16): the audit-log
+//                    viewer. Superadmin only — the log records
+//                    every mutating action by every user.
+//   logs/stream    - GET /api/v1/logs/stream (0.2.16): SSE tail
+//                    of the service journals, permission
+//                    server:logs (same as the Logs tab).
 //   users:*        - manager + superadmin only
 //   settings:*     - superadmin only
 //   SMTP           - GET /api/v1/settings/smtp (settings:read),
@@ -213,6 +220,17 @@ const ROUTES = [
   { method: 'POST', pattern: /^\/api\/v1\/server\/stop$/, permission: 'server:stop', identity: true, handler: (ctx, body) => handlers.serverAction(ctx, 'stop', body) },
   { method: 'POST', pattern: /^\/api\/v1\/server\/restart$/, permission: 'server:restart', identity: true, handler: (ctx, body) => handlers.serverAction(ctx, 'restart', body) },
   { method: 'GET', pattern: /^\/api\/v1\/logs$/, permission: 'server:logs', identity: true, handler: (ctx, _b, _m, q) => handlers.getLogs(ctx, q) },
+  // Live console (0.2.16): SSE tail of the service journals.
+  // `stream: true` means the handler owns the response (it
+  // writes SSE headers and ends the stream itself) — handle()
+  // must not sendJson() afterwards. Permission is server:logs,
+  // the same as the Server page Logs tab: the stream shows the
+  // same journals, no new permission.
+  { method: 'GET', pattern: /^\/api\/v1\/logs\/stream$/, permission: 'server:logs', identity: true, stream: true, handler: (ctx, _b, _m, q, req, res) => logstream.handleLogStream(ctx, q, req, res) },
+  // Audit log reader (0.2.16): the data has existed since the
+  // beginning (audit.db), only the reader was missing. Superadmin
+  // only (audit:read) — the log records every mutating action.
+  { method: 'GET', pattern: /^\/api\/v1\/audit$/, permission: 'audit:read', identity: true, handler: (ctx, _b, _m, q) => handlers.getAuditLog(ctx, q) },
   { method: 'POST', pattern: /^\/api\/v1\/sync$/, permission: 'server:sync', identity: true, handler: (ctx) => handlers.syncConfig(ctx) },
   { method: 'GET', pattern: /^\/api\/v1\/doctor$/, permission: 'server:doctor', identity: true, handler: (ctx) => handlers.doctor(ctx) },
   { method: 'GET', pattern: /^\/api\/v1\/users$/, permission: 'users:read', identity: true, handler: async (ctx) => ({ users: await users.listUsers(ctx.config) }) },
@@ -605,6 +623,11 @@ async function publicProfile(config, user) {
     twofa_enabled: Boolean(user.totp_enabled),
     twofa_required: totp.twofaRequiredForUser(config, user),
     twofa_backup_codes_left: await users.countBackupCodes(config, user.id),
+    // Per-user preferences (0.2.16): '' = app default
+    // (APP_LANGUAGE / APP_THEME); the frontend resolves the
+    // effective language/theme from these + the app defaults.
+    language: user.language || '',
+    theme: user.theme || '',
   };
 }
 
@@ -632,12 +655,22 @@ async function handleGetMe(ctx) {
 }
 
 async function handleUpdateOwnProfile(ctx, body) {
-  if (body.display_name === undefined) {
-    throw new ApiError(400, 'invalid_request', 'display_name is required.');
+  // Own preferences (0.2.16): display_name and/or language
+  // and/or theme. At least one field must be present; the
+  // agent validates every value against its allowlist and
+  // writes users.db. Ownership is structural (identity user
+  // only) — there is no way to write another user's prefs.
+  const fields = {};
+  if (body.display_name !== undefined) fields.display_name = body.display_name;
+  if (body.language !== undefined) fields.language = body.language;
+  if (body.theme !== undefined) fields.theme = body.theme;
+  if (Object.keys(fields).length === 0) {
+    throw new ApiError(400, 'invalid_request', 'display_name, language or theme is required.');
   }
   try {
-    const result = await users.updateUserProfile(ctx.config, ctx.identity.username, { display_name: body.display_name }, ctx.identity.username);
-    await audit(ctx.config, 'user-profile-change', ctx.identity.username, 'field=display_name', ctx.fingerprint);
+    const result = await users.updateUserProfile(ctx.config, ctx.identity.username, fields, ctx.identity.username);
+    const changed = Object.keys(fields).map((f) => `field=${f}`).join(' ');
+    await audit(ctx.config, 'user-profile-change', ctx.identity.username, changed, ctx.fingerprint);
     return result;
   } catch (e) {
     throw new ApiError(400, 'invalid_request', e.message);
@@ -999,9 +1032,24 @@ async function handle(req, res, config) {
     else if (route.handler === 'updateSettings') result = await handleUpdateSettings(ctx, body);
     else if (route.handler === 'restartServices') result = await handleRestartServices(ctx);
     else if (route.handler === 'deleteUser') result = await handleDeleteUser(ctx, body, match);
+    else if (route.stream) {
+      // A streaming route owns its response: the handler writes
+      // the SSE headers and ends the stream itself. Validation
+      // errors thrown BEFORE the first write are still answered
+      // as JSON by the catch below (headers not sent yet).
+      await route.handler(ctx, body, match, query, req, res);
+      return;
+    }
     else result = await route.handler(ctx, body, match, query);
     return sendJson(res, 200, result);
   } catch (err) {
+    // A streaming route may already have sent its SSE headers:
+    // never try to answer with JSON then (Node throws on a
+    // second writeHead) — just end the stream.
+    if (res.headersSent) {
+      try { res.end(); } catch (e) { /* already closed */ }
+      return;
+    }
     if (err instanceof ApiError) return sendError(res, err.status, err.code, err.message);
     // Never leak stack traces, tokens or key material in a 500.
     process.stderr.write(`${new Date().toISOString()} agent error: ${err && err.message ? err.message : 'unknown'}\n`);

@@ -41,6 +41,23 @@ only client storage.
 - `users.db` holds GUI users, roles and permissions; `audit.db`
   holds the audit log (`audit_log` table). The two databases stay
   separate; the audit log is NOT a plain file log.
+- **Audit-log viewer (0.2.16):** `GET /api/v1/audit` reads
+  `audit.db` read-only (`audit:read`, superadmin only) and the
+  `/audit` page shows the stored `client` column as-is. The
+  `client` column never contains token material — the token
+  fingerprint (5th argument of `audit()`) only ever goes to the
+  agent's stderr line, never into the database.
+- **Live console streaming (0.2.16):** `GET /api/v1/logs/stream`
+  (`server:logs`, same permission as the Server Logs tab) pipes
+  `journalctl -f` output as SSE. Every streamed line is
+  sanitised by the agent before it leaves the process: lines
+  containing `PrivateKey` are dropped, and
+  `password|passwd|secret|token|privatekey` key=value pairs are
+  redacted to `key=***`. The `actor=` fingerprint is a hash
+  prefix, not a secret, and is kept. The journalctl child is
+  killed on client disconnect, so a stream never outlives its
+  viewer; a reverse proxy must not buffer the endpoint
+  (`proxy_buffering off`).
 - Both files are mode 600. `users.db` holds scrypt password
   hashes (never plaintext) — treat it like a credential store.
   Back up both only to trusted storage.
@@ -58,7 +75,10 @@ only client storage.
   0.2.5 there was no migration at all (`CREATE TABLE IF NOT
   EXISTS` only), so a database created by 0.1.0 would silently
   keep the old schema. Future columns go in the same place —
-  never drop or rewrite data. **The migration runs at agent
+  never drop or rewrite data. The per-user `language` / `theme`
+  columns (0.2.16) were added this way: display preferences
+  only, no secrets, validated against allowlists (`''`/de/en/ru
+  and `''`/light/dark/auto) before they are stored. **The migration runs at agent
   startup and on every user read** (0.2.14): before 0.2.14 it
   ran only on write paths, so after the 0.2.13 upgrade every
   login failed with `no such column: totp_secret` and nothing
@@ -162,7 +182,12 @@ compromised.
   `clients:export`, `server:read`, `server:start`, `server:stop`,
   `server:restart`, `server:logs`, `server:sync`, `server:doctor`,
   `settings:read`, `settings:write`, `sessions:read`,
-  `sessions:revoke`.
+  `sessions:revoke`, `audit:read` (0.2.16 — the list actually
+  had 27 before it; the docs said 28 since 0.2.13, which was
+  wrong: `two-factor:update` was the 27th, not the 28th).
+  `audit:read` guards the audit-log viewer (`GET /api/v1/audit`,
+  superadmin only) and is listed explicitly in the superadmin
+  role map, even though superadmin has `*` anyway.
 - Standard roles (the only four seeded by default):
   `user` (log in, see the dashboard, manage only their own
   account), `manager` (everything `user` has, plus `users:*` and

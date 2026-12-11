@@ -1,6 +1,11 @@
 import { Navigate, Route, Routes, useLocation } from "react-router";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { AuthProvider, useAuth } from "./lib/auth";
+import { api } from "./lib/api";
+import { changeLanguage } from "./lib/i18n";
+import { applyThemeMode, readStoredTheme } from "./lib/theme";
+import { readStoredLanguage, resolveLanguage, resolveTheme } from "./lib/preferences";
 import { can } from "./lib/permissions";
 import { ToastProvider, ToastViewport } from "./components/Toast";
 import { Layout } from "./components/Layout";
@@ -15,6 +20,7 @@ import { SettingsPage } from "./pages/Settings";
 import { UsersPage } from "./pages/Users";
 import { AccountPage } from "./pages/Account";
 import { SecurityPage } from "./pages/Security";
+import { AuditPage } from "./pages/Audit";
 import { Spinner } from "./components/ui/spinner";
 import type { ReactNode } from "react";
 
@@ -60,10 +66,94 @@ function RequirePermission({ permission, children }: { permission: string; child
   return <>{children}</>;
 }
 
+// PreferencesApplier (0.2.16): applies the logged-in user's
+// stored language/theme, once the auth state is known. It
+// renders nothing.
+//
+// Resolution (see lib/preferences.ts): user value wins, else
+// the app default (APP_LANGUAGE / APP_THEME from /api/branding),
+// else en / light. The pre-login pages are NOT handled here —
+// Login / ForgotPassword apply the app defaults from their own
+// branding fetch, so this effect only runs while a user is
+// logged in.
+//
+// One-time adoption: a user who stored wg-lang / wg-theme in
+// the browser under an older version (when both lived only in
+// localStorage) and has no server value yet gets that local
+// value adopted into their user record — exactly once per
+// login, and only when the server value is empty. An existing
+// server value is NEVER overwritten with a local one, and the
+// resolved values are never mirrored back into localStorage:
+// mirroring would re-adopt on the next login and silently turn
+// "follow the app default" into a frozen personal value.
+function PreferencesApplier() {
+  const { user, loading } = useAuth();
+  const adoptedFor = useRef<string | null>(null);
+  const themeCleanup = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (loading || !user) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const [account, branding] = await Promise.all([api.account(), api.branding()]);
+        if (!alive) return;
+        let language = account.language || "";
+        let theme = account.theme || "";
+        // One-time adoption (see the comment above). The guard
+        // is only marked AFTER the attempt: a failed adoption
+        // retries on the next run, a successful one finds the
+        // server value set and becomes a no-op.
+        if (adoptedFor.current !== account.username) {
+          const adopt: { language?: string; theme?: string } = {};
+          if (!language) {
+            const stored = readStoredLanguage();
+            if (stored) adopt.language = stored;
+          }
+          if (!theme) {
+            const stored = readStoredTheme();
+            if (stored) adopt.theme = stored;
+          }
+          if (Object.keys(adopt).length > 0) {
+            try {
+              const saved = await api.updatePreferences(adopt);
+              if (!alive) return;
+              language = saved.language || "";
+              theme = saved.theme || "";
+            } catch {
+              // Adoption is best effort: the stored local value
+              // is still applied for this session below, and the
+              // next run retries the adoption.
+              if (adopt.language) language = adopt.language;
+              if (adopt.theme) theme = adopt.theme;
+            }
+          }
+          adoptedFor.current = account.username;
+        }
+        await changeLanguage(resolveLanguage(language, branding.app_language), { persist: false });
+        themeCleanup.current?.();
+        themeCleanup.current = applyThemeMode(resolveTheme(theme, branding.app_theme));
+      } catch {
+        // Preferences are best effort: a failed fetch must never
+        // block the app — the page stays in the default language
+        // and theme until the next navigation.
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [user, loading]);
+
+  useEffect(() => () => themeCleanup.current?.(), []);
+
+  return null;
+}
+
 export function App() {
   return (
     <ToastProvider>
       <AuthProvider>
+        <PreferencesApplier />
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
@@ -143,6 +233,14 @@ export function App() {
               element={
                 <RequirePermission permission="account:read">
                   <SecurityPage />
+                </RequirePermission>
+              }
+            />
+            <Route
+              path="/audit"
+              element={
+                <RequirePermission permission="audit:read">
+                  <AuditPage />
                 </RequirePermission>
               }
             />

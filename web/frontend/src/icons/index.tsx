@@ -22,3 +22,4 @@ export { KeyIcon } from "./key";
 export { TrashIcon } from "./trash";
 export { EyeIcon } from "./eye";
 export { ShieldIcon } from "./shield";
+export { ListIcon } from "./list";

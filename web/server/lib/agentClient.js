@@ -81,4 +81,70 @@ async function agentHealth(config) {
   }
 }
 
-module.exports = { AgentError, callAgent, agentHealth };
+// streamAgent(config, agentToken, sessionUser, path, req, res):
+// proxy one agent SSE stream to the browser (Live-Konsole,
+// 0.2.16). Unlike callAgent this has NO timeout and does NOT
+// buffer JSON: the upstream body is piped chunk by chunk to the
+// Express response. The caller must have validated the query
+// parameters and checked the permission first. When the browser
+// disconnects (tab closed, Pause pressed), the fetch is aborted
+// — the agent then kills its journalctl child, so a stream never
+// outlives its viewer. Errors BEFORE the first byte are answered
+// as JSON with the upstream status; once streaming, an upstream
+// failure just ends the stream.
+async function streamAgent(config, agentToken, sessionUser, path, req, res) {
+  const headers = {
+    Authorization: `Bearer ${agentToken}`,
+  };
+  if (sessionUser) {
+    const secret = loadIdentitySecret(config);
+    if (!secret) {
+      throw new AgentError(503, 'identity_unavailable', 'Identity signing is unavailable.');
+    }
+    headers['X-Agent-Identity'] = signIdentity(secret, {
+      id: sessionUser.uid,
+      username: sessionUser.username,
+      role: sessionUser.role,
+    });
+  }
+  const ctrl = new AbortController();
+  req.on('close', () => ctrl.abort());
+  let upstream;
+  try {
+    upstream = await fetch(`${config.AGENT_URL}${path}`, {
+      headers,
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    if (!res.headersSent) {
+      res.status(502).json({ error: 'agent_unavailable', message: 'The privileged agent is not reachable.' });
+    }
+    return;
+  }
+  if (!upstream.ok) {
+    let data = null;
+    try { data = await upstream.json(); } catch (e) { /* not JSON */ }
+    if (!res.headersSent) {
+      res.status(upstream.status).json({
+        error: (data && data.error) || 'agent_error',
+        message: (data && data.message) || 'Agent request failed.',
+      });
+    }
+    return;
+  }
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  try {
+    for await (const chunk of upstream.body) {
+      if (res.writableEnded) break;
+      res.write(Buffer.from(chunk));
+    }
+  } catch (e) { /* aborted or upstream died — just end */ }
+  try { res.end(); } catch (e) { /* already closed */ }
+}
+
+module.exports = { AgentError, callAgent, agentHealth, streamAgent };

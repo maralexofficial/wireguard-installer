@@ -4,6 +4,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.16] - 2026-12-11
+
+### Audit-Log-Seite (GUI viewer for the existing audit data)
+
+The data has existed since the beginning — `agent/lib/audit.js` writes every mutating action to `audit.db` (`audit_log`: id, action, client, detail, created_at) — but there was no API endpoint and no GUI page. The gap is closed now.
+
+- **New page `/audit` (superadmin only):** real table (mobile-first, horizontally scrollable — never cards), columns Zeit / Akteur / Aktion / Details, filters (action dropdown with exactly the actions the backend reports, free-text search over actor/details, from/to dates), per-page 25/50/100, pagination. Sidebar entry in the admin group, visible only with the new `audit:read` permission.
+- **Agent:** `GET /api/v1/audit` (`audit:read`, Dual-Check as usual). Reads `audit.db` read-only via the sqlite3 CLI, like the history reader. Pagination (`limit` default 50, clamped 1..200, `offset` ≥ 0) and filters are validated server-side: `action` must exactly match an action already in the table (the allowlist IS the data), dates must parse (from > to → 400), no SQL is ever built from raw client input. `created_at` is normalised to ISO — the table stores two formats (agent `'YYYY-MM-DD HH:MM:SS'` UTC, CLI ISO with `T`/`Z`) and range comparisons normalise with `REPLACE()`.
+- **Display rule:** the stored `client` column is shown as-is; it contains no token material — the token fingerprint (5th argument of `audit()`) only ever goes to the agent's stderr line, never into the database (verified in `agent/lib/audit.js`).
+- **Permission:** new canonical permission `audit:read` (28th — the list actually had 27 before it; the old "28" in the docs was wrong). Granted explicitly to superadmin in the role map (superadmin has `*` anyway; the explicit row makes it show in seeded `role_permissions` rows and role listings). Documented in `docs/SECURITY.md`.
+
+### Live-Konsole (SSE live tail of the services)
+
+Alex (2026-12-11): a real live view of `wireguard-gui` + `wireguard-agent` as a running stream, with level filter and pause — so the next EACCES crash is visible in the GUI instead of needing journalctl.
+
+- **New "Live-Konsole" tab on the Server page** (persists via `?tab=` like the other tabs): service selector (both / GUI / Agent / wg-quick), level filter (all 8 syslog levels, default info), Pause/Fortsetzen, auto-scroll toggle (on by default; scrolling up pauses it until scrolled back to the bottom), Clear, 500-line cap (oldest lines dropped), connection badge (Verbunden / Getrennt / Beendet). Monospace scrollable view, mobile-first.
+- **Agent:** `GET /api/v1/logs/stream` spawns `journalctl -f -u wireguard-gui -u wireguard-agent` (and `wg-quick@<iface>` when requested — the unit name comes from `config.WG_IF`, no invented names), with a ~100-line backlog on connect and a 25 s heartbeat. The journalctl child is killed on client disconnect (no orphaned processes); the per-client buffer is bounded. Level filter is `journalctl -p` against the syslog allowlist. Every streamed line is sanitised: lines containing `PrivateKey` are dropped, `password|passwd|secret|token|privatekey` key=value pairs are redacted to `key=***` (the `actor=` fingerprint is a hash prefix, not a secret, and is kept).
+- **Express:** SSE proxy with cookie auth + the SAME permission the Server Logs tab uses (`server:logs` — no new permission). No timeout, chunks piped through, fetch aborted on browser disconnect.
+- **Reconnect:** `EventSource` reconnects automatically after a drop; the badge shows the state. A reverse proxy in front of the GUI must not buffer this endpoint (`proxy_buffering off`) — see `docs/GUI.md`.
+- **Not tested live:** the SSE stream itself was never run against a real journal in this build (no systemd journal in the sandbox) — the argument construction, query validation and line sanitising are unit-tested; the live stream is verified on node1 after deployment.
+
+### Tabs restyled to pills (responsive)
+
+Alex (2026-12-11 02:07–02:08 CET) did not like the underline tabs. The shared `Tabs` component is now pill-style: each tab is a rounded-full button, the active pill filled brand-500 with white text, inactive pills on a subtle muted background with gray text and a visible hover state, readable in light and dark themes. Same component API (no caller changes), same aria roles. Responsive: on wide screens the pills sit side by side in a row (wrapping, so a long tab list never gets cut off or forces page-level sideways scrolling); on a phone they stack vertically, each pill full width. All tabbed pages get the new look at once (Settings, Account, Security, Server — including the new Live-Konsole tab). The 390px phone check is owed live on Alex's phone after deployment.
+
+### Language and theme: user preference vs app default (symmetric model)
+
+Alex (2026-12-11 02:13–02:16 CET) found that Account > Appearance > Language and Settings > General > Language were THE SAME control — they are now two different things, and theme follows the same model as language.
+
+- **USER language/theme:** per-user, stored with the user data in `users.db` (`language` / `theme` columns, added by migration — old rows gain them, '' = app default). Edited on Account > Appearance ("Deine Sprache" / "Dein Theme", each with an "App-Sprache" / "App-Theme" option). The hints say they apply only to this user's own account. Saved server-side through the own-account update path (agent validates against allowlists; no special permission beyond being logged in, for one's own prefs; Dual-Check as usual).
+- **APP defaults:** new `installer.conf` keys `APP_LANGUAGE` (default `en`, de/en/ru) and `APP_THEME` (default `light`, light/dark/auto), superadmin only via the settings API. `APP_LANGUAGE` lives on Settings > General ("Standard-Sprache der App"), `APP_THEME` on Settings > Appearance ("Standard-Theme der App"). The hints say they are the app-wide default, NOT per-user (login page + users without their own setting).
+- **Resolution order (same for both):** logged in → user value, else app default when the user chose app/empty; before login (login page) → app default; final fallback en / light. The unauthenticated `GET /api/branding` now also returns `app_language` + `app_theme` (app title + logo as before, nothing sensitive).
+- **One-time adoption:** a user with a stored `wg-lang` / `wg-theme` in the browser and no server value yet gets the local value adopted into their user record on the first login after 0.2.16. An existing server value is never overwritten with a local one. `localStorage` is then only the adoption source — it is NOT the pre-login fallback anymore, and resolved values are deliberately NOT mirrored back into it (mirroring would re-adopt on the next login and silently turn "follow the app default" into a frozen personal value).
+- **LanguageSwitcher:** kept only on the login / forgot-password pages as a temporary pre-login choice — it changes the language in memory and never persists (persist={false}). The theme toggle on the login page is likewise temporary (local state only).
+
 ## [0.2.15] - 2026-12-11
 
 ### Settings save broke the GUI's read access to installer.conf (TRUST_PROXY "not sticking" + restart leaving the GUI down)

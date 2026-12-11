@@ -11,7 +11,11 @@
 // one; German and Russian are available in the switcher. English
 // is also the fallback for missing keys. Russian exists as a third
 // language; see docs/GUI.md for its coverage note.
-// The choice is persisted in localStorage ("wg-lang").
+// The choice is persisted in localStorage ("wg-lang") — but only
+// as the one-time adoption source (0.2.16, see preferences.ts):
+// the server-stored user language wins, the app default
+// (APP_LANGUAGE) is the pre-login language, and a temporary
+// pre-login choice (persist: false) never touches storage.
 //
 // Adding a language: create src/locales/<code>/ with one JSON
 // file per namespace, add it to SUPPORTED_LANGUAGES in
@@ -26,7 +30,7 @@ import { SUPPORTED_LANGUAGES, type LanguageCode } from "./languages";
 export { SUPPORTED_LANGUAGES } from "./languages";
 export type { LanguageCode } from "./languages";
 
-export const NAMESPACES = ["common", "auth", "dashboard", "clients", "server", "settings", "users", "account", "security"] as const;
+export const NAMESPACES = ["common", "auth", "dashboard", "clients", "server", "settings", "users", "account", "security", "audit"] as const;
 
 const STORAGE_KEY = "wg-lang";
 export const DEFAULT_LANGUAGE: LanguageCode = "en";
@@ -41,11 +45,18 @@ export function storedLanguage(): LanguageCode {
   return DEFAULT_LANGUAGE;
 }
 
-export async function changeLanguage(code: LanguageCode): Promise<void> {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, code);
-  } catch {
-    // Persistence is best effort; the language still changes.
+export async function changeLanguage(code: LanguageCode, opts?: { persist?: boolean }): Promise<void> {
+  // persist: false = temporary choice only (login /
+  // forgot-password page): the language changes in memory, but
+  // nothing is written to localStorage — a pre-login choice
+  // must not become the user's stored language, and localStorage
+  // is only the one-time adoption source (see preferences.ts).
+  if (opts?.persist !== false) {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, code);
+    } catch {
+      // Persistence is best effort; the language still changes.
+    }
   }
   document.documentElement.lang = code;
   await i18n.changeLanguage(code);

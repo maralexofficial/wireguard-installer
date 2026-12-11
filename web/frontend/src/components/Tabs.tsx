@@ -1,10 +1,14 @@
-// Tabs: the shared tab bar (Settings, Server), in TailAdmin
-// style — underline tabs, the active tab in brand-500 text with
-// a brand-500 bottom border, inactive tabs gray. The bar scrolls
-// horizontally (no-scrollbar) so it works at phone width: tab
-// labels never wrap and never get cut off, the page itself
-// never scrolls sideways. Only one tab's content is rendered
-// by the caller at a time.
+// Tabs: the shared tab bar (Settings, Account, Security,
+// Server), in TailAdmin style — PILL tabs (0.2.16, Alex
+// 2026-12-11: the underline tabs looked dated). Each tab is a
+// rounded-full button: the active pill is filled brand-500 with
+// white text, inactive pills are a subtle muted background with
+// gray text and a visible hover state, in light and dark themes.
+// Responsive: on wide screens the pills sit side by side in a
+// row (wrapping, so a long tab list never gets cut off or forces
+// page-level sideways scrolling); on a phone the pills stack
+// vertically, each full width. Only one tab's content is
+// rendered by the caller at a time.
 export interface TabItem {
   id: string;
   label: string;
@@ -25,7 +29,7 @@ export function Tabs({
     <div
       role="tablist"
       aria-label={label}
-      className="no-scrollbar mb-4 flex gap-1 overflow-x-auto border-b border-gray-200 dark:border-gray-800"
+      className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center"
     >
       {tabs.map((tab) => {
         const selected = tab.id === active;
@@ -36,10 +40,10 @@ export function Tabs({
             role="tab"
             aria-selected={selected}
             onClick={() => onChange(tab.id)}
-            className={`border-b-2 px-3 py-2 text-sm font-medium whitespace-nowrap ${
+            className={`w-full rounded-full px-4 py-2 text-center text-sm font-medium whitespace-nowrap sm:w-auto ${
               selected
-                ? "border-brand-500 text-brand-500"
-                : "border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
+                ? "bg-brand-500 text-white shadow-sm"
+                : "bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
             }`}
           >
             {tab.label}

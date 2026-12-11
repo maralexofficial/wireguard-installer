@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api, formatDateTime, ApiError, isValidEmail, isValidUsername, type Account } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { useTheme, type ThemeMode } from "../lib/theme";
+import { changeLanguage } from "../lib/i18n";
+import { SUPPORTED_LANGUAGES, languageLabel } from "../lib/languages";
+import { resolveLanguage, resolveTheme } from "../lib/preferences";
+import { applyThemeMode } from "../lib/theme";
 import { PageHeader } from "../components/Layout";
-import { LanguageSwitcher } from "../components/LanguageSwitcher";
 import { Tabs, type TabItem } from "../components/Tabs";
 import { usePersistentTab } from "../lib/usePersistentTab";
 import { useToast } from "../components/Toast";
@@ -35,7 +37,6 @@ export function AccountPage() {
   const { t: tc, i18n } = useTranslation("common");
   const toast = useToast();
   const { refresh } = useAuth();
-  const { mode, setMode } = useTheme();
   const [account, setAccount] = useState<Account | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [username, setUsername] = useState("");
@@ -44,6 +45,15 @@ export function AccountPage() {
   const [usernameBusy, setUsernameBusy] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const [emailBusy, setEmailBusy] = useState(false);
+  // Own language + theme (0.2.16): stored with the user in
+  // users.db, '' = "use the app default" (APP_LANGUAGE /
+  // APP_THEME). appLanguage/appTheme are the defaults the
+  // selects resolve against — fetched with the account.
+  const [language, setLanguage] = useState("");
+  const [theme, setTheme] = useState("");
+  const [appLanguage, setAppLanguage] = useState("en");
+  const [appTheme, setAppTheme] = useState("light");
+  const [prefsBusy, setPrefsBusy] = useState(false);
   // The active tab lives in the URL (?tab=, usePersistentTab):
   // a reload keeps the tab, and the ?tab= deep link from the
   // dashboard security alert (/account?tab=email, 0.2.11) keeps
@@ -61,11 +71,15 @@ export function AccountPage() {
 
   const load = useCallback(async () => {
     try {
-      const a = await api.account();
+      const [a, b] = await Promise.all([api.account(), api.branding()]);
       setAccount(a);
       setUsername(a.username);
       setDisplayName(a.display_name || "");
       setEmail(a.email);
+      setLanguage(a.language || "");
+      setTheme(a.theme || "");
+      setAppLanguage(b.app_language || "en");
+      setAppTheme(b.app_theme || "light");
     } catch (e) {
       setError(e instanceof Error ? e.message : t("loadingFailed"));
     }
@@ -78,12 +92,40 @@ export function AccountPage() {
   // themeLabel: the select trigger text for a theme mode. Same
   // Base UI defect as the role/language selects: a bare
   // SelectValue falls back to the raw value when the popup is
-  // closed, so the label is resolved explicitly.
+  // closed, so the label is resolved explicitly. '' is the
+  // "App-Theme" option (follow the app default).
   function themeLabel(value: string | null | undefined): string {
+    if (value === "") return t("appearance.theme.appDefault");
     if (value === "light") return t("appearance.theme.light");
     if (value === "dark") return t("appearance.theme.dark");
     if (value === "auto") return t("appearance.theme.auto");
     return "";
+  }
+
+  // languageLabelValue: same pattern for the language select —
+  // '' is the "App-Sprache" option (follow the app default).
+  function languageLabelValue(value: string | null | undefined): string {
+    if (value === "") return t("appearance.language.appDefault");
+    return languageLabel(value);
+  }
+
+  async function onSaveAppearance(e: FormEvent) {
+    e.preventDefault();
+    setPrefsBusy(true);
+    try {
+      const saved = await api.updatePreferences({ language, theme });
+      setLanguage(saved.language || "");
+      setTheme(saved.theme || "");
+      // Apply immediately, resolved against the app defaults:
+      // the new language/theme take effect without a reload.
+      await changeLanguage(resolveLanguage(saved.language, appLanguage), { persist: false });
+      applyThemeMode(resolveTheme(saved.theme, appTheme));
+      toast.success(t("appearance.saved"));
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : t("appearance.failed"));
+    } finally {
+      setPrefsBusy(false);
+    }
   }
 
   async function onSaveUsername(e: FormEvent) {
@@ -248,27 +290,45 @@ export function AccountPage() {
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <p className="text-sm text-gray-500 dark:text-gray-400">{t("appearance.description")}</p>
-            <Field>
-              <FieldLabel htmlFor="theme">{t("appearance.theme.label")}</FieldLabel>
-              <Select value={mode} onValueChange={(v) => setMode((v ?? "light") as ThemeMode)}>
-                <SelectTrigger id="theme">
-                  <SelectValue>{(value: string | null) => themeLabel(value ?? mode)}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="light">{t("appearance.theme.light")}</SelectItem>
-                  <SelectItem value="dark">{t("appearance.theme.dark")}</SelectItem>
-                  <SelectItem value="auto">{t("appearance.theme.auto")}</SelectItem>
-                </SelectContent>
-              </Select>
-              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("appearance.theme.hint")}</p>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="language">{t("appearance.language.label")}</FieldLabel>
+            <form onSubmit={onSaveAppearance} className="flex flex-col gap-4">
+              <Field>
+                <FieldLabel htmlFor="theme">{t("appearance.theme.label")}</FieldLabel>
+                <Select value={theme} onValueChange={(v) => setTheme(v ?? "")}>
+                  <SelectTrigger id="theme">
+                    <SelectValue>{(value: string | null) => themeLabel(value ?? theme)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="">{t("appearance.theme.appDefault")}</SelectItem>
+                    <SelectItem value="light">{t("appearance.theme.light")}</SelectItem>
+                    <SelectItem value="dark">{t("appearance.theme.dark")}</SelectItem>
+                    <SelectItem value="auto">{t("appearance.theme.auto")}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("appearance.theme.hint")}</p>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="language">{t("appearance.language.label")}</FieldLabel>
+                <Select value={language} onValueChange={(v) => setLanguage(v ?? "")}>
+                  <SelectTrigger id="language">
+                    <SelectValue>{(value: string | null) => languageLabelValue(value ?? language)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="">{t("appearance.language.appDefault")}</SelectItem>
+                    {SUPPORTED_LANGUAGES.map((lang) => (
+                      <SelectItem key={lang.code} value={lang.code}>
+                        {lang.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("appearance.language.hint")}</p>
+              </Field>
               <div>
-                <LanguageSwitcher />
+                <Button type="submit" disabled={prefsBusy}>
+                  {prefsBusy ? t("appearance.saving") : t("appearance.submit")}
+                </Button>
               </div>
-              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t("appearance.language.hint")}</p>
-            </Field>
+            </form>
           </CardContent>
         </Card>
       )}

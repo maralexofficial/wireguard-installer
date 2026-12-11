@@ -156,7 +156,10 @@ Canonical permissions (28): `auth:login`, `dashboard:read`,
 `clients:create`, `clients:delete`, `clients:export`,
 `server:read`, `server:start`, `server:stop`, `server:restart`,
 `server:logs`, `server:sync`, `server:doctor`, `settings:read`,
-`settings:write`, `sessions:read`, `sessions:revoke`.
+`settings:write`, `sessions:read`, `sessions:revoke`,
+`audit:read` (0.2.16 — the list actually had 27 before it; the
+docs said 28 since 0.2.13, which was wrong: `two-factor:update`
+was the 27th, not the 28th).
 Consequence, by design: `clients:*` is held
 by manager and superadmin only; `settings:*` by superadmin
 only. `sessions:*` is held by every role, but the scope is
@@ -255,8 +258,8 @@ agent token **and** a signed identity with the listed permission.
 | `POST /api/v1/settings/smtp-password` | `settings:write` | `{ password }` → `{ password_set }`. Stores the password in `<base>/smtp-password` (mode 600); an empty password deletes the file. Never returns the value. |
 | `POST /api/v1/settings/test-email` | `settings:write` | `{ to? }` → `{ sent: true, to }`. Sends a test mail to the superadmin's own e-mail (or `to`). Rate-limited: 5 per user per 10 minutes. |
 | `GET /api/v1/dashboard` | `dashboard:read` | Read-only status summary (server state, client counts, recent clients, doctor issues). No private keys. |
-| `GET /api/v1/account` | `account:read` | Own profile only (identity user). Includes `twofa_enabled`, `twofa_required` (whether the policy requires 2FA for this user) and `twofa_backup_codes_left`. |
-| `PATCH /api/v1/account/profile` | `profile:update` | `{ display_name }` — own account only. |
+| `GET /api/v1/account` | `account:read` | Own profile only (identity user). Includes `twofa_enabled`, `twofa_required` (whether the policy requires 2FA for this user), `twofa_backup_codes_left`, and the per-user preferences `language` / `theme` (0.2.16, `''` = app default). |
+| `PATCH /api/v1/account/profile` | `profile:update` | `{ display_name?, language?, theme? }` — own account only. At least one field; a field that is not sent is left alone. `language` must be `''` (app default) or `de`/`en`/`ru`; `theme` must be `''` or `light`/`dark`/`auto`. |
 | `PATCH /api/v1/account/username` | `profile:update` | `{ username }` — own account only. Same validation as on creation, unique across users. The `is_master` flag follows the row, never the name. The caller's identity token is bound to the old username — other sessions of the renamed user fail closed on their next agent call. |
 | `PATCH /api/v1/account/email` | `email:update` | `{ email }` — own account only, validated, unique, never empty. Also allowed while a first-login change is pending. |
 | `POST /api/v1/auth/reset-password` | — | `{ username, reset_token, new_password }` → `{ password_reset: true }`. Single use, 1 h expiry. |
@@ -270,6 +273,8 @@ agent token **and** a signed identity with the listed permission.
 | `POST /api/v1/server/stop` | `server:stop` | → `{ server: "stop", ok: true }`. |
 | `POST /api/v1/server/restart` | `server:restart` | Body `{ "confirm": "YES" }` required. |
 | `GET /api/v1/logs?lines=N` | `server:logs` | Last N lines of `journalctl -u wg-quick@<if>` (N clamped 1–500, default 100). |
+| `GET /api/v1/logs/stream?services=gui,agent&level=info&backlog=100` | `server:logs` | SSE live tail (0.2.16): spawns `journalctl -f` for the requested units (`gui` → `wireguard-gui`, `agent` → `wireguard-agent`, `wg-quick` → `wg-quick@<if>`), replays the last `backlog` lines (default 100, clamped 1–500), then streams new lines as SSE events with a 25 s heartbeat. `level` is a syslog level for `journalctl -p` (default `info`). The child is killed on client disconnect; every line is sanitised before streaming (lines with `PrivateKey` dropped, `password|passwd|secret|token|privatekey` key=value pairs redacted to `key=***`). |
+| `GET /api/v1/audit?limit=50&offset=0&action=&search=&from=&to=` | `audit:read` | Audit-log reader (0.2.16): `{ entries: [{ id, action, client, detail, created_at }], total, actions }` from `audit.db`, newest first (by id). `limit` clamped 1–200 (default 50), `offset` ≥ 0; `action` must exactly match an action already in the table; `search` matches client/detail (LIKE wildcards escaped); `from`/`to` must parse as dates (from > to → 400). `created_at` is normalised to ISO. |
 | `POST /api/v1/sync` | `server:sync` | Regenerates `wg0.conf` from storage → `{ synced: true }`. |
 | `GET /api/v1/doctor` | `server:doctor` | `{ ok, issues }` (same as `wireguard doctor`). |
 | `GET /api/v1/users` | `users:read` | `{ users: [{ username, role, must_change_password, created_at, last_login_at, email, display_name }] }`. |

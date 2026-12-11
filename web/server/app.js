@@ -11,6 +11,7 @@ const { clientsRouter } = require('./routes/clients');
 const { serverRouter } = require('./routes/server');
 const { usersRouter } = require('./routes/users');
 const { settingsRouter } = require('./routes/settings');
+const { auditRouter } = require('./routes/audit');
 const { parseConfigFile, DEFAULTS } = require('./lib/config');
 
 function createApp(config, agentToken, sessionSecret) {
@@ -28,9 +29,13 @@ function createApp(config, agentToken, sessionSecret) {
   app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 
   // Branding for the login page (no session yet): the app title
-  // and logo URL. Public — it carries no secrets, only the
-  // display name and the logo. Re-read from installer.conf on
-  // every request, so a settings change shows without a backend
+  // and logo URL, plus the app defaults for language + theme
+  // (0.2.16: APP_LANGUAGE / APP_THEME — the login page renders
+  // in the app default until someone logs in, and a user with
+  // no own preference falls back to them too). Public — it
+  // carries no secrets, only the display name, the logo and
+  // the two defaults. Re-read from installer.conf on every
+  // request, so a settings change shows without a backend
   // restart (the logo URL is validated as an http(s) URL by the
   // agent when it is saved; an empty value means "no logo").
   app.get('/api/branding', (req, res) => {
@@ -38,6 +43,8 @@ function createApp(config, agentToken, sessionSecret) {
     return res.json({
       app_title: file.APP_TITLE || DEFAULTS.APP_TITLE || 'WireGuard Installer',
       app_logo_url: file.APP_LOGO_URL || '',
+      app_language: file.APP_LANGUAGE || DEFAULTS.APP_LANGUAGE || 'en',
+      app_theme: file.APP_THEME || DEFAULTS.APP_THEME || 'light',
     });
   });
 
@@ -47,6 +54,7 @@ function createApp(config, agentToken, sessionSecret) {
   app.use('/api/server', serverRouter(config, agentToken, sessionSecret));
   app.use('/api/users', usersRouter(config, agentToken, sessionSecret));
   app.use('/api/settings', settingsRouter(config, agentToken, sessionSecret));
+  app.use('/api/audit', auditRouter(config, agentToken, sessionSecret));
 
   // The React build, when installed (production). In development
   // the Vite dev server serves the app and proxies /api here.

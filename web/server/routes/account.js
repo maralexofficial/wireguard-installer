@@ -38,12 +38,29 @@ function accountRouter(config, agentToken, sessionSecret) {
   });
 
   router.patch('/profile', requirePermission('profile:update'), async (req, res) => {
-    const { display_name } = req.body || {};
+    const { display_name, language, theme } = req.body || {};
     if (display_name !== undefined && display_name !== null && (typeof display_name !== 'string' || display_name.length > 64)) {
       return res.status(400).json({ error: 'invalid_request', message: 'Invalid display name (1-64 characters).' });
     }
+    // Per-user preferences (0.2.16): language ('' = app default,
+    // else de/en/ru) and theme ('' = app default, else
+    // light/dark/auto). Validated here first (UX/early 400) and
+    // again by the agent (authoritative, Dual-Check).
+    if (language !== undefined && !['', 'de', 'en', 'ru'].includes(language)) {
+      return res.status(400).json({ error: 'invalid_request', message: 'Invalid language (expected empty, de, en or ru).' });
+    }
+    if (theme !== undefined && !['', 'light', 'dark', 'auto'].includes(theme)) {
+      return res.status(400).json({ error: 'invalid_request', message: 'Invalid theme (expected empty, light, dark or auto).' });
+    }
     try {
-      const data = await callAgent(config, agentToken, req.user, 'PATCH', '/api/v1/account/profile', { display_name: display_name === undefined ? null : display_name });
+      // Only the fields the caller sent are forwarded — a
+      // prefs-only save must NOT clear the display name (the
+      // agent leaves every field alone that is not given).
+      const body = {};
+      if (display_name !== undefined) body.display_name = display_name;
+      if (language !== undefined) body.language = language;
+      if (theme !== undefined) body.theme = theme;
+      const data = await callAgent(config, agentToken, req.user, 'PATCH', '/api/v1/account/profile', body);
       return res.json(data);
     } catch (e) {
       return forwardError(res, e);

@@ -92,6 +92,10 @@ export interface Account {
   twofa_enabled: boolean;
   twofa_required: boolean;
   twofa_backup_codes_left: number;
+  // Per-user preferences (0.2.16, from the agent): '' means
+  // "use the app default" (APP_LANGUAGE / APP_THEME).
+  language: string;
+  theme: string;
 }
 
 export interface GuiSession {
@@ -105,6 +109,25 @@ export interface GuiSession {
   last_seen_at: string;
   expires_at: string;
   current: boolean;
+}
+
+// Audit log entry (0.2.16): one row of audit.db's audit_log
+// table. `client` is shown as-is (peer name, username, or
+// empty); it never contains token material — the token
+// fingerprint only ever goes to the agent's stderr line, never
+// into the database (see agent/lib/audit.js).
+export interface AuditEntry {
+  id: number;
+  action: string;
+  client: string;
+  detail: string;
+  created_at: string | null;
+}
+
+export interface AuditList {
+  entries: AuditEntry[];
+  total: number;
+  actions: string[];
 }
 
 export interface DashboardSummary {
@@ -267,10 +290,27 @@ export const api = {
   smtpConfigured: () => request<{ smtp_configured: boolean }>("/api/auth/smtp-configured"),
   account: () => request<Account>("/api/account"),
   updateProfile: (display_name: string | null) =>
-    request<{ username: string; email: string; display_name: string | null }>("/api/account/profile", {
-      method: "PATCH",
-      body: JSON.stringify({ display_name }),
-    }),
+    request<{ username: string; email: string; display_name: string | null; language: string; theme: string }>(
+      "/api/account/profile",
+      {
+        method: "PATCH",
+        body: JSON.stringify({ display_name }),
+      },
+    ),
+  // Save the own language/theme preferences (0.2.16): PATCH
+  // /api/account/profile with only the prefs fields — the
+  // backend leaves every field alone that is not sent, so a
+  // prefs save never clears the display name. Values are ''
+  // ("App-Sprache" / "App-Theme" = app default) or one of the
+  // allowlisted values; the agent validates them.
+  updatePreferences: (prefs: { language?: string; theme?: string }) =>
+    request<{ username: string; email: string; display_name: string | null; language: string; theme: string }>(
+      "/api/account/profile",
+      {
+        method: "PATCH",
+        body: JSON.stringify(prefs),
+      },
+    ),
   updateEmail: (email: string) =>
     request<{ username: string; email: string; display_name: string | null }>("/api/account/email", {
       method: "PATCH",
@@ -311,6 +351,29 @@ export const api = {
       body: JSON.stringify(action === "restart" ? { confirm: "YES" } : {}),
     }),
   serverLogs: (lines = 100) => request<{ interface: string; lines: string[] }>(`/api/server/logs?lines=${lines}`),
+  // Live console (0.2.16): SSE tail of the service journals.
+  // EventSource needs a plain URL (no custom headers — auth
+  // rides on the session cookie, same origin), so this returns
+  // the URL instead of fetching. `services` is gui, agent,
+  // wg-quick or a comma list; `level` is a syslog level.
+  serverLogsStreamUrl: (services: string, level: string, backlog = 100) =>
+    `/api/server/logs/stream?services=${encodeURIComponent(services)}&level=${encodeURIComponent(level)}&backlog=${backlog}`,
+
+  // Audit log (0.2.16): the agent's audit.db, paginated.
+  // `actions` in the response is the distinct action list from
+  // the table, so the filter dropdown offers exactly the actions
+  // that exist. Dates are ISO strings; the backend normalises
+  // the two stored created_at formats for comparison.
+  auditList: (params: { limit?: number; offset?: number; action?: string; search?: string; from?: string; to?: string }) => {
+    const q = new URLSearchParams();
+    if (params.limit !== undefined) q.set("limit", String(params.limit));
+    if (params.offset !== undefined) q.set("offset", String(params.offset));
+    if (params.action) q.set("action", params.action);
+    if (params.search) q.set("search", params.search);
+    if (params.from) q.set("from", params.from);
+    if (params.to) q.set("to", params.to);
+    return request<AuditList>(`/api/audit?${q.toString()}`);
+  },
   serverDoctor: () => request<{ ok: boolean; issues: string[] }>("/api/server/doctor"),
   serverSync: () => request<{ synced: boolean }>("/api/server/sync", { method: "POST" }),
 
@@ -362,9 +425,13 @@ export const api = {
 
   settings: () => request<Settings>("/api/settings"),
   // Branding for the login page (no session yet): the app title
-  // and logo URL. Public endpoint — no secrets, only display
-  // values, re-read from installer.conf on every request.
-  branding: () => request<{ app_title: string; app_logo_url: string }>("/api/branding"),
+  // and logo URL, plus the app defaults for language + theme
+  // (0.2.16: APP_LANGUAGE / APP_THEME — the login page renders
+  // in the app default until someone logs in). Public endpoint
+  // — no secrets, only display values, re-read from
+  // installer.conf on every request.
+  branding: () =>
+    request<{ app_title: string; app_logo_url: string; app_language: string; app_theme: string }>("/api/branding"),
   updateSettings: (settings: Record<string, string>) =>
     request<SettingsUpdateResult>("/api/settings", { method: "POST", body: JSON.stringify({ settings }) }),
   // The SMTP password lives in <base>/smtp-password (mode 600),

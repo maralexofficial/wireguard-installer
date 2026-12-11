@@ -43,7 +43,11 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     "server:sync",
     "server:doctor",
   ],
-  superadmin: ["*"],
+  // superadmin holds `*` (everything, including permissions
+  // invented later). `audit:read` (0.2.16) is listed explicitly
+  // too, like in agent/lib/permissions.js, so the permission
+  // shows up in role listings.
+  superadmin: ["*", "audit:read"],
 };
 
 export const STANDARD_ROLES = ["user", "manager", "developer", "superadmin"] as const;

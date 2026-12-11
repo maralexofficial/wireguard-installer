@@ -10,6 +10,7 @@ const path = require('path');
 const { runCli, runWgDump, runJournalctl } = require('./exec');
 const { validName, validPublicKey, requireConfirm } = require('./validate');
 const { audit } = require('./audit');
+const auditLog = require('./auditLog');
 const history = require('./history');
 
 class ApiError extends Error {
@@ -270,6 +271,21 @@ async function getLogs(ctx, query) {
   return { interface: config.WG_IF, lines: result.stdout.split('\n').filter((l) => l.length > 0) };
 }
 
+// getAuditLog: the audit-log reader (0.2.16). The query
+// validation lives in lib/auditLog.js; an invalid filter is a
+// 400 from there, never a half-built query here.
+async function getAuditLog(ctx, query) {
+  const { config } = ctx;
+  try {
+    return await auditLog.listAuditEntries(config, query);
+  } catch (err) {
+    if (err instanceof auditLog.ApiError) {
+      throw new ApiError(err.status, err.code, err.message);
+    }
+    throw new ApiError(500, 'audit_failed', 'Reading the audit log failed.');
+  }
+}
+
 async function syncConfig(ctx) {
   const { config } = ctx;
   const result = await runCli(['sync']);
@@ -297,6 +313,7 @@ module.exports = {
   serverShow,
   serverAction,
   getLogs,
+  getAuditLog,
   syncConfig,
   doctor,
 };

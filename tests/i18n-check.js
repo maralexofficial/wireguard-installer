@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 
 const LOCALES = path.join(__dirname, '..', 'web', 'frontend', 'src', 'locales');
-const NAMESPACES = ['common', 'auth', 'dashboard', 'clients', 'server', 'settings', 'users', 'account', 'security'];
+const NAMESPACES = ['common', 'auth', 'dashboard', 'clients', 'server', 'settings', 'users', 'account', 'security', 'audit'];
 const LANGS = ['de', 'en', 'ru'];
 
 function flatten(obj, prefix, out) {
