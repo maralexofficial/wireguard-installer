@@ -6,6 +6,7 @@ import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Tabs } from "../components/Tabs";
+import { usePersistentTab } from "../lib/usePersistentTab";
 import { DataTable, EmptyRow } from "../components/DataTable";
 import { parseLogLine } from "../lib/logparse";
 import { TableBody, TableCell, TableHeader, TableRow } from "../components/ui/table";
@@ -75,8 +76,12 @@ export function ServerPage() {
   // is gone — it duplicated the Details card and the per-peer
   // handshake/transfer on the Clients page. The server-show API
   // endpoint still returns the data (the CLI uses it); only the
-  // frontend stopped rendering the card.
-  const [tab, setTab] = useState<"details" | "logs">("details");
+  // frontend stopped rendering the card. The active tab lives in
+  // the URL (?tab=, usePersistentTab), so a reload keeps it.
+  const [tab, setTab] = usePersistentTab(
+    ["details", "logs"] as const,
+    "details",
+  );
 
   return (
     <div>

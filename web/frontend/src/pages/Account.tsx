@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, formatDateTime, ApiError, isValidEmail, isValidUsername, type Account } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -7,6 +6,7 @@ import { useTheme, type ThemeMode } from "../lib/theme";
 import { PageHeader } from "../components/Layout";
 import { LanguageSwitcher } from "../components/LanguageSwitcher";
 import { Tabs, type TabItem } from "../components/Tabs";
+import { usePersistentTab } from "../lib/usePersistentTab";
 import { useToast } from "../components/Toast";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
@@ -44,14 +44,14 @@ export function AccountPage() {
   const [usernameBusy, setUsernameBusy] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const [emailBusy, setEmailBusy] = useState(false);
-  // ?tab= deep link (0.2.11): the dashboard security alert links
-  // straight to the e-mail tab (/account?tab=email).
-  const [searchParams] = useSearchParams();
-  const [tab, setTab] = useState<AccountTab>("profile");
-  useEffect(() => {
-    const q = searchParams.get("tab");
-    if (q === "email" || q === "appearance") setTab(q);
-  }, [searchParams]);
+  // The active tab lives in the URL (?tab=, usePersistentTab):
+  // a reload keeps the tab, and the ?tab= deep link from the
+  // dashboard security alert (/account?tab=email, 0.2.11) keeps
+  // working — an unknown tab falls back to the profile tab.
+  const [tab, setTab] = usePersistentTab(
+    ["profile", "email", "appearance"] as const,
+    "profile",
+  );
 
   const ALL_TABS: TabItem[] = [
     { id: "profile", label: t("tabs.profile") },

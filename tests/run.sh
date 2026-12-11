@@ -1370,7 +1370,7 @@ test_cli_surface() {
     assert_contains "$out" "wireguard doctor" "cli: help lists doctor"
     assert_contains "$out" "wireguard migrate" "cli: help lists migrate"
     out="$(wg_cli --version 2>&1)"
-    assert_contains "$out" "wireguard-installer 0.2.14" "cli: version is 0.2.14"
+    assert_contains "$out" "wireguard-installer 0.2.15" "cli: version is 0.2.15"
     out="$(wg_cli migrate --help 2>&1)"
     assert_contains "$out" "wireguard migrate" "cli: migrate --help works without a config"
     assert_contains "$out" "--dry-run" "cli: migrate --help lists --dry-run"
@@ -3003,6 +3003,32 @@ test_settings_tabs() {
     assert_contains "$(cat "$ROOT/web/server/app.js")" "app.get('/api/branding'" "server: public branding endpoint exists"
 }
 
+# test_tabs_persist_in_url (0.2.15, Alex 2026-12-11): a page
+# reload reset every tabbed page to its first tab, because two
+# pages only read ?tab= once on mount and none of them wrote it
+# back. The active tab now lives in the URL (?tab=<id>) through
+# the shared usePersistentTab hook, on every tabbed page — a
+# reload keeps the tab, the URL is shareable, and an unknown or
+# permission-hidden tab id falls back to the default tab, never
+# a blank page.
+test_tabs_persist_in_url() {
+    local hook="$ROOT/web/frontend/src/lib/usePersistentTab.ts"
+    assert_file "$hook" "tabs: usePersistentTab hook exists"
+    assert_contains "$(cat "$hook")" "export function usePersistentTab" "tabs: hook is exported"
+    assert_contains "$(cat "$hook")" '"tab"' "tabs: tab lives in the ?tab= search param"
+    assert_contains "$(cat "$hook")" "replace: true" "tabs: tab changes replace the URL (no history spam)"
+    assert_contains "$(cat "$hook")" "defaultId" "tabs: unknown tab falls back to the default"
+    assert_contains "$(cat "$hook")" "visibleIds" "tabs: hidden tabs are validated against the visible ids"
+    for page in Settings Account Security Server; do
+        assert_contains "$(cat "$ROOT/web/frontend/src/pages/$page.tsx")" "usePersistentTab" "$page: uses the shared tab hook"
+    done
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/pages/Settings.tsx")" "const activeTab = visibleTabs.some" "settings: old visible-tab clamp replaced by the hook"
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/pages/Account.tsx")" 'if (q === "email" || q === "appearance") setTab(q)' "account: old read-only deep link replaced by the hook"
+    assert_not_contains "$(cat "$ROOT/web/frontend/src/pages/Security.tsx")" 'if (q === "password" || q === "twoFactor") setTab(q)' "security: old read-only deep link replaced by the hook"
+    assert_contains "$(cat "$ROOT/web/frontend/src/pages/Server.tsx")" '"details", "logs"' "server: Details/Logs tabs go through the hook"
+    assert_contains "$(cat "$ROOT/web/frontend/src/pages/Settings.tsx")" "visibleTabs.map((entry) => entry.id)" "settings: hook validates against the visible (permission-gated) tabs"
+}
+
 # test_server_tabs_logs: the Server page shows Details | Logs
 # tabs (0.2.6); the raw `wg show` Status card is gone (it
 # duplicated the Details card and the Clients page), and the
@@ -4082,6 +4108,61 @@ test_gui_api() {
     assert_file "$BASE/backups/installer.conf."* "gui: settings write takes a backup first"
     out="$(gui GET /api/settings "$super_cookie")"; gui_split "$out"
     assert_contains "$body" "My VPN" "gui: settings GET re-reads the file (fresh values)"
+    # Regression test for 0.2.15 (Alex 2026-12-11): a GUI settings
+    # save rewrote installer.conf as root:root 0600, so the
+    # unprivileged Express backend could no longer read it — GET
+    # /api/settings silently fell back to the startup config and
+    # TRUST_PROXY showed "no" again, and a GUI restart then failed
+    # outright (Express exits when it cannot read installer.conf
+    # at startup). A save must preserve the file's mode and
+    # owner/group. Simulate the install-time grant (root:<group>
+    # 0640, lib/web.sh _web_grant_secret_access) and prove the
+    # grant survives the save — the read-back through the API and
+    # the read as an unprivileged user (nobody stands in for the
+    # wireguard-gui user) both have to see the saved value.
+    chmod 640 "$BASE/installer.conf"
+    if [[ "$EUID" -eq 0 ]] && getent group nogroup >/dev/null 2>&1; then
+        chgrp nogroup "$BASE/installer.conf"
+    fi
+    out="$(gui POST /api/settings "$super_cookie" '{"settings":{"TRUST_PROXY":"no"}}')"; gui_split "$out"
+    assert_exit "$status" 200 "gui: TRUST_PROXY flip for grant test saved (200)"
+    assert_contains "$(cat "$BASE/installer.conf")" "TRUST_PROXY=no" "gui: TRUST_PROXY flipped in the file"
+    assert_exit "$(stat -c %a "$BASE/installer.conf")" 640 "gui: settings save preserves the installer.conf mode"
+    if [[ "$EUID" -eq 0 ]] && command -v setpriv >/dev/null 2>&1 && getent group nogroup >/dev/null 2>&1; then
+        assert_exit "$(stat -c %G "$BASE/installer.conf")" "nogroup" "gui: settings save preserves the installer.conf group"
+        # The production split, simulated: the temp tree is 0700,
+        # so open the path for traversal first (no listing).
+        chmod 711 "$TMP" "$BASE"
+        setpriv --reuid=65534 --regid=65534 --clear-groups cat "$BASE/installer.conf" >"$TMP/nobody-read.out" 2>"$TMP/nobody-read.err"
+        assert_exit "$?" 0 "gui: unprivileged backend user can still read installer.conf after a save"
+        assert_contains "$(cat "$TMP/nobody-read.out")" "TRUST_PROXY=no" "gui: unprivileged read sees the saved value"
+    else
+        printf '[SKIP] installer.conf unprivileged-read test needs root + setpriv + nogroup\n'
+    fi
+    out="$(gui GET /api/settings "$super_cookie")"; gui_split "$out"
+    assert_contains "$body" '"TRUST_PROXY":"no"' "gui: settings GET reads TRUST_PROXY back after the save"
+    # Restore TRUST_PROXY=yes for the rest of the test.
+    out="$(gui POST /api/settings "$super_cookie" '{"settings":{"TRUST_PROXY":"yes"}}')"; gui_split "$out"
+    assert_exit "$status" 200 "gui: TRUST_PROXY restored (200)"
+    # GUI startup-style read (0.2.15): Express loadConfig() is
+    # what the backend runs at startup — it has no fallback and
+    # exits when installer.conf is unreadable, which is exactly
+    # how the restart left the GUI down on node1. Run it as the
+    # unprivileged user and prove it sees the saved value.
+    if [[ "$EUID" -eq 0 ]] && command -v setpriv >/dev/null 2>&1 && getent group nogroup >/dev/null 2>&1; then
+        # config.js lives under $ROOT (root-owned home, not
+        # traversable by nobody), so run a byte-identical copy
+        # from the temp tree instead — same code, same read.
+        # chmod 644: the umask here is 007, so the copy would
+        # otherwise be unreadable; cd into $TMP: node resolves
+        # the -e script's parent package.json from the cwd and
+        # /home/hatch/package.json is unreadable for nobody.
+        cp "$ROOT/web/server/lib/config.js" "$TMP/config-check.js"
+        chmod 644 "$TMP/config-check.js"
+        (cd "$TMP" && setpriv --reuid=65534 --regid=65534 --clear-groups env WG_BASE="$BASE" WG_INSTALLER_CONF="$BASE/installer.conf" node -e 'const c=require(process.argv[1]).loadConfig(); console.log(c.TRUST_PROXY);' "$TMP/config-check.js" >"$TMP/nobody-load.out" 2>"$TMP/nobody-load.err")
+        assert_exit "$?" 0 "gui: unprivileged backend user can load the config at startup after a save"
+        assert_contains "$(cat "$TMP/nobody-load.out")" "yes" "gui: startup-style read sees the saved TRUST_PROXY"
+    fi
     # IP forwarding: applied live via the sysctl mock + NAT rules
     # in wg0.conf, and the failure path reports instead of lying.
     # (setup_env already writes IP_FORWARDING=yes, so flip it to
@@ -4089,6 +4170,9 @@ test_gui_api() {
     out="$(gui POST /api/settings "$super_cookie" '{"settings":{"IP_FORWARDING":"no"}}')"; gui_split "$out"
     assert_exit "$status" 200 "gui: IP forwarding off saved (200)"
     assert_contains "$body" "net.ipv4.ip_forward=0" "gui: IP forwarding off applied live"
+    # Same defect as TRUST_PROXY above (same writeConfig): the
+    # IP_FORWARDING save must preserve the grant too.
+    assert_exit "$(stat -c %a "$BASE/installer.conf")" 640 "gui: IP forwarding save preserves the installer.conf mode"
     out="$(gui POST /api/settings "$super_cookie" '{"settings":{"IP_FORWARDING":"yes"}}')"; gui_split "$out"
     assert_exit "$status" 200 "gui: IP forwarding change saved (200)"
     assert_contains "$body" "net.ipv4.ip_forward=1" "gui: IP forwarding applied live"
@@ -4277,9 +4361,11 @@ test_security_reminder_alert() {
     assert_contains "$(cat "$dash")" 'to="/account?tab=email"' "alert: action links to the e-mail tab"
     assert_contains "$(cat "$dash")" "sessionStorage.setItem(SECURITY_ALERT_DISMISSED_KEY" "alert: dismiss stores the username for this session"
     assert_contains "$(cat "$dash")" "securityAlert.dismiss" "alert: dismiss button has an accessible label"
-    # ?tab= deep links work on both pages.
-    assert_contains "$(cat "$account")" "useSearchParams" "alert: /account honours ?tab="
-    assert_contains "$(cat "$security")" "useSearchParams" "alert: /security honours ?tab="
+    # ?tab= deep links work on both pages (through the shared
+    # usePersistentTab hook since 0.2.15, not a direct
+    # useSearchParams read anymore).
+    assert_contains "$(cat "$account")" "usePersistentTab" "alert: /account honours ?tab="
+    assert_contains "$(cat "$security")" "usePersistentTab" "alert: /security honours ?tab="
     # No forced redirect anywhere.
     assert_not_contains "$(cat "$app")" "isFirstLoginPending" "alert: app has no first-login redirect"
     assert_not_contains "$(cat "$app")" 'navigate("/change-password"' "alert: app never forces the change page"
@@ -4753,7 +4839,7 @@ EOF
     # Setup: start returns the otpauth URL + secret; confirm with
     # a wrong code fails, with the real code activates 2FA and
     # mints 10 backup codes (shown once).
-    # Step 1 of the stepped setup modal (0.2.14): setup/start
+    # Step 1 of the stepped setup modal (0.2.15): setup/start
     # verifies the CURRENT PASSWORD server-side before it mints
     # a secret — a missing or wrong password never reaches
     # step 2.
@@ -5138,6 +5224,7 @@ main() {
     test_placeholder_texts
     test_settings_tabs
     test_server_tabs_logs
+    test_tabs_persist_in_url
     test_server_details_agent_rows
     test_server_details_table
     test_login_split

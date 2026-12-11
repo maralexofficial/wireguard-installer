@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.15] - 2026-12-11
+
+### Settings save broke the GUI's read access to installer.conf (TRUST_PROXY "not sticking" + restart leaving the GUI down)
+
+Live incident on node1 (2026-12-11 ~00:24 CET, Alex): after updating to 0.2.14 he set TRUST_PROXY to "yes" in Settings → Server. The UI said "saved", but the value fell back to "no" on reload; after pressing "Apply restart" the GUI did not come back at all and had to be started manually with `wireguard gui on`.
+
+- **Root cause (ONE bug, two symptoms):** `writeConfig` in `agent/lib/settings.js` rewrote `installer.conf` atomically with a fresh 0600 root-owned temp file (`fs.writeFileSync(tmp, ..., { mode: 0o600 }); fs.renameSync(tmp, file)`). The installer grants the unprivileged backend user read access (`root:wireguard-gui 0640`, `lib/web.sh` `_web_grant_secret_access`), and the rename destroyed that grant — after ANY GUI settings save, the Express backend could no longer read `installer.conf`. The save itself worked (the file really said `TRUST_PROXY=yes`): (1) GET `/api/settings` catches the read error and silently falls back to the startup config, so the form showed the old value; (2) the backend's STARTUP read has no fallback — `loadConfig()` throws and the process exits 1 — so after the restart the GUI crashed in a loop (`EACCES: permission denied, open '/etc/wireguard/installer.conf'`, 9x in the journal 23:24:46–23:25:28 UTC) until `wireguard gui on` re-granted the file (23:25:30 UTC). The restart flow itself (`systemctl restart wireguard-gui wireguard-agent`) was fine and needed no change. The suite missed it because every test runs as a single user, so a 0600 file stays readable.
+- **Fix:** `writeConfig` now preserves the replaced file's mode and owner/group (stat before the rewrite, `chmod`/`chown` on the temp file before the rename); when the file does not exist yet it falls back to the install canonical 0640 `root:wireguard-gui`. A failed grant is logged loudly to stderr instead of failing the save. Audit of the agent's other atomic rewrites: `wg0.conf` (0600, holds the server private key; the GUI only reads it via the agent), the SMTP password, the TOTP key and the users.db marker are all agent-only and correctly 0600 — only `installer.conf` needed the fix.
+- **No more silent fallback:** when the Express GET fresh-read of `installer.conf` fails, the backend now logs a warning with the error instead of silently serving stale startup values.
+- **Regression test:** in `test_gui_api`, the install-time grant (`root:nogroup 0640`) is simulated and a settings save must preserve mode and group, an unprivileged read (user `nobody` standing in for `wireguard-gui`) must still see the saved value, the GET read-back must return it, and a GUI startup-style read (`loadConfig()` as the unprivileged user) must succeed. Same assertions for the `IP_FORWARDING` save (same `writeConfig` path). The test fails on the 0.2.14 tree (mode 600, group root, unprivileged read denied) and passes on 0.2.15.
+
+### Tabs survive a reload (active tab in the URL)
+
+Alex (2026-12-11 00:24 CET): reloading any tabbed page reset to the first tab. Two pages only read `?tab=` once on mount (deep links) and none of them wrote it back.
+
+- **Fix:** new shared hook `usePersistentTab` (`web/frontend/src/lib/usePersistentTab.ts`): the active tab lives in the URL (`?tab=<id>`) on all four tabbed pages (Settings, Account, Security, Server) — a reload keeps the tab, the URL is shareable, and the existing deep links keep working. An unknown tab id, or an id of a tab the user cannot see (permission-gated Settings tabs), falls back to the default tab, never a blank page. Tab changes use `replace`, so switching tabs does not fill the browser history. Choice documented in `docs/GUI.md` (URL over localStorage: shareable + deep-linkable).
+- **Tests:** new `test_tabs_persist_in_url` (hook + all four pages + old read-only deep-link effects removed + invalid/hidden-tab fallback).
+
+### Readable labels for the yes/no selects
+
+The TRUST_PROXY and IP_FORWARDING selects showed the raw "yes"/"no" in the trigger — they now show readable labels ("An"/"Aus", en/ru equivalents, same pattern as the 0.2.14 policy dropdown); the stored values stay `yes`/`no`.
+
 ## [0.2.14] - 2026-12-10
 
 ### Fix the 0.2.13 upgrade lockout: migrate users.db at agent startup

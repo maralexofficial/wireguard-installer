@@ -6,6 +6,7 @@ import { can } from "../lib/permissions";
 import { PageHeader } from "../components/Layout";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Tabs } from "../components/Tabs";
+import { usePersistentTab } from "../lib/usePersistentTab";
 import { AppLogo } from "../components/AppLogo";
 import { useToast } from "../components/Toast";
 import { LanguageSwitcher } from "../components/LanguageSwitcher";
@@ -92,13 +93,10 @@ export function SettingsPage() {
   // five cards at once, every field with its hint paragraph, and
   // felt overloaded. The E-Mail and Security tabs only exist for
   // superadmins (settings:write); everyone else never sees them.
-  // The active tab is clamped to a visible one, so a hidden tab
-  // can never be selected. The Overview tab is gone (0.2.8): its
-  // read-only config duplicated the Server page Details card, so
+  // The Overview tab is gone (0.2.8): its read-only config duplicated the Server page Details card, so
   // its three unique rows (agent bind address, GUI enabled, agent
   // version) moved there — the rest is not repeated anywhere.
   type SettingsTab = "general" | "network" | "server" | "smtp" | "appearance" | "security";
-  const [tab, setTab] = useState<SettingsTab>("general");
   const ALL_TABS: { id: SettingsTab; label: string }[] = [
     { id: "general", label: t("tabs.general") },
     { id: "network", label: t("tabs.network") },
@@ -110,7 +108,14 @@ export function SettingsPage() {
   // The E-Mail and Security tabs only exist for superadmins
   // (settings:write); everyone else never sees them.
   const visibleTabs = ALL_TABS.filter((entry) => entry.id === "general" || entry.id === "network" || entry.id === "server" || entry.id === "appearance" || canEdit);
-  const activeTab = visibleTabs.some((entry) => entry.id === tab) ? tab : "general";
+  // The active tab lives in the URL (?tab=, usePersistentTab):
+  // a reload keeps the tab, and a tab the user cannot see (e.g.
+  // ?tab=security without settings:write) falls back to the
+  // default tab instead of a blank page.
+  const [activeTab, setTab] = usePersistentTab(
+    visibleTabs.map((entry) => entry.id),
+    "general",
+  );
 
   const load = useCallback(async () => {
     try {
@@ -276,17 +281,28 @@ export function SettingsPage() {
     );
   }
 
+  // yesNoLabel: the trigger text for a yes/no select (0.2.15).
+  // A bare <SelectValue /> shows the raw stored value ("yes" /
+  // "no") — the same render-function form the language switcher,
+  // theme, SMTP and policy selects use is needed here to show
+  // the readable label.
+  function yesNoLabel(value: string | null | undefined): string {
+    return value === "yes" ? t("on") : t("off");
+  }
+
   function yesNoField(key: string, label: string, hint: string) {
     return (
       <Field>
         <FieldLabel htmlFor={`setting-${key}`}>{label}</FieldLabel>
         <Select value={form[key] ?? "no"} onValueChange={(v) => setField(key, v ?? "no")} disabled={!canEdit}>
           <SelectTrigger id={`setting-${key}`}>
-            <SelectValue />
+            <SelectValue>
+              {(value: string | null) => yesNoLabel(value ?? form[key] ?? "no")}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="yes">yes</SelectItem>
-            <SelectItem value="no">no</SelectItem>
+            <SelectItem value="yes">{t("on")}</SelectItem>
+            <SelectItem value="no">{t("off")}</SelectItem>
           </SelectContent>
         </Select>
         <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{hint}</p>

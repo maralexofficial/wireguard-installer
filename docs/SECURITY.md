@@ -393,7 +393,12 @@ compromised.
   (400). The file is written atomically (temp file + rename,
   backup first) and parsed as data, never executed — a crafted
   value is stored verbatim and can never become code or a path
-  (e.g. a title containing `../` is just a title).
+  (e.g. a title containing `../` is just a title). The rewrite
+  preserves the file's mode and owner/group (0.2.15): the
+  installer grants the `wireguard-gui` group read access
+  (`root:wireguard-gui` 0640), and losing that grant left the
+  backend unable to read the file after a save (live incident
+  2026-12-11).
 - `AGENT_BIND` cannot be changed in the GUI at all: the agent
   stays localhost, so no setting can make the privileged agent
   publicly reachable. `GUI_BIND` rejects `0.0.0.0` and public

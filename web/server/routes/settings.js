@@ -43,7 +43,16 @@ function settingsRouter(config, agentToken, sessionSecret) {
     let fresh = {};
     try {
       fresh = parseConfigFile(config.CONFIG_FILE);
-    } catch (e) { /* fall back to the startup config below */ }
+    } catch (e) {
+      // 0.2.15: never fail silently here — before this fix a
+      // settings save had rewritten installer.conf as 0600
+      // root-owned, so this read failed on every GET and the page
+      // showed stale startup values (a saved TRUST_PROXY=yes
+      // read back as "no") with no hint anywhere. Log loudly;
+      // the stale fallback below is only a last resort so the
+      // page still renders.
+      process.stderr.write(`wireguard-gui: cannot re-read ${config.CONFIG_FILE}: ${e.message}; serving startup config\n`);
+    }
     const settings = {};
     for (const key of PUBLIC_KEYS) {
       settings[key] = fresh[key] !== undefined ? fresh[key] : (config[key] !== undefined ? String(config[key]) : DEFAULTS[key]);

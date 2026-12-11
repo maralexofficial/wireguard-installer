@@ -441,6 +441,28 @@ validates every value, writes `installer.conf` atomically
 live, and reports what needs a restart. See the table below
 and `docs/CONFIGURATION.md` for the key list.
 
+Tabs persist in the URL (0.2.15): the active tab lives in
+`?tab=<id>` through the shared `usePersistentTab` hook, on all
+four tabbed pages (Settings, Account, Security, Server) — a
+reload keeps the tab and the URL is shareable (the existing
+`?tab=` deep links keep working). An unknown tab id, or an id
+of a tab the user cannot see (permission-gated Settings tabs),
+falls back to the default tab, never a blank page. URL over
+localStorage, deliberately: the tab is part of the address, so
+it survives reloads and can be linked to; tab changes use
+`replace`, so switching tabs does not fill the browser history.
+
+The agent's rewrite of `installer.conf` preserves the file's
+mode and owner/group (0.2.15): the installer grants the
+`wireguard-gui` group read access (`root:wireguard-gui` 0640),
+and an atomic rewrite with a fresh 0600 file destroyed that
+grant — after any GUI settings save the backend could no longer
+read the file (a saved `TRUST_PROXY=yes` read back as "no", and
+a GUI restart crashed until `wireguard gui on` re-granted the
+file; live incident 2026-12-11). When the backend cannot re-read
+the file it now logs a warning instead of silently serving the
+stale startup config.
+
 | Setting | What it does | Takes effect |
 |---|---|---|
 | `APP_TITLE` | Display name in the GUI header/title | Immediately (frontend re-reads `/api/settings`) |
@@ -587,7 +609,7 @@ visible.
 | `/users` | User management: list, create, change role/e-mail, delete, reset password. Manager + superadmin; other roles get a 403 page and no sidebar link. Each row expands to that user's GUI sessions (0.2.10, `sessions:read` / `revoke`). | `users:read` / `create` / `update` / `delete` / `reset-password` |
 | `/account` | Own account in tabs (Profil \| E-Mail \| Darstellung, 0.2.11): username, display name, e-mail. Appearance (theme + language, moved from the topbar in 0.2.10, Darstellung tab since 0.2.11). Every role. | `account:read` / `profile:update` / `email:update` |
 | `/security` | Own security in tabs (Sitzungen \| Passwort \| Zwei-Faktor-Authentifizierung, 0.2.11; real 2FA tab since 0.2.13): own GUI sessions with per-session logout, password-change button (opens the stepped modal), 2FA setup in a stepped modal (0.2.14: current password, QR + masked manual key, code, backup codes with a required saved-checkbox)/disable/backup codes. Every role. | `account:read` / `password:update` / `sessions:read` / `sessions:revoke` / `two-factor:update` |
-| `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance, Security (0.2.13: the 2FA policy — optional / required for all / required per role). The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. Language switcher. | `settings:read` / `settings:write` |
+| `/settings` | Server configuration, now editable (superadmin): tabs for General, Network, Server, E-Mail, Appearance, Security (0.2.13: the 2FA policy — optional / required for all / required per role). Tabs persist in the URL (`?tab=`, 0.2.15). The Overview tab was removed in 0.2.8 (its read-only config duplicated the Server page Details card); the restart note is a footnote below the tabs. Language switcher. | `settings:read` / `settings:write` |
 
 Destructive actions (revoke, server restart, user delete) need
 an explicit confirm in the UI (type `YES`, like the CLI) and

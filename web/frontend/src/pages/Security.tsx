@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, type Account, type GuiSession } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -8,6 +8,7 @@ import { SessionList } from "../components/SessionList";
 import { ChangePasswordModal } from "../components/ChangePasswordModal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Tabs, type TabItem } from "../components/Tabs";
+import { usePersistentTab } from "../lib/usePersistentTab";
 import { useToast } from "../components/Toast";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
@@ -53,15 +54,14 @@ export function SecurityPage() {
   const toast = useToast();
   const { logout } = useAuth();
   const navigate = useNavigate();
-  // ?tab= deep link (0.2.11): the dashboard security alert links
-  // straight to the password tab (/security?tab=password), where
-  // the stepped change-password modal opens.
-  const [searchParams] = useSearchParams();
-  const [tab, setTab] = useState<SecurityTab>("sessions");
-  useEffect(() => {
-    const q = searchParams.get("tab");
-    if (q === "password" || q === "twoFactor") setTab(q);
-  }, [searchParams]);
+  // The active tab lives in the URL (?tab=, usePersistentTab):
+  // a reload keeps the tab, and the ?tab= deep link from the
+  // dashboard security alert (/security?tab=password, 0.2.11)
+  // keeps working — an unknown tab falls back to the sessions tab.
+  const [tab, setTab] = usePersistentTab(
+    ["sessions", "password", "twoFactor"] as const,
+    "sessions",
+  );
   const [sessions, setSessions] = useState<GuiSession[] | null>(null);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [revokeSession, setRevokeSession] = useState<GuiSession | null>(null);

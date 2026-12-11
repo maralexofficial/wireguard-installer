@@ -294,9 +294,39 @@ function readCurrent(config) {
   return out;
 }
 
+// guiGroupId(): the gid of the wireguard-gui group (the
+// unprivileged backend user), resolved from /etc/group. Only used
+// as the fallback when installer.conf does not exist yet —
+// normally writeConfig preserves the existing file's owner/group
+// below. Returns null when the group does not exist (e.g. in a
+// test environment without the GUI user). Best-effort only.
+function guiGroupId() {
+  try {
+    for (const line of fs.readFileSync('/etc/group', 'utf8').split('\n')) {
+      const parts = line.split(':');
+      if (parts[0] === 'wireguard-gui' && parts[2]) return Number(parts[2]);
+    }
+  } catch (e) { /* no /etc/group or unreadable */ }
+  return null;
+}
+
 // writeConfig(config, changes): backup, then rewrite installer.conf
 // preserving untouched lines, replacing changed keys in place and
 // appending keys that were missing. Atomic: temp file + rename.
+// The rewrite ALSO preserves the file's mode and owner/group
+// (0.2.15): the installer grants the wireguard-gui group read
+// access (root:wireguard-gui 0640, lib/web.sh
+// _web_grant_secret_access) so the unprivileged Express backend
+// can read installer.conf. An atomic rewrite with a fresh 0600
+// root-owned temp file destroyed that grant: after ANY GUI
+// settings save the backend could no longer read the file — GET
+// /api/settings silently fell back to the startup config (a saved
+// TRUST_PROXY=yes showed as "no" again) and a GUI restart crashed
+// in a loop (Express exits when it cannot read the file at
+// startup; live on node1 2026-12-11, healed only by
+// `wireguard gui on` re-granting the file). When the file does
+// not exist yet, fall back to the install canonical 0640
+// root:wireguard-gui.
 function writeConfig(config, changes) {
   const file = config.CONFIG_FILE;
   const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
@@ -304,6 +334,8 @@ function writeConfig(config, changes) {
   fs.mkdirSync(backupDir, { recursive: true });
   const backup = path.join(backupDir, `installer.conf.${timestamp()}`);
   if (before) fs.writeFileSync(backup, before, { mode: 0o600 });
+  let st = null;
+  try { st = fs.statSync(file); } catch (e) { /* new file: canonical fallback below */ }
   const seen = new Set();
   const lines = before.split('\n');
   const out = lines.map((line) => {
@@ -323,6 +355,22 @@ function writeConfig(config, changes) {
   }
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, `${out.join('\n').replace(/\n+$/, '')}\n`, { mode: 0o600 });
+  try {
+    if (st) {
+      fs.chmodSync(tmp, st.mode & 0o7777);
+      fs.chownSync(tmp, st.uid, st.gid);
+    } else {
+      fs.chmodSync(tmp, 0o640);
+      const gid = guiGroupId();
+      if (gid !== null) fs.chownSync(tmp, 0, gid);
+    }
+  } catch (e) {
+    // The value is saved either way; a failed grant only risks
+    // the backend losing read access — say so loudly instead of
+    // failing the save (the grant is re-applied by
+    // `wireguard gui on`).
+    process.stderr.write(`wireguard-agent: could not preserve permissions on ${file}: ${e.message}\n`);
+  }
   fs.renameSync(tmp, file);
   return backup;
 }

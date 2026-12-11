@@ -123,7 +123,7 @@ function readVersion() {
       if (v) return v;
     } catch (e) { /* try the next candidate */ }
   }
-  return '0.2.14';
+  return '0.2.15';
 }
 
 module.exports = { loadConfig, DEFAULTS };
